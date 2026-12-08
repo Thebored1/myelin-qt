@@ -37,6 +37,8 @@ qt_add_executable(myelin-notes
     src/sourcepane.cpp
     src/pdfselectionview.h
     src/pdfselectionview.cpp
+    src/theme.h
+    src/theme.cpp
 )
 
 qt_add_resources(myelin-notes "publish"

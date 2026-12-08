@@ -6,6 +6,7 @@
 
 #include "anchor.h"
 #include "pdfselectionview.h"
+#include "theme.h"
 
 #include <QFileDialog>
 #include <QFileInfo>
@@ -295,6 +296,16 @@ SourcePane::SourcePane(QWidget *parent)
     , m_pinButton(new QPushButton(QStringLiteral("Pin quote"), this))
     , m_statusLabel(new QLabel(this))
 {
+    setObjectName(QStringLiteral("Pane"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    m_addButton->setObjectName(QStringLiteral("Ghost"));
+    m_removeButton->setObjectName(QStringLiteral("Ghost"));
+    m_pinButton->setObjectName(QStringLiteral("Accent"));
+    m_pinButton->setText(QStringLiteral("✦ Pin quote"));
+    for (QPushButton *b : {m_addButton, m_removeButton, m_pinButton}) {
+        b->setCursor(Qt::PointingHandCursor);
+    }
+    m_statusLabel->setObjectName(QStringLiteral("Card"));
     m_pdfView->setDocument(m_pdfDocument);
     m_pdfView->setSelectionCallback(
         [this](const QString &text, int start, int end, int page) {
@@ -317,19 +328,31 @@ SourcePane::SourcePane(QWidget *parent)
     m_pinButton->setToolTip(QStringLiteral("Create an anchor from the exact quote"));
     m_statusLabel->setWordWrap(true);
 
-    auto *buttons = new QHBoxLayout;
-    buttons->setContentsMargins(0, 0, 0, 0);
+    auto *header = new QWidget(this);
+    header->setObjectName(QStringLiteral("PaneHeader"));
+    header->setAttribute(Qt::WA_StyledBackground, true);
+    header->setFixedHeight(40);
+    auto *buttons = new QHBoxLayout(header);
+    buttons->setContentsMargins(8, 6, 8, 6);
+    buttons->setSpacing(4);
+    auto *chip = new QLabel(tr("Sources"), header);
+    chip->setObjectName(QStringLiteral("TabChip"));
+    buttons->addWidget(chip);
+    buttons->addStretch(1);
     buttons->addWidget(m_addButton);
     buttons->addWidget(m_removeButton);
     buttons->addWidget(m_pinButton);
-    buttons->addStretch(1);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
-    layout->addLayout(buttons);
-    layout->addWidget(m_statusLabel);
+    layout->setContentsMargins(0, 0, 0, 6);
+    layout->setSpacing(6);
+    layout->addWidget(header);
+    auto *statusRow = new QHBoxLayout;
+    statusRow->setContentsMargins(8, 0, 8, 0);
+    statusRow->addWidget(m_statusLabel);
+    layout->addLayout(statusRow);
     layout->addWidget(m_stack, 1);
+    m_dots->setContentsMargins(8, 0, 8, 0);
     layout->addWidget(m_dots);
 
     connect(m_addButton, &QPushButton::clicked, this, &SourcePane::addDocument);
@@ -615,12 +638,12 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
     case AnchorStatus::Exact:
         m_statusLabel->setText(tr("Verified — byte-identical source, characters match at p.%1")
                                    .arg(anchor.page + 1));
-        color = QColor(120, 220, 120, 140);
+        color = Theme::Success; color.setAlpha(120);
         break;
     case AnchorStatus::Relocated:
         m_statusLabel->setText(tr("Relocated — source changed; exact text found at p.%1 [%2–%3]")
                                    .arg(anchor.page + 1).arg(anchor.start).arg(anchor.end));
-        color = QColor(250, 200, 80, 150);
+        color = Theme::Warning; color.setAlpha(130);
         break;
     case AnchorStatus::Ambiguous:
         m_statusLabel->setText(tr("Ambiguous — %1 matching quotes, not re-anchored").arg(matchCount));
@@ -631,9 +654,9 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
         break;
     }
     m_statusLabel->setStyleSheet(status == AnchorStatus::Broken
-                                     ? QStringLiteral("color:#b33;font-weight:bold")
+                                     ? QStringLiteral("color:%1;border-color:%1;").arg(Theme::Danger.name())
                                  : status == AnchorStatus::Ambiguous
-                                     ? QStringLiteral("color:#b70")
+                                     ? QStringLiteral("color:%1;").arg(Theme::Warning.name())
                                      : QString());
 
     const int documentIndex = documentIndexFor(anchor);

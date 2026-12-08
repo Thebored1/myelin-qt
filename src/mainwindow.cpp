@@ -61,58 +61,158 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->showMessage(tr("Notes are stored in %1").arg(m_store->notesDirectory()));
 }
 
+namespace {
+QWidget *makePane(QWidget *parent)
+{
+    auto *pane = new QWidget(parent);
+    pane->setObjectName(QStringLiteral("Pane"));
+    pane->setAttribute(Qt::WA_StyledBackground, true);
+    return pane;
+}
+
+QWidget *makeHeader(QWidget *parent, QHBoxLayout **layoutOut)
+{
+    auto *header = new QWidget(parent);
+    header->setObjectName(QStringLiteral("PaneHeader"));
+    header->setAttribute(Qt::WA_StyledBackground, true);
+    header->setFixedHeight(40);
+    auto *layout = new QHBoxLayout(header);
+    layout->setContentsMargins(8, 6, 8, 6);
+    layout->setSpacing(4);
+    *layoutOut = layout;
+    return header;
+}
+
+QPushButton *ghost(const QString &text, QWidget *parent, const QString &tip = {})
+{
+    auto *button = new QPushButton(text, parent);
+    button->setObjectName(QStringLiteral("Ghost"));
+    button->setCursor(Qt::PointingHandCursor);
+    button->setToolTip(tip);
+    return button;
+}
+} // namespace
+
 void MainWindow::buildUi()
 {
-    auto *splitter = new QSplitter(Qt::Horizontal, this);
-    splitter->setChildrenCollapsible(false);
+    auto *canvas = new QWidget(this);
+    canvas->setObjectName(QStringLiteral("Canvas"));
+    canvas->setAttribute(Qt::WA_StyledBackground, true);
+    auto *canvasLayout = new QVBoxLayout(canvas);
+    canvasLayout->setContentsMargins(0, 0, 0, 0);
+    canvasLayout->setSpacing(0);
 
-    auto *sidebar = new QWidget(splitter);
+    // Top bar: brand mark, app name, menu-style labels, actions on the right.
+    auto *topBar = new QWidget(canvas);
+    topBar->setObjectName(QStringLiteral("TopBar"));
+    topBar->setAttribute(Qt::WA_StyledBackground, true);
+    topBar->setFixedHeight(44);
+    auto *top = new QHBoxLayout(topBar);
+    top->setContentsMargins(14, 0, 10, 0);
+    top->setSpacing(6);
+    auto *mark = new QLabel(QStringLiteral("✻"), topBar);
+    mark->setObjectName(QStringLiteral("AppMark"));
+    auto *name = new QLabel(tr("Myelin"), topBar);
+    name->setObjectName(QStringLiteral("AppName"));
+    top->addWidget(mark);
+    top->addWidget(name);
+    top->addSpacing(18);
+    auto *exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
+    auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
+    top->addWidget(exportButton);
+    top->addWidget(helpButton);
+    top->addStretch(1);
+    m_newButton = new QPushButton(tr("+  New note"), topBar);
+    m_newButton->setObjectName(QStringLiteral("Primary"));
+    m_newButton->setCursor(Qt::PointingHandCursor);
+    top->addWidget(m_newButton);
+    canvasLayout->addWidget(topBar);
+
+    auto *splitter = new QSplitter(Qt::Horizontal, canvas);
+    splitter->setChildrenCollapsible(false);
+    splitter->setHandleWidth(6);
+    auto *splitHost = new QWidget(canvas);
+    auto *splitLayout = new QVBoxLayout(splitHost);
+    splitLayout->setContentsMargins(6, 6, 6, 6);
+    splitLayout->addWidget(splitter);
+    canvasLayout->addWidget(splitHost, 1);
+
+    // Notes pane
+    auto *sidebar = makePane(splitter);
     sidebar->setMinimumWidth(220);
     auto *sidebarLayout = new QVBoxLayout(sidebar);
-    sidebarLayout->setContentsMargins(8, 8, 8, 8);
+    sidebarLayout->setContentsMargins(0, 0, 0, 8);
     sidebarLayout->setSpacing(8);
+    QHBoxLayout *sideHeader = nullptr;
+    sidebarLayout->addWidget(makeHeader(sidebar, &sideHeader));
+    auto *notesChip = new QLabel(tr("Notes"), sidebar);
+    notesChip->setObjectName(QStringLiteral("TabChip"));
+    sideHeader->addWidget(notesChip);
+    sideHeader->addStretch(1);
+    m_deleteButton = ghost(tr("Delete"), sidebar, tr("Delete the selected note"));
+    m_deleteButton->setObjectName(QStringLiteral("Ghost"));
+    sideHeader->addWidget(m_deleteButton);
 
+    auto *sideBody = new QVBoxLayout;
+    sideBody->setContentsMargins(8, 0, 8, 0);
+    sideBody->setSpacing(8);
     m_search = new QLineEdit(sidebar);
     m_search->setPlaceholderText(tr("Search notes…"));
     m_search->setClearButtonEnabled(true);
-    sidebarLayout->addWidget(m_search);
-
+    sideBody->addWidget(m_search);
+    auto *section = new QLabel(tr("ALL NOTES"), sidebar);
+    section->setObjectName(QStringLiteral("Section"));
+    section->setContentsMargins(4, 4, 0, 0);
+    sideBody->addWidget(section);
     m_list = new QListWidget(sidebar);
-    m_list->setAlternatingRowColors(true);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
-    sidebarLayout->addWidget(m_list, 1);
+    m_list->setFrameShape(QFrame::NoFrame);
+    sideBody->addWidget(m_list, 1);
+    sidebarLayout->addLayout(sideBody, 1);
 
-    auto *buttonRow = new QHBoxLayout;
-    m_newButton = new QPushButton(tr("New note"), sidebar);
-    m_deleteButton = new QPushButton(tr("Delete"), sidebar);
-    buttonRow->addWidget(m_newButton);
-    buttonRow->addWidget(m_deleteButton);
-    sidebarLayout->addLayout(buttonRow);
-
-    auto *editor = new QWidget(splitter);
-    auto *editorLayout = new QVBoxLayout(editor);
-    editorLayout->setContentsMargins(12, 10, 12, 10);
-    editorLayout->setSpacing(8);
-
-    m_title = new QLineEdit(editor);
-    m_title->setPlaceholderText(tr("Title"));
-    QFont titleFont = m_title->font();
-    titleFont.setPointSizeF(titleFont.pointSizeF() + 6);
-    titleFont.setBold(true);
-    m_title->setFont(titleFont);
-
+    // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);
     m_sources->hide();
 
+    // Editor pane
+    auto *editor = makePane(splitter);
+    auto *editorLayout = new QVBoxLayout(editor);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    editorLayout->setSpacing(0);
+    QHBoxLayout *editorHeader = nullptr;
+    editorLayout->addWidget(makeHeader(editor, &editorHeader));
+    auto *editorChip = new QLabel(tr("✻  Note"), editor);
+    editorChip->setObjectName(QStringLiteral("TabChip"));
+    auto *mdChip = new QLabel(tr("Markdown"), editor);
+    mdChip->setObjectName(QStringLiteral("TabChipIdle"));
+    editorHeader->addWidget(editorChip);
+    editorHeader->addWidget(mdChip);
+    editorHeader->addStretch(1);
+
+    auto *editorBody = new QVBoxLayout;
+    editorBody->setContentsMargins(28, 16, 12, 0);
+    editorBody->setSpacing(4);
+    m_title = new QLineEdit(editor);
+    m_title->setObjectName(QStringLiteral("Title"));
+    m_title->setPlaceholderText(tr("Untitled"));
+    editorBody->addWidget(m_title);
+    editorLayout->addLayout(editorBody);
+
     m_body = new MarkdownEditor(editor);
     m_body->setPlaceholderText(tr("Start writing Markdown…"));
-
-    m_status = new QLabel(editor);
-    m_status->setContentsMargins(2, 0, 2, 0);
-
-    editorLayout->addWidget(m_title);
+    m_body->setFrameShape(QFrame::NoFrame);
     editorLayout->addWidget(m_body, 1);
-    editorLayout->addWidget(m_status);
+
+    auto *footer = new QHBoxLayout;
+    footer->setContentsMargins(12, 6, 12, 8);
+    m_status = new QLabel(editor);
+    m_status->setObjectName(QStringLiteral("StatusMono"));
+    footer->addWidget(m_status);
+    footer->addStretch(1);
+    auto *autosave = new QLabel(tr("AUTOSAVE"), editor);
+    autosave->setObjectName(QStringLiteral("Pill"));
+    footer->addWidget(autosave);
+    editorLayout->addLayout(footer);
 
     splitter->addWidget(sidebar);
     splitter->addWidget(m_sources);
@@ -120,9 +220,19 @@ void MainWindow::buildUi()
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 0);
     splitter->setStretchFactor(2, 1);
-    splitter->setSizes({280, 400, 600});
+    splitter->setSizes({260, 440, 640});
 
-    setCentralWidget(splitter);
+    connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
+    connect(helpButton, &QPushButton::clicked, this, [this] {
+        for (QAction *action : actions()) {
+            if (action->shortcut() == QKeySequence(Qt::Key_F1)) {
+                action->trigger();
+            }
+        }
+    });
+
+    setCentralWidget(canvas);
+    resize(1360, 860);
 }
 
 void MainWindow::connectSignals()
@@ -568,13 +678,17 @@ void MainWindow::exportWorkspace()
 
     QString html = QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">");
     html += QStringLiteral("<title>%1</title><style>body{max-width:760px;margin:40px auto;"
-                           "font-family:sans-serif;line-height:1.5}"
-                           ".anchor{cursor:pointer;border-radius:3px;padding:0 3px;background:#eee}"
-                           ".anchor[data-status=verified]{background:#cfc}"
-                           ".anchor[data-status=relocated]{background:#fe9}"
-                           ".anchor[data-status=ambiguous],.anchor[data-status=changed]"
-                           "{background:#fd9}"
-                           ".anchor[data-status=broken]{background:#fcc;color:#a00;"
+                           "font-family:Inter,system-ui,sans-serif;line-height:1.6;background:#171719;"
+                           "color:#e6e6e8}h1,h2,h3{font-weight:600}a{color:#c792ea}"
+                           "code,pre{font-family:'JetBrains Mono',monospace;background:#232326;"
+                           "border:1px solid #2e2e33;border-radius:6px;padding:1px 5px}"
+                           "pre{padding:12px}small{color:#6b6b73}"
+                           ".anchor{cursor:pointer;border-radius:5px;padding:0 6px;"
+                           "font:600 12px 'JetBrains Mono',monospace;background:#2b2b2f;color:#a1a1a8}"
+                           ".anchor[data-status=verified]{background:#173a22;color:#4ac26b}"
+                           ".anchor[data-status=relocated],.anchor[data-status=ambiguous],"
+                           ".anchor[data-status=changed]{background:#3d321a;color:#e5b53e}"
+                           ".anchor[data-status=broken]{background:#3d1d1d;color:#ef5b5b;"
                            "text-decoration:line-through}</style></head><body>")
         .arg(note->title.toHtmlEscaped());
     html += QStringLiteral("<h1>%1</h1>").arg(note->title.toHtmlEscaped());
