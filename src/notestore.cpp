@@ -72,6 +72,43 @@ bool NoteStore::save(Note note)
     return true;
 }
 
+QString NoteStore::sourcesDirectory(const QString &id) const
+{
+    return m_directory + QLatin1Char('/') + id + QStringLiteral("/sources");
+}
+
+bool NoteStore::ownsSource(const QString &id, const QString &path) const
+{
+    const QString dir = QDir(sourcesDirectory(id)).absolutePath() + QLatin1Char('/');
+    return QFileInfo(path).absoluteFilePath().startsWith(dir);
+}
+
+QString NoteStore::importSource(const QString &id, const QString &path) const
+{
+    if (ownsSource(id, path)) {
+        return path;
+    }
+    const QFileInfo info(path);
+    if (!info.isFile()) {
+        return {};
+    }
+    QDir dir(sourcesDirectory(id));
+    dir.mkpath(QStringLiteral("."));
+    QString name = info.fileName();
+    for (int n = 2; dir.exists(name); ++n) {
+        name = QStringLiteral("%1-%2%3").arg(info.completeBaseName()).arg(n)
+                   .arg(info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix());
+    }
+    const QString target = dir.filePath(name);
+    if (!QFile::copy(path, target)) {
+        return {};
+    }
+    // Read-only: the copy is the bytes anchors are hashed against.
+    QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::ReadUser
+                                  | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    return target;
+}
+
 bool NoteStore::remove(const QString &id)
 {
     const int index = indexOf(id);
@@ -81,6 +118,7 @@ bool NoteStore::remove(const QString &id)
     if (!QFile::remove(filePath(id))) {
         return false;
     }
+    QDir(m_directory + QLatin1Char('/') + id).removeRecursively();
     m_notes.removeAt(index);
     emit notesChanged();
     return true;

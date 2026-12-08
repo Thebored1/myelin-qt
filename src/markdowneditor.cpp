@@ -63,16 +63,13 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     setTabChangesFocus(false);
     setCursorWidth(0); // draw our own caret in paintEvent()
     document()->setDocumentMargin(24);
-    QFont bodyFont(Theme::UiFamily, Theme::UiPointSize + 2);
-    document()->setDefaultFont(bodyFont);
 
     m_hiddenFormat = QTextCharFormat();
     m_hiddenFormat.setForeground(QColor(Qt::transparent));
     m_hiddenFormat.setFontPointSize(1);
 
     m_codeBackground = palette().color(QPalette::AlternateBase);
-    m_codeFormat.setFontFamilies({Theme::MonoFamily, QStringLiteral("DejaVu Sans Mono"),
-                                  QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+    m_codeFormat.setFontFamilies({QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
     m_codeFormat.setForeground(Theme::Code);
 
     m_markupFormat = QTextCharFormat();
@@ -298,8 +295,6 @@ void MarkdownEditor::rebuild()
     document()->clear();
     document()->setDefaultFont(font());
     document()->setDocumentMargin(24);
-    QFont bodyFont(Theme::UiFamily, Theme::UiPointSize + 2);
-    document()->setDefaultFont(bodyFont);
     m_blockToLine.clear();
     m_cells.clear();
     m_renderedBlockFormats.clear();

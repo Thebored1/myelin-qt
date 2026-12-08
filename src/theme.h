@@ -4,6 +4,7 @@
 #include <QString>
 
 class QApplication;
+class QWidget;
 
 // Design tokens taken from the reference UI: near-black surfaces separated by
 // hairline borders, Inter for UI text, a monospace for code/status, a coral
@@ -11,18 +12,18 @@ class QApplication;
 namespace Theme {
 
 // Surfaces (darkest → lightest)
-inline const QColor Canvas    {0x17, 0x17, 0x19}; // window chrome / gutters
-inline const QColor Surface   {0x1c, 0x1c, 0x1f}; // editor and panes
-inline const QColor Raised    {0x23, 0x23, 0x26}; // cards, inputs, tabs
-inline const QColor Hover     {0x2b, 0x2b, 0x2f};
-inline const QColor Selected  {0x32, 0x32, 0x37};
-inline const QColor Border    {0x2e, 0x2e, 0x33};
-inline const QColor BorderHi  {0x3d, 0x3d, 0x44};
+inline const QColor Canvas    {0x16, 0x16, 0x16}; // window chrome / gutters
+inline const QColor Surface   {0x1e, 0x1e, 0x1e}; // editor and panes
+inline const QColor Raised    {0x26, 0x26, 0x26}; // cards, inputs, tabs
+inline const QColor Hover     {0x2c, 0x2c, 0x2c};
+inline const QColor Selected  {0x33, 0x33, 0x33};
+inline const QColor Border    {0x30, 0x30, 0x30};
+inline const QColor BorderHi  {0x3c, 0x3c, 0x3c};
 
 // Text
-inline const QColor Text      {0xe6, 0xe6, 0xe8};
-inline const QColor TextDim   {0xa1, 0xa1, 0xa8};
-inline const QColor TextMuted {0x6b, 0x6b, 0x73};
+inline const QColor Text      {0xe5, 0xe5, 0xe5};
+inline const QColor TextDim   {0xa3, 0xa3, 0xa3};
+inline const QColor TextMuted {0x73, 0x73, 0x73};
 
 // Accents
 inline const QColor Brand     {0xe0, 0x7a, 0x52}; // coral mark
@@ -37,14 +38,21 @@ inline const QColor Link      {0xc7, 0x92, 0xea};
 // Type
 inline const QString UiFamily   = QStringLiteral("Inter");
 inline const QString MonoFamily = QStringLiteral("JetBrains Mono");
-constexpr int UiPointSize = 10;
+constexpr int UiPixelSize = 13;
+constexpr int UiPointSize = 10; // editor body base
 
 // Radii (px)
+constexpr int RadiusPane = 10;
 constexpr int RadiusCard = 8;
 constexpr int RadiusControl = 6;
-constexpr int RadiusPill = 10;
+constexpr int RadiusPill = 999;
 
 QString monoStack();
+
+// Draws a pane's rounded 1px border *above* its children and masks the
+// corners with the canvas colour, so square child backgrounds (PDF view,
+// editor viewport) can never break the outline.
+void framePane(QWidget *pane);
 void apply(QApplication &app);
 
 } // namespace Theme

@@ -6,6 +6,7 @@
 #include <QPoint>
 #include <QRectF>
 #include <QString>
+#include <QVector>
 
 #include <functional>
 #include <optional>
@@ -31,6 +32,11 @@ public:
     void setHighlight(int page, int start, int length, const QColor &color);
     void clearHighlight();
 
+    // Permanent highlights: one per pinned quote on this document. Drawn as
+    // an overlay from anchor offsets, never written into the PDF bytes.
+    struct Mark { int page; int start; int length; QColor color; };
+    void setMarks(const QVector<Mark> &marks);
+
     // Page rectangle in viewport coordinates.
     QRectF pageRect(int page) const;
 
@@ -45,6 +51,14 @@ protected:
 
 private:
     int pageAt(QPointF viewPoint) const;
+    // Document-space page rects, rebuilt only when size/zoom/document change.
+    void ensureLayout() const;
+    mutable QVector<QRectF> m_layout;
+    mutable QSize m_layoutViewport;
+    mutable qreal m_layoutZoom = -1;
+    mutable int m_layoutMode = -1;
+    mutable const void *m_layoutDoc = nullptr;
+    mutable int m_layoutPages = -1;
     QPointF toPagePoint(QPointF viewPoint, int page) const;
     void updateSelection(QPointF to);
     void paintSelection(QPainter &painter, int page, const QPdfSelection &selection,
@@ -59,6 +73,8 @@ private:
     int m_highlightPage = -1;
     std::optional<QPdfSelection> m_highlight;
     QColor m_highlightColor;
+    struct PlacedMark { int page; QPdfSelection selection; QColor color; };
+    QVector<PlacedMark> m_marks;
     SelectionCallback m_callback;
     std::function<void()> m_pin;
 };

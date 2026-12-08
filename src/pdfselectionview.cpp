@@ -48,11 +48,18 @@ PdfSelectionView::PdfSelectionView(QWidget *parent)
     : QPdfView(parent)
 {
     setMouseTracking(true);
+    // QPdfView fills around pages with the Dark role; match the pane surface.
+    QPalette pal = palette();
+    pal.setColor(QPalette::Dark, QColor(0x1e, 0x1e, 0x1e));
+    pal.setColor(QPalette::Window, QColor(0x1e, 0x1e, 0x1e));
+    setPalette(pal);
+    viewport()->setPalette(pal);
     viewport()->setCursor(Qt::IBeamCursor);
     setFocusPolicy(Qt::StrongFocus);
     connect(this, &QPdfView::documentChanged, this, [this] {
         clearSelection();
         clearHighlight();
+        m_marks.clear();
     });
 }
 
@@ -66,36 +73,51 @@ void PdfSelectionView::setPinCallback(std::function<void()> callback)
     m_pin = std::move(callback);
 }
 
-QRectF PdfSelectionView::pageRect(int page) const
+void PdfSelectionView::ensureLayout() const
 {
     QPdfDocument *doc = document();
-    if (!doc || page < 0 || page >= doc->pageCount()) {
-        return {};
+    const int pages = doc ? doc->pageCount() : 0;
+    const int mode = int(zoomMode()) * 2 + int(pageMode());
+    if (m_layoutDoc == doc && m_layoutPages == pages && m_layoutViewport == viewport()->size()
+        && m_layoutZoom == zoomFactor() && m_layoutMode == mode) {
+        return;
+    }
+    m_layoutDoc = doc;
+    m_layoutPages = pages;
+    m_layoutViewport = viewport()->size();
+    m_layoutZoom = zoomFactor();
+    m_layoutMode = mode;
+    m_layout.clear();
+    if (!doc) {
+        return;
     }
     const QMargins margins = documentMargins();
-    const bool multi = pageMode() == QPdfView::PageMode::MultiPage;
-    const int first = multi ? 0 : page;
+    QVector<QSizeF> sizes;
     qreal totalWidth = 0;
-    qreal y = margins.top();
-    QSizeF target;
-    const int last = multi ? doc->pageCount() - 1 : page;
-    for (int i = first; i <= last; ++i) {
-        const QSizeF size = scaledPageSize(this, i);
-        totalWidth = qMax(totalWidth, size.width());
-        if (i < page) {
-            y += size.height() + pageSpacing();
-        } else if (i == page) {
-            target = size;
-        }
+    for (int i = 0; i < pages; ++i) {
+        sizes.append(scaledPageSize(this, i));
+        totalWidth = qMax(totalWidth, sizes.last().width());
     }
     totalWidth += margins.left() + margins.right();
-    qreal x = (totalWidth - target.width()) / 2;
-    if (totalWidth < viewport()->width()) {
-        x += (viewport()->width() - totalWidth) / 2;
+    const qreal centre = totalWidth < viewport()->width() ? (viewport()->width() - totalWidth) / 2 : 0;
+    qreal y = margins.top();
+    for (int i = 0; i < pages; ++i) {
+        const QSizeF size = sizes.at(i);
+        m_layout.append(QRectF(QPointF((totalWidth - size.width()) / 2 + centre, y), size));
+        if (pageMode() == QPdfView::PageMode::MultiPage) {
+            y += size.height() + pageSpacing();
+        }
     }
-    return QRectF(QPointF(x - horizontalScrollBar()->value(),
-                          y - verticalScrollBar()->value()),
-                  target);
+}
+
+QRectF PdfSelectionView::pageRect(int page) const
+{
+    ensureLayout();
+    if (page < 0 || page >= m_layout.size()) {
+        return {};
+    }
+    return m_layout.at(page).translated(-horizontalScrollBar()->value(),
+                                        -verticalScrollBar()->value());
 }
 
 int PdfSelectionView::pageAt(QPointF viewPoint) const
@@ -155,6 +177,21 @@ void PdfSelectionView::setHighlight(int page, int start, int length, const QColo
     viewport()->update();
 }
 
+void PdfSelectionView::setMarks(const QVector<Mark> &marks)
+{
+    m_marks.clear();
+    if (document()) {
+        for (const Mark &mark : marks) {
+            if (mark.page >= 0 && mark.page < document()->pageCount() && mark.length > 0) {
+                m_marks.append({mark.page,
+                                document()->getSelectionAtIndex(mark.page, mark.start, mark.length),
+                                mark.color});
+            }
+        }
+    }
+    viewport()->update();
+}
+
 void PdfSelectionView::clearHighlight()
 {
     m_highlightPage = -1;
@@ -177,7 +214,8 @@ void PdfSelectionView::paintSelection(QPainter &painter, int page,
     painter.setPen(Qt::NoPen);
     painter.setBrush(color);
     for (const QPolygonF &polygon : selection.bounds()) {
-        painter.drawPolygon(transform.map(polygon));
+        // Glyph boxes are tight; pad a little so it reads as a highlighter.
+        painter.drawRoundedRect(transform.map(polygon).boundingRect().adjusted(-1, -2, 1, 2), 2, 2);
     }
 }
 
@@ -189,6 +227,9 @@ void PdfSelectionView::paintEvent(QPaintEvent *event)
     }
     QPainter painter(viewport());
     painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+    for (const PlacedMark &mark : std::as_const(m_marks)) {
+        paintSelection(painter, mark.page, mark.selection, mark.color);
+    }
     if (m_highlightPage >= 0 && m_highlight && m_highlight->isValid()) {
         paintSelection(painter, m_highlightPage, *m_highlight, m_highlightColor);
     }

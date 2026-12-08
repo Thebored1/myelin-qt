@@ -20,6 +20,14 @@ public:
     bool save(Note note);
     bool remove(const QString &id);
 
+    // Each note owns private copies of its sources in <notes>/<id>/sources.
+    // The app never writes to the user's original file, and highlights are
+    // drawn from anchors, so the copy's bytes (and its hash) stay intact.
+    QString sourcesDirectory(const QString &id) const;
+    bool ownsSource(const QString &id, const QString &path) const;
+    // Copy a file into the note's folder; returns the copy's path or empty.
+    QString importSource(const QString &id, const QString &path) const;
+
 signals:
     void notesChanged();
     void noteSaved(const QString &id);

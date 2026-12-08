@@ -1,33 +1,401 @@
 #include "theme.h"
 
+#include <QAbstractItemView>
 #include <QApplication>
+#include <QEvent>
 #include <QFont>
+#include <QFontDatabase>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
+#include <QProxyStyle>
+#include <QPushButton>
+#include <QScrollBar>
 #include <QStyleFactory>
+#include <QStyleOption>
+#include <QWidget>
+
+// Theme without Qt stylesheets. A stylesheet makes Qt route every widget
+// through QStyleSheetStyle, which re-matches CSS rules and re-builds render
+// rules on every paint. Here the look comes from a QPalette plus a thin
+// QProxyStyle over Fusion that branches on a role resolved once in polish().
 
 namespace Theme {
 
 QString monoStack()
 {
-    return QStringLiteral("\"%1\", \"DejaVu Sans Mono\", \"Noto Sans Mono\", monospace")
-        .arg(MonoFamily);
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
 }
 
-static QString css(const QColor &c)
+void framePane(QWidget *)
 {
-    return c.alpha() == 255 ? c.name()
-                            : QStringLiteral("rgba(%1,%2,%3,%4)")
-                                  .arg(c.red()).arg(c.green()).arg(c.blue()).arg(c.alpha());
+    // Flat layout: panes are separated by 1px splitter lines, not boxed.
 }
+
+namespace {
+
+enum Role : int {
+    None = 0,
+    Ghost, Primary, Accent, SourceTab, SourceTabActive, // buttons
+    Title,                                              // line edit
+    TopBar, PaneHeader, Pane, CanvasRole,               // containers
+    TabChip, TabChipIdle, Section, Card, StatusMono, Pill, AppMark, AppName // labels
+};
+
+const char *kRole = "_themeRole";
+
+Role roleFor(const QString &name)
+{
+    static const QHash<QString, Role> roles = {
+        {QStringLiteral("Ghost"), Ghost}, {QStringLiteral("Primary"), Primary},
+        {QStringLiteral("Accent"), Accent}, {QStringLiteral("SourceTab"), SourceTab},
+        {QStringLiteral("SourceTabActive"), SourceTabActive}, {QStringLiteral("Title"), Title},
+        {QStringLiteral("TopBar"), TopBar}, {QStringLiteral("PaneHeader"), PaneHeader},
+        {QStringLiteral("Pane"), Pane}, {QStringLiteral("Canvas"), CanvasRole},
+        {QStringLiteral("TabChip"), TabChip}, {QStringLiteral("TabChipIdle"), TabChipIdle},
+        {QStringLiteral("Section"), Section}, {QStringLiteral("Card"), Card},
+        {QStringLiteral("StatusMono"), StatusMono}, {QStringLiteral("Mono"), StatusMono},
+        {QStringLiteral("Pill"), Pill}, {QStringLiteral("AppMark"), AppMark},
+        {QStringLiteral("AppName"), AppName},
+    };
+    return roles.value(name, None);
+}
+
+inline Role roleOf(const QWidget *w)
+{
+    return w ? static_cast<Role>(w->property(kRole).toInt()) : None;
+}
+
+// Paints the few things a plain QWidget/QLabel can't: bottom hairlines and
+// rounded pill backgrounds. Runs before the widget's own paint; returns false.
+class Decorator : public QObject
+{
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *obj, QEvent *event) override
+    {
+        if (event->type() != QEvent::Paint) {
+            return false;
+        }
+        auto *w = static_cast<QWidget *>(obj);
+        QPainter p(w);
+        switch (roleOf(w)) {
+        case TopBar:
+        case PaneHeader:
+            p.fillRect(0, w->height() - 1, w->width(), 1, Border);
+            break;
+        case Pill:
+            p.setRenderHint(QPainter::Antialiasing);
+            p.setPen(Qt::NoPen);
+            p.setBrush(VioletBg);
+            p.drawRoundedRect(QRectF(w->rect()), 4, 4);
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+};
+
+class Style : public QProxyStyle
+{
+public:
+    Style() : QProxyStyle(QStyleFactory::create(QStringLiteral("Fusion"))) {}
+
+    void polish(QWidget *w) override
+    {
+        QProxyStyle::polish(w);
+        const Role role = roleFor(w->objectName());
+        w->setProperty(kRole, int(role));
+
+        if (auto *button = qobject_cast<QPushButton *>(w)) {
+            button->setAttribute(Qt::WA_Hover, true);
+            QPalette pal = button->palette();
+            QFont font = button->font();
+            font.setWeight(role == Ghost ? QFont::Normal : QFont::Medium);
+            QColor text = Text;
+            if (role == Ghost) text = TextDim;
+            if (role == SourceTab) text = TextMuted;
+            if (role == Primary) { text = QColor(0x1a, 0x12, 0x10); font.setWeight(QFont::DemiBold); }
+            if (role == Accent) text = QColor(0xe9, 0xd8, 0xff);
+            pal.setColor(QPalette::ButtonText, text);
+            pal.setColor(QPalette::Disabled, QPalette::ButtonText, TextMuted);
+            button->setPalette(pal);
+            button->setFont(font);
+            return;
+        }
+        if (auto *edit = qobject_cast<QLineEdit *>(w)) {
+            edit->setAttribute(Qt::WA_Hover, true);
+            edit->setTextMargins(role == Title ? QMargins(0, 2, 0, 2) : QMargins(6, 3, 6, 3));
+            return;
+        }
+        if (auto *list = qobject_cast<QAbstractItemView *>(w)) {
+            list->viewport()->setAttribute(Qt::WA_Hover, true);
+            list->setMouseTracking(true);
+            return;
+        }
+        if (auto *label = qobject_cast<QLabel *>(w)) {
+            QPalette pal = label->palette();
+            QFont font = label->font();
+            QColor text = Text;
+            switch (role) {
+            case TabChip: font.setWeight(QFont::Medium); label->setContentsMargins(4, 3, 4, 3); break;
+            case TabChipIdle: text = TextMuted; font.setWeight(QFont::Medium);
+                              label->setContentsMargins(6, 3, 6, 3); break;
+            case Section: text = TextMuted; font.setPixelSize(11); font.setWeight(QFont::Medium);
+                          font.setLetterSpacing(QFont::AbsoluteSpacing, 0.3); break;
+            case Card: text = TextDim; label->setContentsMargins(6, 4, 6, 4); break;
+            case StatusMono: text = TextDim; font.setFamily(monoStack()); font.setPixelSize(11); break;
+            case Pill: text = QColor(0xd9, 0xc2, 0xff); font.setPixelSize(10);
+                       font.setWeight(QFont::Medium); label->setContentsMargins(5, 1, 5, 1);
+                       label->installEventFilter(decorator()); break;
+            case AppMark: text = Brand; break;
+            case AppName: font.setWeight(QFont::Medium); break;
+            default: return; // plain label: inherit app palette/font
+            }
+            pal.setColor(QPalette::WindowText, text);
+            label->setPalette(pal);
+            label->setFont(font);
+            return;
+        }
+        if (role == TopBar || role == PaneHeader) {
+            w->installEventFilter(decorator());
+        }
+        if (role == TopBar || role == PaneHeader || role == Pane || role == CanvasRole) {
+            w->setAutoFillBackground(true); // palette Window = Surface
+        }
+    }
+
+    void drawPrimitive(PrimitiveElement pe, const QStyleOption *opt, QPainter *p,
+                       const QWidget *w) const override
+    {
+        switch (pe) {
+        case PE_PanelButtonCommand:
+        case PE_PanelButtonBevel:
+            drawButton(opt, p, roleOf(w));
+            return;
+        case PE_FrameFocusRect:
+            return; // no dotted focus rectangles
+        case PE_PanelLineEdit:
+            if (roleOf(w) == Title) {
+                return;
+            }
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(QPen((opt->state & State_HasFocus) ? BorderHi : Border, 1));
+            p->setBrush(Raised);
+            p->drawRoundedRect(QRectF(opt->rect).adjusted(0.5, 0.5, -0.5, -0.5),
+                               RadiusCard, RadiusCard);
+            p->restore();
+            return;
+        case PE_FrameLineEdit:
+            return; // drawn with the panel
+        case PE_PanelItemViewItem:
+            if (opt->state & (State_Selected | State_MouseOver)) {
+                p->save();
+                p->setRenderHint(QPainter::Antialiasing);
+                p->setPen(Qt::NoPen);
+                p->setBrush((opt->state & State_Selected) ? Selected : Hover);
+                p->drawRoundedRect(QRectF(opt->rect).adjusted(0, 1, 0, -1),
+                                   RadiusControl, RadiusControl);
+                p->restore();
+            }
+            return;
+        case PE_Frame:
+        case PE_FrameStatusBarItem:
+            return; // flat: no frames around views
+        default:
+            QProxyStyle::drawPrimitive(pe, opt, p, w);
+        }
+    }
+
+    void drawControl(ControlElement ce, const QStyleOption *opt, QPainter *p,
+                     const QWidget *w) const override
+    {
+        switch (ce) {
+        case CE_Splitter:
+            p->fillRect(opt->rect, Border);
+            return;
+        case CE_ItemViewItem:
+            if (const auto *item = qstyleoption_cast<const QStyleOptionViewItem *>(opt)) {
+                QStyleOptionViewItem o(*item);
+                drawPrimitive(PE_PanelItemViewItem, &o, p, w);
+                const bool strong = o.state & (State_Selected | State_MouseOver);
+                p->setPen(strong ? Text : TextDim);
+                p->setFont(o.font);
+                const QRect textRect = o.rect.adjusted(10, 0, -10, 0);
+                p->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft,
+                            o.fontMetrics.elidedText(o.text, Qt::ElideRight, textRect.width()));
+                return;
+            }
+            break;
+        case CE_ShapedFrame:
+            return; // QFrame borders around text/list views
+        default:
+            break;
+        }
+        QProxyStyle::drawControl(ce, opt, p, w);
+    }
+
+    QSize sizeFromContents(ContentsType ct, const QStyleOption *opt, const QSize &size,
+                           const QWidget *w) const override
+    {
+        QSize s = QProxyStyle::sizeFromContents(ct, opt, size, w);
+        if (ct == CT_ItemViewItem) {
+            s.setHeight(qMax(s.height(), opt->fontMetrics.height() + 14));
+        } else if (ct == CT_PushButton) {
+            const Role role = roleOf(w);
+            const int padX = (role == Ghost || role == SourceTab || role == SourceTabActive) ? 16 : 24;
+            s = QSize(size.width() + padX, qMax(size.height() + 10, 26));
+        } else if (ct == CT_LineEdit && roleOf(w) != Title) {
+            s.setHeight(qMax(s.height(), opt->fontMetrics.height() + 14));
+        }
+        return s;
+    }
+
+    int pixelMetric(PixelMetric pm, const QStyleOption *opt, const QWidget *w) const override
+    {
+        switch (pm) {
+        case PM_ScrollBarExtent: return 10;
+        case PM_ScrollBarSliderMin: return 24;
+        case PM_SplitterWidth: return 1;
+        case PM_DefaultFrameWidth: return 0;
+        case PM_ButtonShiftHorizontal:
+        case PM_ButtonShiftVertical: return 0;
+        default: return QProxyStyle::pixelMetric(pm, opt, w);
+        }
+    }
+
+    int styleHint(StyleHint sh, const QStyleOption *opt, const QWidget *w,
+                  QStyleHintReturn *ret) const override
+    {
+        if (sh == SH_ScrollBar_Transient) return 0;
+        if (sh == SH_ItemView_ShowDecorationSelected) return 1;
+        return QProxyStyle::styleHint(sh, opt, w, ret);
+    }
+
+    // Thin scrollbars: no arrow buttons, transparent groove, rounded handle.
+    QRect subControlRect(ComplexControl cc, const QStyleOptionComplex *opt, SubControl sc,
+                         const QWidget *w) const override
+    {
+        if (cc == CC_ScrollBar) {
+            if (const auto *sb = qstyleoption_cast<const QStyleOptionSlider *>(opt)) {
+                const QRect r = sb->rect;
+                const bool horizontal = sb->orientation == Qt::Horizontal;
+                const int length = horizontal ? r.width() : r.height();
+                const int range = sb->maximum - sb->minimum;
+                int slider = range > 0 ? qMax(24, int(qint64(length) * sb->pageStep
+                                                      / (range + sb->pageStep)))
+                                       : length;
+                slider = qMin(slider, length);
+                const int pos = sliderPositionFromValue(sb->minimum, sb->maximum,
+                                                        sb->sliderPosition, length - slider,
+                                                        sb->upsideDown);
+                switch (sc) {
+                case SC_ScrollBarGroove: return r;
+                case SC_ScrollBarSlider:
+                    return horizontal ? QRect(r.x() + pos, r.y(), slider, r.height())
+                                      : QRect(r.x(), r.y() + pos, r.width(), slider);
+                case SC_ScrollBarSubPage:
+                    return horizontal ? QRect(r.x(), r.y(), pos, r.height())
+                                      : QRect(r.x(), r.y(), r.width(), pos);
+                case SC_ScrollBarAddPage:
+                    return horizontal ? QRect(r.x() + pos + slider, r.y(), length - pos - slider, r.height())
+                                      : QRect(r.x(), r.y() + pos + slider, r.width(), length - pos - slider);
+                default: return {};
+                }
+            }
+        }
+        return QProxyStyle::subControlRect(cc, opt, sc, w);
+    }
+
+    SubControl hitTestComplexControl(ComplexControl cc, const QStyleOptionComplex *opt,
+                                     const QPoint &pt, const QWidget *w) const override
+    {
+        if (cc == CC_ScrollBar) {
+            for (SubControl sc : {SC_ScrollBarSlider, SC_ScrollBarSubPage, SC_ScrollBarAddPage}) {
+                if (subControlRect(cc, opt, sc, w).contains(pt)) return sc;
+            }
+            return SC_None;
+        }
+        return QProxyStyle::hitTestComplexControl(cc, opt, pt, w);
+    }
+
+    void drawComplexControl(ComplexControl cc, const QStyleOptionComplex *opt, QPainter *p,
+                            const QWidget *w) const override
+    {
+        if (cc == CC_ScrollBar) {
+            const QRect slider = subControlRect(cc, opt, SC_ScrollBarSlider, w).adjusted(2, 2, -2, -2);
+            if (slider.isValid()) {
+                const bool hot = (opt->state & State_MouseOver)
+                    && (opt->activeSubControls & SC_ScrollBarSlider);
+                p->save();
+                p->setRenderHint(QPainter::Antialiasing);
+                p->setPen(Qt::NoPen);
+                p->setBrush(hot ? QColor(0x55, 0x55, 0x55) : BorderHi);
+                p->drawRoundedRect(QRectF(slider), 3, 3);
+                p->restore();
+            }
+            return;
+        }
+        QProxyStyle::drawComplexControl(cc, opt, p, w);
+    }
+
+private:
+    static Decorator *decorator()
+    {
+        static Decorator *instance = new Decorator(qApp);
+        return instance;
+    }
+
+    static void drawButton(const QStyleOption *opt, QPainter *p, Role role)
+    {
+        const bool hover = opt->state & State_MouseOver;
+        const bool down = opt->state & (State_Sunken | State_On);
+        const bool enabled = opt->state & State_Enabled;
+        QColor fill;
+        QColor border;
+        int radius = RadiusControl;
+        switch (role) {
+        case Ghost:
+        case SourceTab:
+            if (enabled && (hover || down)) fill = Hover;
+            break;
+        case SourceTabActive:
+            break;
+        case Primary:
+            fill = (enabled && hover) ? QColor(0xea, 0x8a, 0x63) : Brand;
+            break;
+        case Accent:
+            fill = (enabled && hover) ? QColor(0x4a, 0x34, 0x73) : VioletBg;
+            border = QColor(0x5a, 0x3f, 0x8c);
+            radius = 12;
+            break;
+        default:
+            fill = down ? Selected : (enabled && hover) ? Hover : Raised;
+            border = (enabled && hover) ? BorderHi : Border;
+            break;
+        }
+        if (!fill.isValid() && !border.isValid()) {
+            return;
+        }
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setPen(border.isValid() ? QPen(border, 1) : Qt::NoPen);
+        p->setBrush(fill.isValid() ? QBrush(fill) : Qt::NoBrush);
+        p->drawRoundedRect(QRectF(opt->rect).adjusted(0.5, 0.5, -0.5, -0.5), radius, radius);
+        p->restore();
+    }
+};
+
+} // namespace
 
 void apply(QApplication &app)
 {
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-
-    QFont ui(UiFamily, UiPointSize);
-    ui.setStyleStrategy(QFont::PreferAntialias);
-    ui.setHintingPreference(QFont::PreferNoHinting);
-    app.setFont(ui);
+    app.setStyle(new Style); // the app takes ownership
 
     QPalette p;
     p.setColor(QPalette::Window, Surface);
@@ -45,7 +413,7 @@ void apply(QApplication &app)
     p.setColor(QPalette::ToolTipBase, Raised);
     p.setColor(QPalette::ToolTipText, Text);
     p.setColor(QPalette::Mid, TextMuted);
-    p.setColor(QPalette::Dark, Canvas);
+    p.setColor(QPalette::Dark, Theme::Canvas);
     p.setColor(QPalette::Light, Hover);
     p.setColor(QPalette::Midlight, Border);
     p.setColor(QPalette::Shadow, QColor(0, 0, 0));
@@ -53,121 +421,6 @@ void apply(QApplication &app)
         p.setColor(QPalette::Disabled, role, TextMuted);
     }
     app.setPalette(p);
-
-    const QString sheet = QStringLiteral(R"(
-* { outline: none; }
-QMainWindow, #Canvas { background: %canvas%; }
-QToolTip { background: %raised%; color: %text%; border: 1px solid %borderHi%;
-           border-radius: 6px; padding: 4px 8px; }
-
-/* Panes: rounded panels floating on the canvas, like the reference chat panel */
-#Pane { background: %surface%; border: 1px solid %border%; border-radius: 10px; }
-#PaneHeader { background: transparent; border-bottom: 1px solid %border%; }
-
-/* Top bar */
-#TopBar { background: %canvas%; border-bottom: 1px solid %border%; }
-#AppMark { color: %brand%; font-size: 15px; }
-#AppName { color: %text%; font-weight: 600; }
-#MenuLabel { color: %dim%; padding: 0 6px; }
-
-/* Tab chips ("New Chat ×") */
-#TabChip { background: %raised%; color: %text%; border: 1px solid %border%;
-           border-radius: 6px; padding: 3px 10px; }
-#TabChipIdle { background: transparent; color: %muted%; border: none; padding: 4px 6px; }
-
-/* Buttons */
-QPushButton { background: %raised%; color: %text%; border: 1px solid %border%;
-              border-radius: %rc%px; padding: 5px 12px; }
-QPushButton:hover { background: %hover%; border-color: %borderHi%; }
-QPushButton:pressed { background: %selected%; }
-QPushButton:disabled { color: %muted%; }
-QPushButton#Ghost, QToolButton#Ghost { background: transparent; border: none; color: %dim%;
-              padding: 4px 8px; border-radius: %rc%px; }
-QPushButton#Ghost:hover, QToolButton#Ghost:hover { background: %hover%; color: %text%; }
-QPushButton#Accent { background: %violetBg%; color: #e9d8ff; border: 1px solid #5a3f8c;
-              border-radius: %rp%px; padding: 3px 12px; font-weight: 500; }
-QPushButton#Accent:hover { background: #4a3473; }
-QPushButton#Primary { background: %brand%; color: #1a1210; border: none; font-weight: 600; }
-QPushButton#Primary:hover { background: #ea8a63; }
-QPushButton#Danger:hover { color: %danger%; border-color: %danger%; }
-
-/* Inputs */
-QLineEdit { background: %raised%; color: %text%; border: 1px solid %border%;
-            border-radius: %rc%px; padding: 6px 10px; selection-background-color: %violet%; }
-QLineEdit:focus { border-color: %borderHi%; }
-QLineEdit#Title { background: transparent; border: none; padding: 2px 0;
-                  font-size: 20px; font-weight: 600; }
-QTextEdit, QTextBrowser, QPlainTextEdit { background: %surface%; color: %text%; border: none;
-            selection-background-color: rgba(168,107,240,90); selection-color: %text%; }
-
-/* Note list: task-card look */
-QListWidget { background: transparent; border: none; padding: 2px; }
-QListWidget::item { color: %dim%; padding: 7px 10px; border-radius: %rc%px; margin: 1px 0; }
-QListWidget::item:hover { background: %hover%; color: %text%; }
-QListWidget::item:selected { background: %selected%; color: %text%; }
-
-/* Labels */
-QLabel { color: %text%; background: transparent; }
-QLabel#Dim { color: %dim%; }
-QLabel#Section { color: %muted%; font-size: 11px; font-weight: 600; letter-spacing: 0.4px; }
-QLabel#Card { background: %raised%; border: 1px solid %border%; border-radius: %rk%px;
-              padding: 8px 10px; color: %dim%; }
-QLabel#Mono, QLabel#StatusMono { font-family: %mono%; color: %dim%; font-size: 11px; }
-QLabel#Pill { background: %violetBg%; color: #d9c2ff; border-radius: 4px; padding: 0 5px;
-              font-size: 10px; font-weight: 600; }
-
-/* Status bar */
-QStatusBar { background: %canvas%; color: %dim%; border-top: 1px solid %border%;
-             font-family: %mono%; font-size: 11px; }
-QStatusBar::item { border: none; }
-
-/* Splitter: invisible gutter */
-QSplitter::handle { background: %canvas%; }
-QSplitter::handle:horizontal { width: 6px; }
-
-/* Scrollbars: thin, rounded, no arrows */
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle { background: %borderHi%; border-radius: 3px; min-height: 24px; min-width: 24px; }
-QScrollBar::handle:hover { background: #55555d; }
-QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }
-QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
-
-/* Menus and dialogs */
-QMenu { background: %raised%; border: 1px solid %borderHi%; border-radius: 8px; padding: 4px; }
-QMenu::item { padding: 6px 18px 6px 12px; border-radius: 5px; color: %text%; }
-QMenu::item:selected { background: %hover%; }
-QMenu::item:disabled { color: %muted%; }
-QMenu::separator { height: 1px; background: %border%; margin: 4px 6px; }
-QMessageBox, QInputDialog, QFileDialog { background: %surface%; }
-QPdfView { background: %canvas%; border: none; }
-)");
-
-    QString resolved = sheet;
-    const QList<QPair<QString, QString>> tokens = {
-        {QStringLiteral("%canvas%"), css(Canvas)},
-        {QStringLiteral("%surface%"), css(Surface)},
-        {QStringLiteral("%raised%"), css(Raised)},
-        {QStringLiteral("%hover%"), css(Hover)},
-        {QStringLiteral("%selected%"), css(Selected)},
-        {QStringLiteral("%borderHi%"), css(BorderHi)},
-        {QStringLiteral("%border%"), css(Border)},
-        {QStringLiteral("%text%"), css(Text)},
-        {QStringLiteral("%dim%"), css(TextDim)},
-        {QStringLiteral("%muted%"), css(TextMuted)},
-        {QStringLiteral("%brand%"), css(Brand)},
-        {QStringLiteral("%violetBg%"), css(VioletBg)},
-        {QStringLiteral("%violet%"), css(Violet)},
-        {QStringLiteral("%danger%"), css(Danger)},
-        {QStringLiteral("%mono%"), monoStack()},
-        {QStringLiteral("%rc%"), QString::number(RadiusControl)},
-        {QStringLiteral("%rp%"), QString::number(RadiusPill)},
-        {QStringLiteral("%rk%"), QString::number(RadiusCard)},
-    };
-    for (const auto &[key, value] : tokens) {
-        resolved.replace(key, value);
-    }
-    app.setStyleSheet(resolved);
 }
 
 } // namespace Theme

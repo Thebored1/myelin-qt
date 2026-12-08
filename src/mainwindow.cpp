@@ -5,6 +5,7 @@
 #include "note.h"
 #include "notestore.h"
 #include "sourcepane.h"
+#include "theme.h"
 
 #include <QAction>
 #include <QCloseEvent>
@@ -58,7 +59,7 @@ MainWindow::MainWindow(QWidget *parent)
     refreshList();
     m_currentSource = m_sources->currentIndex();
 
-    statusBar()->showMessage(tr("Notes are stored in %1").arg(m_store->notesDirectory()));
+    statusBar()->hide();
 }
 
 namespace {
@@ -67,6 +68,7 @@ QWidget *makePane(QWidget *parent)
     auto *pane = new QWidget(parent);
     pane->setObjectName(QStringLiteral("Pane"));
     pane->setAttribute(Qt::WA_StyledBackground, true);
+    Theme::framePane(pane);
     return pane;
 }
 
@@ -130,10 +132,10 @@ void MainWindow::buildUi()
 
     auto *splitter = new QSplitter(Qt::Horizontal, canvas);
     splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(6);
+    splitter->setHandleWidth(1);
     auto *splitHost = new QWidget(canvas);
     auto *splitLayout = new QVBoxLayout(splitHost);
-    splitLayout->setContentsMargins(6, 6, 6, 6);
+    splitLayout->setContentsMargins(0, 0, 0, 0);
     splitLayout->addWidget(splitter);
     canvasLayout->addWidget(splitHost, 1);
 
@@ -141,7 +143,7 @@ void MainWindow::buildUi()
     auto *sidebar = makePane(splitter);
     sidebar->setMinimumWidth(220);
     auto *sidebarLayout = new QVBoxLayout(sidebar);
-    sidebarLayout->setContentsMargins(0, 0, 0, 8);
+    sidebarLayout->setContentsMargins(0, 0, 0, 10);
     sidebarLayout->setSpacing(8);
     QHBoxLayout *sideHeader = nullptr;
     sidebarLayout->addWidget(makeHeader(sidebar, &sideHeader));
@@ -167,11 +169,17 @@ void MainWindow::buildUi()
     m_list = new QListWidget(sidebar);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFrameShape(QFrame::NoFrame);
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_list->setTextElideMode(Qt::ElideRight);
     sideBody->addWidget(m_list, 1);
     sidebarLayout->addLayout(sideBody, 1);
 
     // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);
+    m_sources->setImporter([this](const QString &path) {
+        return m_currentId.isEmpty() ? QString() : m_store->importSource(m_currentId, path);
+    });
+    Theme::framePane(m_sources);
     m_sources->hide();
 
     // Editor pane
@@ -195,6 +203,10 @@ void MainWindow::buildUi()
     m_title = new QLineEdit(editor);
     m_title->setObjectName(QStringLiteral("Title"));
     m_title->setPlaceholderText(tr("Untitled"));
+    QFont titleFont = m_title->font();
+    titleFont.setPointSizeF(titleFont.pointSizeF() + 6);
+    titleFont.setBold(true);
+    m_title->setFont(titleFont);
     editorBody->addWidget(m_title);
     editorLayout->addLayout(editorBody);
 
@@ -204,7 +216,7 @@ void MainWindow::buildUi()
     editorLayout->addWidget(m_body, 1);
 
     auto *footer = new QHBoxLayout;
-    footer->setContentsMargins(12, 6, 12, 8);
+    footer->setContentsMargins(14, 6, 14, 10);
     m_status = new QLabel(editor);
     m_status->setObjectName(QStringLiteral("StatusMono"));
     footer->addWidget(m_status);
@@ -374,15 +386,39 @@ void MainWindow::switchToNote(const QString &id)
 void MainWindow::loadNoteIntoEditor(const QString &id)
 {
     m_loading = true;
-    if (const Note *note = m_store->note(id)) {
+    if (const Note *existing = m_store->note(id)) {
+        // Older notes point at the user's original files: take private
+        // copies once. Same bytes, so every anchor's hash still matches.
+        bool migrated = false;
+        Note copy = *existing;
+        for (QString &path : copy.documents) {
+            if (m_store->ownsSource(id, path)) {
+                continue;
+            }
+            const QString imported = m_store->importSource(id, path);
+            if (imported.isEmpty()) {
+                continue; // original missing; leave it to show as broken
+            }
+            for (Anchor &anchor : copy.anchors) {
+                if (anchor.sourceUri == path) {
+                    anchor.sourceUri = imported;
+                }
+            }
+            path = imported;
+            migrated = true;
+        }
+        if (migrated) {
+            m_store->save(copy);
+        }
+        const Note *note = m_store->note(id);
         m_title->setText(note->title);
         m_sources->setKnownAnchors(note->anchors);
-        m_sources->setDocuments(note->documents);
+        m_sources->loadNoteDocuments(note->documents, true);
         m_body->setMarkdownSource(note->body);
         m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
     } else {
         m_title->clear();
-        m_sources->setDocuments({});
+        m_sources->loadNoteDocuments({}, false);
         m_body->setMarkdownSource(QString());
         m_status->clear();
     }
@@ -520,6 +556,17 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
         return;
     }
     Note note = *current;
+    for (const QString &old : std::as_const(note.documents)) {
+        if (paths.contains(old) || !m_store->ownsSource(m_currentId, old)) {
+            continue;
+        }
+        const bool referenced = std::any_of(note.anchors.cbegin(), note.anchors.cend(),
+            [&old](const Anchor &a) { return a.sourceUri == old; });
+        if (!referenced) {
+            QFile::setPermissions(old, QFile::permissions(old) | QFileDevice::WriteOwner);
+            QFile::remove(old); // the note's own copy, nothing else uses it
+        }
+    }
     note.documents = paths;
     m_store->save(note);
 }
@@ -543,6 +590,7 @@ void MainWindow::onQuotePinned(const Anchor &anchor)
     m_store->save(note);
     m_body->setMarkdownSource(note.body);
     m_loading = false;
+    m_sources->setKnownAnchors(note.anchors);
 }
 
 void MainWindow::onCursorAnchor()
@@ -551,7 +599,16 @@ void MainWindow::onCursorAnchor()
 
     static const QRegularExpression anchorToken(QStringLiteral("\\[\\[anchor:(\\d+)\\]\\]"));
     const QRegularExpressionMatch anchorMatch = anchorToken.match(line);
+    if (!anchorMatch.hasMatch()) {
+        m_lastCursorAnchor.clear();
+    }
     if (anchorMatch.hasMatch() && !m_currentId.isEmpty()) {
+        // Resolve once per anchor line, not on every cursor move within it.
+        const QString key = m_currentId + QLatin1Char('#') + anchorMatch.captured(1);
+        if (key == m_lastCursorAnchor) {
+            return;
+        }
+        m_lastCursorAnchor = key;
         const Note *note = m_store->note(m_currentId);
         const int index = anchorMatch.captured(1).toInt() - 1;
         if (note && index >= 0 && index < note->anchors.size()) {

@@ -44,7 +44,7 @@ reader, not a full EPUB layout engine).
 
 PDF sources support real text selection: drag to select (highlighted live,
 confined to one page), double-click for a word, **Ctrl+C** or right-click to
-copy. Pin a quote with **Pin quote** or the right-click menu; in EPUB/HTML/text
+copy. Pin a quote with right-click → **Pin quote as anchor**; in EPUB/HTML/text
 sources select text normally. The quote is sliced from the source by offsets,
 never typed. An `Anchor` stores the
 exact characters sliced from the source, page-local `start`/`end` offsets,

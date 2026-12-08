@@ -59,5 +59,6 @@ private:
     QString m_currentId;
     int m_currentSource = -1;
     int m_previousSource = -1;
+    QString m_lastCursorAnchor; // note id + anchor number last resolved
     bool m_loading = false;
 };
