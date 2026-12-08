@@ -4,7 +4,9 @@
 #include <QString>
 
 class MarkdownEditor;
+struct Anchor;
 class NoteStore;
+class SourcePane;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -20,6 +22,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
     void refreshList();
@@ -29,6 +32,11 @@ private slots:
     void createNote();
     void deleteCurrentNote();
     void onNoteSaved(const QString &id);
+    void onDocumentsChanged(const QVector<QString> &paths);
+    void onCursorAnchor();
+    void onSourceChanged(int index);
+    void onQuotePinned(const Anchor &anchor);
+    void exportWorkspace();
 
 private:
     void buildUi();
@@ -39,6 +47,7 @@ private:
     void saveCurrentEditor();
 
     NoteStore *m_store = nullptr;
+    SourcePane *m_sources = nullptr;
     MarkdownEditor *m_body = nullptr;
     QLineEdit *m_search = nullptr;
     QListWidget *m_list = nullptr;
@@ -48,5 +57,7 @@ private:
     QLabel *m_status = nullptr;
     QTimer *m_saveTimer = nullptr;
     QString m_currentId;
+    int m_currentSource = -1;
+    int m_previousSource = -1;
     bool m_loading = false;
 };

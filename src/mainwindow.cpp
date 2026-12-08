@@ -1,12 +1,21 @@
 #include "mainwindow.h"
 
 #include "markdowneditor.h"
+#include "markdownrenderer.h"
 #include "note.h"
 #include "notestore.h"
+#include "sourcepane.h"
 
 #include <QAction>
 #include <QCloseEvent>
+#include <QDir>
+#include <QEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QFont>
+#include <QKeyEvent>
 #include <QKeySequence>
 #include <QHBoxLayout>
 #include <QKeySequence>
@@ -15,7 +24,9 @@
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSplitter>
+#include <QSignalBlocker>
 #include <QStatusBar>
 #include <QTime>
 #include <QTimer>
@@ -40,9 +51,12 @@ MainWindow::MainWindow(QWidget *parent)
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(kAutoSaveDelayMs);
 
+    qApp->installEventFilter(this);
+
     buildUi();
     connectSignals();
     refreshList();
+    m_currentSource = m_sources->currentIndex();
 
     statusBar()->showMessage(tr("Notes are stored in %1").arg(m_store->notesDirectory()));
 }
@@ -87,6 +101,9 @@ void MainWindow::buildUi()
     titleFont.setBold(true);
     m_title->setFont(titleFont);
 
+    m_sources = new SourcePane(splitter);
+    m_sources->hide();
+
     m_body = new MarkdownEditor(editor);
     m_body->setPlaceholderText(tr("Start writing Markdown…"));
 
@@ -98,10 +115,12 @@ void MainWindow::buildUi()
     editorLayout->addWidget(m_status);
 
     splitter->addWidget(sidebar);
+    splitter->addWidget(m_sources);
     splitter->addWidget(editor);
     splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({320, 760});
+    splitter->setStretchFactor(1, 0);
+    splitter->setStretchFactor(2, 1);
+    splitter->setSizes({280, 400, 600});
 
     setCentralWidget(splitter);
 }
@@ -116,6 +135,10 @@ void MainWindow::connectSignals()
     connect(m_body, &MarkdownEditor::sourceChanged, this, &MainWindow::onEditorChanged);
     connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::flushPendingSave);
     connect(m_store, &NoteStore::notesChanged, this, &MainWindow::refreshList);
+    connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
+    connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
+    connect(m_sources, &SourcePane::quotePinned, this, &MainWindow::onQuotePinned);
+    connect(m_body, &QTextEdit::cursorPositionChanged, this, &MainWindow::onCursorAnchor);
     connect(m_store, &NoteStore::noteSaved, this, &MainWindow::onNoteSaved);
 
     auto *newAction = new QAction(this);
@@ -142,6 +165,12 @@ void MainWindow::connectSignals()
     auto *helpAction = new QAction(this);
     helpAction->setShortcut(QKeySequence(Qt::Key_F1));
     helpAction->setShortcutContext(Qt::WindowShortcut);
+    auto *exportAction = new QAction(this);
+    exportAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+E")));
+    exportAction->setShortcutContext(Qt::WindowShortcut);
+    connect(exportAction, &QAction::triggered, this, &MainWindow::exportWorkspace);
+    addAction(exportAction);
+
     connect(helpAction, &QAction::triggered, this, [this] {
         QMessageBox::information(this, tr("Keyboard shortcuts"),
             tr("Editing\n"
@@ -157,6 +186,9 @@ void MainWindow::connectSignals()
                "  Ctrl+N              New note\n"
                "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
                "  Ctrl+F              Focus search\n"
+               "  Ctrl+1..9          Show source N (press again to return)\n"
+               "  Hold Ctrl           Expand source names at bottom\n"
+               "  Ctrl+Shift+E       Export note with anchors\n"
                "  F1                  This help"));
     });
     addAction(helpAction);
@@ -234,10 +266,13 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
     m_loading = true;
     if (const Note *note = m_store->note(id)) {
         m_title->setText(note->title);
+        m_sources->setKnownAnchors(note->anchors);
+        m_sources->setDocuments(note->documents);
         m_body->setMarkdownSource(note->body);
         m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
     } else {
         m_title->clear();
+        m_sources->setDocuments({});
         m_body->setMarkdownSource(QString());
         m_status->clear();
     }
@@ -365,6 +400,209 @@ void MainWindow::deleteCurrentNote()
     }
 }
 
+void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
+{
+    if (m_currentId.isEmpty()) {
+        return;
+    }
+    const Note *current = m_store->note(m_currentId);
+    if (!current) {
+        return;
+    }
+    Note note = *current;
+    note.documents = paths;
+    m_store->save(note);
+}
+
+void MainWindow::onQuotePinned(const Anchor &anchor)
+{
+    if (m_currentId.isEmpty()) {
+        return;
+    }
+    const Note *current = m_store->note(m_currentId);
+    if (!current) {
+        return;
+    }
+
+    Note note = *current;
+    note.anchors.append(anchor);
+    const int number = note.anchors.size();
+    note.body += QStringLiteral("\n[[anchor:%1]] “%2”\n")
+                     .arg(number).arg(anchor.text.simplified().left(80));
+    m_loading = true;
+    m_store->save(note);
+    m_body->setMarkdownSource(note.body);
+    m_loading = false;
+}
+
+void MainWindow::onCursorAnchor()
+{
+    const QString line = m_body->currentLineSource();
+
+    static const QRegularExpression anchorToken(QStringLiteral("\\[\\[anchor:(\\d+)\\]\\]"));
+    const QRegularExpressionMatch anchorMatch = anchorToken.match(line);
+    if (anchorMatch.hasMatch() && !m_currentId.isEmpty()) {
+        const Note *note = m_store->note(m_currentId);
+        const int index = anchorMatch.captured(1).toInt() - 1;
+        if (note && index >= 0 && index < note->anchors.size()) {
+            const ResolveResult result = m_sources->resolveAnchor(note->anchors.at(index));
+            m_sources->showAnchor(result.anchor, result.status, result.matchCount);
+        }
+        return;
+    }
+    static const QRegularExpression anchor(
+        QStringLiteral("\\[\\[doc:(\\d+)(?:#p(\\d+))?\\]\\]"));
+    const QRegularExpressionMatch match = anchor.match(line);
+    if (!match.hasMatch()) {
+        return;
+    }
+
+    const int index = match.captured(1).toInt() - 1;
+    if (index < 0 || index >= m_sources->documents().size()) {
+        return;
+    }
+    m_sources->select(index);
+    if (match.hasCaptured(2)) {
+        m_sources->jumpToPage(match.captured(2).toInt() - 1);
+    }
+}
+
+void MainWindow::onSourceChanged(int index)
+{
+    if (index == m_currentSource) {
+        return;
+    }
+    m_previousSource = m_currentSource;
+    m_currentSource = index;
+}
+
+bool MainWindow::eventFilter(QObject *obj, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Control) {
+            m_sources->setSourcesExpanded(true);
+        }
+        if ((key->modifiers() & Qt::ControlModifier)
+            && key->key() >= Qt::Key_0 && key->key() <= Qt::Key_9) {
+            const int number = key->key() - Qt::Key_0;
+            if (number >= 1 && number <= m_sources->documents().size()) {
+                const int target = number - 1;
+                const int current = m_sources->currentIndex();
+                if (current == target && m_previousSource >= 0 && m_previousSource != target) {
+                    const int revert = m_previousSource;
+                    QSignalBlocker blocker(m_sources);
+                    m_sources->select(revert);
+                    m_currentSource = revert;
+                    m_previousSource = target;
+                } else {
+                    m_currentSource = current;
+                    m_sources->select(target);
+                }
+                return true;
+            }
+        }
+    } else if (event->type() == QEvent::KeyRelease) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Control) {
+            m_sources->setSourcesExpanded(false);
+        }
+    }
+    return QMainWindow::eventFilter(obj, event);
+}
+
+
+void MainWindow::exportWorkspace()
+{
+    const Note *note = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
+    if (!note) {
+        return;
+    }
+
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, tr("Export workspace with anchors"));
+    if (directory.isEmpty()) {
+        return;
+    }
+
+    QDir dir(directory);
+    dir.mkpath(QStringLiteral("sources"));
+
+    // Copy the sources and point each anchor's locator at its bundled copy.
+    // Identity (hash, offsets, text) is untouched: the reader gets the same
+    // struct the author resolved.
+    QHash<QString, QString> bundled;
+    for (const QString &path : note->documents) {
+        const QString relative = QStringLiteral("sources/%1").arg(QFileInfo(path).fileName());
+        QFile::remove(dir.filePath(relative));
+        QFile::copy(path, dir.filePath(relative));
+        bundled.insert(path, relative);
+    }
+
+    QJsonArray anchorArray;
+    for (Anchor anchor : note->anchors) {
+        anchor.sourceUri = bundled.value(anchor.sourceUri, anchor.sourceUri);
+        anchorArray.append(anchor.toJson());
+    }
+    const QByteArray anchorsJson = QJsonDocument(anchorArray).toJson(QJsonDocument::Indented);
+
+    QString body = MarkdownRenderer::toHtml(note->body);
+    static const QRegularExpression token(QStringLiteral("\\[\\[anchor:(\\d+)\\]\\]"));
+    body.replace(token, QStringLiteral("<span class=\"anchor\" data-index=\"\\1\">[\\1]</span>"));
+    // data-index is 1-based in the note; the JSON array is 0-based.
+    static const QRegularExpression index(QStringLiteral("data-index=\"(\\d+)\""));
+    QString shifted;
+    qsizetype last = 0;
+    for (auto it = index.globalMatch(body); it.hasNext();) {
+        const QRegularExpressionMatch m = it.next();
+        shifted += body.mid(last, m.capturedStart() - last);
+        shifted += QStringLiteral("data-index=\"%1\"").arg(m.captured(1).toInt() - 1);
+        last = m.capturedEnd();
+    }
+    shifted += body.mid(last);
+
+    auto resource = [](const QString &name) {
+        QFile file(QStringLiteral(":/publish/") + name);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+
+    QString html = QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">");
+    html += QStringLiteral("<title>%1</title><style>body{max-width:760px;margin:40px auto;"
+                           "font-family:sans-serif;line-height:1.5}"
+                           ".anchor{cursor:pointer;border-radius:3px;padding:0 3px;background:#eee}"
+                           ".anchor[data-status=verified]{background:#cfc}"
+                           ".anchor[data-status=relocated]{background:#fe9}"
+                           ".anchor[data-status=ambiguous],.anchor[data-status=changed]"
+                           "{background:#fd9}"
+                           ".anchor[data-status=broken]{background:#fcc;color:#a00;"
+                           "text-decoration:line-through}</style></head><body>")
+        .arg(note->title.toHtmlEscaped());
+    html += QStringLiteral("<h1>%1</h1>").arg(note->title.toHtmlEscaped());
+    html += shifted;
+    html += QStringLiteral("<script type=\"application/json\" id=\"anchors\">");
+    html += QString::fromUtf8(anchorsJson).replace(QStringLiteral("</"), QStringLiteral("<\\/"));
+    html += QStringLiteral("</script><script>");
+    html += QString::fromUtf8(resource(QStringLiteral("reader.js")));
+    html += QStringLiteral("</script><p><small>Each [n] is an anchor: exact characters, page-local "
+                           "offsets and the SHA-256 of the source. Run <code>python3 verify.py</code> "
+                           "for the full resolution ladder.</small></p></body></html>");
+
+    QFile htmlFile(dir.filePath(QStringLiteral("note.html")));
+    QFile anchorsFile(dir.filePath(QStringLiteral("anchors.json")));
+    QFile verifyFile(dir.filePath(QStringLiteral("verify.py")));
+    if (!htmlFile.open(QIODevice::WriteOnly)
+        || !anchorsFile.open(QIODevice::WriteOnly)
+        || !verifyFile.open(QIODevice::WriteOnly)) {
+        QMessageBox::warning(this, tr("Export workspace"), tr("Could not write the export files."));
+        return;
+    }
+    htmlFile.write(html.toUtf8());
+    anchorsFile.write(anchorsJson);
+    verifyFile.write(resource(QStringLiteral("verify.py")));
+
+    QMessageBox::information(this, tr("Export workspace"),
+                             tr("Exported note, anchors and source copies to %1").arg(directory));
+}
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     flushPendingSave();

@@ -21,6 +21,7 @@ public:
 
     void setMarkdownSource(const QString &markdown);
     QString markdownSource() const;
+    QString currentLineSource() const;
 
 signals:
     void sourceChanged();

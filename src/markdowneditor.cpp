@@ -111,6 +111,19 @@ QString MarkdownEditor::markdownSource() const
     return m_source;
 }
 
+QString MarkdownEditor::currentLineSource() const
+{
+    const QTextCursor cursor = textCursor();
+    const int position = cursor.hasSelection() ? cursor.selectionStart() : cursor.position();
+    int line = lineForBlock(document()->findBlock(position).blockNumber());
+    if (line < 0 && m_rawFirstLine >= 0
+        && position >= m_rawDocStart && position <= m_rawDocEnd) {
+        line = m_rawFirstLine;
+    }
+    const QStringList lines = m_source.split(QLatin1Char('\n'));
+    return (line >= 0 && line < lines.size()) ? lines.at(line) : QString();
+}
+
 QVector<MarkdownEditor::Construct> MarkdownEditor::parseConstructs(const QStringList &lines) const
 {
     QVector<Construct> constructs;

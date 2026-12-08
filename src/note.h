@@ -3,6 +3,9 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QString>
+#include <QVector>
+
+#include "anchor.h"
 
 struct Note
 {
@@ -11,6 +14,8 @@ struct Note
     QString body;
     QDateTime created;
     QDateTime modified;
+    QVector<QString> documents;
+    QVector<Anchor> anchors;
 
     QString displayTitle() const;
     QJsonObject toJson() const;
