@@ -268,7 +268,16 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
 void PdfSelectionView::mouseMoveEvent(QMouseEvent *event)
 {
     if (m_dragging) {
-        updateSelection(event->position());
+        m_queuedPoint = event->position();
+        if (!m_selectionQueued) {
+            m_selectionQueued = true;
+            QMetaObject::invokeMethod(this, [this] {
+                m_selectionQueued = false;
+                if (m_dragging) {
+                    updateSelection(m_queuedPoint);
+                }
+            }, Qt::QueuedConnection);
+        }
         return;
     }
     QPdfView::mouseMoveEvent(event);

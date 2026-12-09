@@ -62,6 +62,11 @@ public:
     void setSourcesExpanded(bool expanded);
     // Seed the per-document version counters from the note's anchors.
     void setKnownAnchors(const QVector<Anchor> &anchors);
+    // Short labels ("arXiv 2301.01234") shown in tab tooltips.
+    void setSourceLabels(const QHash<QString, QString> &labels);
+    // Anchors whose [[anchor:N]] token is still in the note (0-based). Only
+    // these are highlighted; deleting the token removes the highlight.
+    void setReferencedAnchors(const QVector<bool> &referenced);
     // Turns a picked file into the note's private copy (empty = failed).
     void setImporter(std::function<QString(const QString &)> importer);
     void showAnchor(const Anchor &anchor, AnchorStatus status, int matchCount);
@@ -75,6 +80,9 @@ signals:
     void documentsChanged(const QVector<QString> &paths);
     void currentChanged(int index);
     void quotePinned(const Anchor &anchor);
+    void sourceInfoRequested(const QString &path);
+    void addArxivRequested();
+    void addDoiRequested();
 
 private slots:
     void addDocument();
@@ -102,6 +110,8 @@ private:
     void rebuildTabs();
     void refreshMarks();
     QVector<Anchor> m_anchors;
+    QVector<bool> m_referenced;
+    QHash<QString, QString> m_sourceLabels;
     std::function<QString(const QString &)> m_importer;
     void clearView();
     // source_uri -> (sha -> version); a new hash for a known file bumps it.

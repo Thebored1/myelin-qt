@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 class QPdfDocument;
@@ -30,6 +31,11 @@ struct Anchor
     // Where to look for the source. A locator hint only, never identity:
     // the hash decides whether the anchor still verifies.
     QString sourceUri;
+    // How a reader can reach the source: "local_file", "doi" or "arxiv",
+    // plus the identifier (e.g. 10.1145/1234, 2301.01234v2). Filled from the
+    // note's SourceInfo at export so the published anchor names the paper.
+    QString sourceKind;
+    QString sourceId;
 
     QJsonObject toJson() const;
     static Anchor fromJson(const QJsonObject &json);
@@ -48,6 +54,43 @@ struct RegionAnchor
     float w = 0.0f;
     float h = 0.0f;
     quint64 cropPhash = 0;
+};
+
+// What a note knows about one attached source document.
+struct SourceInfo
+{
+    QString kind = QStringLiteral("local_file"); // local_file | doi | arxiv
+    QString id;                                  // DOI or arXiv ID (versioned)
+    // Licence of *this file*: from the OpenAlex location it was downloaded
+    // from, or picked by the user. Values: "cc-by", "cc-by-4.0", "cc-by-sa",
+    // "cc-by-sa-4.0", "cc0", "public-domain", others (e.g. "cc-by-nc"), or
+    // empty = unknown / not open.
+    QString licence;
+    QString licenceSource;  // "openalex" | "user"
+    QString downloadedFrom; // URL the PDF was fetched from, if any
+    // Which version this file is: publishedVersion | acceptedVersion |
+    // submittedVersion (preprint). Empty if unknown (e.g. your own copy).
+    QString copyVersion;
+    static QString versionName(const QString &version);
+    // For attribution on export (required by CC BY / BY-SA).
+    QString title;
+    QStringList authors;
+
+    bool isPaper() const { return kind != QLatin1String("local_file") && !id.isEmpty(); }
+    // Your own local file is always bundled; a paper only under a licence
+    // that allows republishing it unchanged.
+    bool bundleAllowed() const { return !isPaper() || licenceAllowsBundling(licence); }
+    QString url() const;
+    QJsonObject toJson() const;
+    static SourceInfo fromJson(const QJsonObject &json);
+    // Best-effort guess from the file name and the first page's text.
+    static SourceInfo detect(const QString &fileName, const QString &firstPageText);
+
+    // Licences that allow redistributing the file unchanged, commercially.
+    static bool licenceAllowsBundling(const QString &licence);
+    static QString licenceName(const QString &licence);
+    // Link to the licence text; empty if the version isn't known.
+    static QString licenceUrl(const QString &licence);
 };
 
 struct ResolveResult

@@ -1,0 +1,82 @@
+#pragma once
+
+#include <QObject>
+#include <QString>
+#include <QVector>
+
+#include <atomic>
+#include <functional>
+
+struct sqlite3;
+struct sqlite3_stmt;
+class QThread;
+
+// Full-text search over notes and the text of their attached PDFs, using
+// SQLite FTS5 (BM25 ranking, prefix indexes, diacritic-insensitive tokens).
+//
+// Performance layout:
+//  - All writes (note text, PDF page text) happen on a worker thread with its
+//    own connection, so indexing never blocks typing or painting.
+//  - The GUI thread only runs read queries (a few ms); WAL mode lets reads
+//    proceed while the worker writes.
+//  - PDFs are re-indexed only when their size or mtime changes.
+class SearchIndex : public QObject
+{
+    Q_OBJECT
+public:
+    struct Hit
+    {
+        enum Kind { Note, Page } kind = Note;
+        QString noteId;
+        QString path;    // Page hits: the source document
+        int page = -1;   // Page hits: 0-based
+        QString title;   // Note title (Note hits)
+        QString snippet; // with \x02 … \x03 around matched terms
+        double rank = 0; // BM25 (lower is better)
+    };
+
+    explicit SearchIndex(const QString &databasePath, QObject *parent = nullptr);
+    ~SearchIndex() override;
+
+    // Queue writes to the worker (non-blocking).
+    void indexNote(const QString &noteId, const QString &title, const QString &body);
+    void removeNote(const QString &noteId);
+    void indexSource(const QString &noteId, const QString &path);
+    void removeSource(const QString &noteId, const QString &path);
+
+    // Ranked search on the reader thread; latest request wins. Starting a new
+    // search interrupts the one still running (sqlite3_interrupt), and the
+    // callback runs on `receiver`'s thread only for the latest generation.
+    // The GUI thread never waits on a query.
+    using Callback = std::function<void(quint64 generation, const QVector<Hit> &hits)>;
+    quint64 searchAsync(const QString &text, int limit, QObject *receiver, Callback done);
+    quint64 latestGeneration() const { return m_generation.load(); }
+
+    // Blocking variant (tests/benchmarks).
+    QVector<Hit> search(const QString &text, int limit = 30);
+
+    // Blocks until every queued write has finished. For tests/benchmarks.
+    void flush();
+
+    // Turns free text into a safe FTS5 query: every word becomes a quoted
+    // prefix term, ANDed. Never passes user syntax through. Words shorter
+    // than 2 characters are ignored.
+    static QString toFtsQuery(const QString &text);
+
+private:
+    QVector<Hit> runQuery(const QString &text, int limit) const; // reader thread only
+
+    class Worker;
+    QThread *m_thread = nullptr;
+    Worker *m_worker = nullptr;
+    QThread *m_readerThread = nullptr;
+    QObject *m_reader = nullptr;          // context object living on the reader thread
+    std::atomic<quint64> m_generation{0};
+    sqlite3 *m_db = nullptr; // read connection, used only on the reader thread
+    // Two steps per table: rank (rowid + bm25 only), then snippet for the
+    // few rows shown, looked up by rowid.
+    mutable sqlite3_stmt *m_noteRank = nullptr;
+    mutable sqlite3_stmt *m_noteRow = nullptr;
+    mutable sqlite3_stmt *m_pageRank = nullptr;
+    mutable sqlite3_stmt *m_pageRow = nullptr;
+};

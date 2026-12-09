@@ -8,6 +8,11 @@ Same struct, same ladder as the desktop app:
   4. text absent -> broken
 Never fuzzy. PDF text uses pdfium (pip install pypdfium2), the engine the
 desktop app uses, so page-local offsets line up.
+
+Papers that may not be redistributed are linked (DOI / arXiv), not bundled.
+For those, pass your own copy:   python3 verify.py paper.pdf other.pdf
+A match proves your file is byte-identical to the copy the author used.
+Without a file, the most this can say is what the author published.
 """
 import hashlib, json, os, sys
 
@@ -73,18 +78,34 @@ def t_find(t, s, start):
 
 def main():
     anchors = json.load(open(os.path.join(HERE, 'anchors.json'), encoding='utf-8'))
+    # Reader-supplied files, matched to anchors by hash.
+    supplied = {}
+    for arg in sys.argv[1:]:
+        if os.path.isfile(arg):
+            supplied[sha256(arg)] = arg
     worst = 0
-    rank = {'verified': 0, 'relocated': 1, 'unchecked': 1, 'ambiguous': 2, 'broken': 3}
+    rank = {'verified': 0, 'relocated': 1, 'unchecked': 1, 'unverified': 1,
+            'ambiguous': 2, 'broken': 3}
     for i, a in enumerate(anchors, 1):
-        path = os.path.join(HERE, a.get('source_uri', ''))
-        if not a.get('source_uri') or not os.path.isfile(path):
-            status = 'broken'
+        if a is None:
+            continue  # removed from the note
+        where = {'doi': f"DOI {a.get('source_id')}", 'arxiv': f"arXiv {a.get('source_id')}"}.get(
+            a.get('source_kind'), 'local file')
+        path = None
+        if a.get('source_uri') and os.path.isfile(os.path.join(HERE, a['source_uri'])):
+            path, origin = os.path.join(HERE, a['source_uri']), "bundled author's copy"
+        elif a['source_sha256'] in supplied:
+            path, origin = supplied[a['source_sha256']], "your file, identical to the author's copy"
+        if path is None:
+            status, note = 'unverified', (f"no file here; hash is of the author's copy. "
+                                          f"Get {where} and pass it as an argument")
         else:
             status, a = resolve(a, pages_of(path), sha256(path))
+            note = origin
         worst = max(worst, rank[status])
-        print(f"{i:3}: {status.upper():9} p.{a['page'] + 1} [{a['start']}-{a['end']}] "
-              f"v{a['source_version']}  {a['text'][:60]!r}")
-    sys.exit(worst)
+        print(f"{i:3}: {status.upper():10} p.{a['page'] + 1} [{a['start']}-{a['end']}] "
+              f"{where}  {a['text'][:50]!r}\n       {note}")
+    sys.exit(worst if worst >= 2 else 0)
 
 if __name__ == '__main__':
     main()

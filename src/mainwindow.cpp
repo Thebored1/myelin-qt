@@ -1,6 +1,10 @@
 #include "mainwindow.h"
 
 #include "markdowneditor.h"
+#include "exporter.h"
+#include "paperfetch.h"
+#include "searchindex.h"
+#include "searchpalette.h"
 #include "markdownrenderer.h"
 #include "note.h"
 #include "notestore.h"
@@ -8,6 +12,18 @@
 #include "theme.h"
 
 #include <QAction>
+#include <QInputDialog>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QSaveFile>
+#include <QUrlQuery>
+#include <QJsonObject>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QPdfDocument>
 #include <QCloseEvent>
 #include <QDir>
 #include <QEvent>
@@ -54,9 +70,21 @@ MainWindow::MainWindow(QWidget *parent)
 
     qApp->installEventFilter(this);
 
+    // Search index lives next to the notes folder; built in the background.
+    m_index = new SearchIndex(QFileInfo(m_store->notesDirectory()).dir()
+                                  .filePath(QStringLiteral("search.sqlite")), this);
+
     buildUi();
     connectSignals();
     refreshList();
+
+    // Catch up the index: notes are cheap; sources skip unless size/mtime changed.
+    for (const Note &note : m_store->notes()) {
+        m_index->indexNote(note.id, note.title, note.body);
+        for (const QString &path : note.documents) {
+            m_index->indexSource(note.id, path);
+        }
+    }
     m_currentSource = m_sources->currentIndex();
 
     statusBar()->hide();
@@ -121,7 +149,9 @@ void MainWindow::buildUi()
     top->addSpacing(18);
     auto *exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
     auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
+    auto *settingsButton = ghost(tr("Settings"), topBar);
     top->addWidget(exportButton);
+    top->addWidget(settingsButton);
     top->addWidget(helpButton);
     top->addStretch(1);
     m_newButton = new QPushButton(tr("+  New note"), topBar);
@@ -235,6 +265,7 @@ void MainWindow::buildUi()
     splitter->setSizes({260, 440, 640});
 
     connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
+    connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
     connect(helpButton, &QPushButton::clicked, this, [this] {
         for (QAction *action : actions()) {
             if (action->shortcut() == QKeySequence(Qt::Key_F1)) {
@@ -260,6 +291,9 @@ void MainWindow::connectSignals()
     connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
     connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
     connect(m_sources, &SourcePane::quotePinned, this, &MainWindow::onQuotePinned);
+    connect(m_sources, &SourcePane::sourceInfoRequested, this, &MainWindow::editSourceInfo);
+    connect(m_sources, &SourcePane::addArxivRequested, this, &MainWindow::addSourceByArxiv);
+    connect(m_sources, &SourcePane::addDoiRequested, this, &MainWindow::addSourceByDoi);
     connect(m_body, &QTextEdit::cursorPositionChanged, this, &MainWindow::onCursorAnchor);
     connect(m_store, &NoteStore::noteSaved, this, &MainWindow::onNoteSaved);
 
@@ -283,6 +317,20 @@ void MainWindow::connectSignals()
         m_search->selectAll();
     });
     addAction(findAction);
+
+    m_palette = new SearchPalette(m_index, this);
+    m_palette->setTitleResolver([this](const QString &id) {
+        const Note *note = m_store->note(id);
+        return note ? note->displayTitle() : QString();
+    });
+    connect(m_palette, &SearchPalette::activated, this, [this](const SearchIndex::Hit &hit) {
+        openSearchResult(hit.noteId, hit.path, hit.page);
+    });
+    auto *searchAction = new QAction(this);
+    searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
+    searchAction->setShortcutContext(Qt::WindowShortcut);
+    connect(searchAction, &QAction::triggered, m_palette, &SearchPalette::open);
+    addAction(searchAction);
 
     auto *helpAction = new QAction(this);
     helpAction->setShortcut(QKeySequence(Qt::Key_F1));
@@ -310,6 +358,7 @@ void MainWindow::connectSignals()
                "  Ctrl+F              Focus search\n"
                "  Ctrl+1..9          Show source N (press again to return)\n"
                "  Hold Ctrl           Expand source names at bottom\n"
+               "  Ctrl+K             Search notes and sources\n"
                "  Ctrl+Shift+E       Export note with anchors\n"
                "  F1                  This help"));
     });
@@ -404,7 +453,13 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
                     anchor.sourceUri = imported;
                 }
             }
+            if (copy.sourceInfo.contains(path)) {
+                copy.sourceInfo.insert(imported, copy.sourceInfo.take(path));
+            }
             path = imported;
+            migrated = true;
+        }
+        if (Note::migrateAnchorTokens(copy.body, copy.anchors)) {
             migrated = true;
         }
         if (migrated) {
@@ -413,6 +468,8 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         const Note *note = m_store->note(id);
         m_title->setText(note->title);
         m_sources->setKnownAnchors(note->anchors);
+        m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors.size()));
+        pushSourceLabels(*note);
         m_sources->loadNoteDocuments(note->documents, true);
         m_body->setMarkdownSource(note->body);
         m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
@@ -449,6 +506,10 @@ void MainWindow::onEditorChanged()
     }
     m_status->setText(tr("Unsaved changes…"));
     m_saveTimer->start();
+    if (const Note *note = m_store->note(m_currentId)) {
+        m_sources->setReferencedAnchors(
+            Note::referencedAnchors(m_body->markdownSource(), note->anchors.size()));
+    }
 }
 
 void MainWindow::saveCurrentEditor()
@@ -490,6 +551,9 @@ void MainWindow::flushPendingSave()
 
 void MainWindow::onNoteSaved(const QString &id)
 {
+    if (const Note *note = m_store->note(id)) {
+        m_index->indexNote(id, note->title, note->body); // queued to the worker
+    }
     for (int row = 0; row < m_list->count(); ++row) {
         QListWidgetItem *item = m_list->item(row);
         if (item->data(Qt::UserRole).toString() != id) {
@@ -539,7 +603,9 @@ void MainWindow::deleteCurrentNote()
     const QString id = m_currentId;
     m_saveTimer->stop();
     m_currentId.clear();
-    if (!m_store->remove(id)) {
+    if (m_store->remove(id)) {
+        m_index->removeNote(id);
+    } else {
         m_currentId = id;
         loadNoteIntoEditor(id);
         QMessageBox::warning(this, tr("Delete note"), tr("The note could not be deleted."));
@@ -567,8 +633,444 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
             QFile::remove(old); // the note's own copy, nothing else uses it
         }
     }
+    // Newly attached: guess the paper's identity once (file name + first page
+    // text). Not on any hot path: runs only when a file is attached.
+    for (const QString &path : paths) {
+        if (note.sourceInfo.contains(path)) {
+            continue;
+        }
+        QString firstPage;
+        if (path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
+            QPdfDocument doc;
+            if (doc.load(path) == QPdfDocument::Error::None && doc.pageCount() > 0) {
+                firstPage = doc.getAllText(0).text();
+            }
+        }
+        note.sourceInfo.insert(path, SourceInfo::detect(QFileInfo(path).fileName(), firstPage));
+    }
+    for (auto it = note.sourceInfo.begin(); it != note.sourceInfo.end();) {
+        it = paths.contains(it.key()) ? std::next(it) : note.sourceInfo.erase(it);
+    }
+    for (const QString &old : std::as_const(current->documents)) {
+        if (!paths.contains(old)) m_index->removeSource(m_currentId, old);
+    }
+    for (const QString &path : paths) {
+        if (!current->documents.contains(path)) m_index->indexSource(m_currentId, path);
+    }
     note.documents = paths;
     m_store->save(note);
+    pushSourceLabels(note);
+}
+
+void MainWindow::pushSourceLabels(const Note &note)
+{
+    QHash<QString, QString> labels;
+    for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
+        const SourceInfo &info = it.value();
+        QString label = info.kind == QLatin1String("doi") ? tr("DOI %1").arg(info.id)
+                      : info.kind == QLatin1String("arxiv") ? tr("arXiv %1").arg(info.id)
+                      : tr("Local file");
+        if (!info.title.isEmpty()) {
+            label += QStringLiteral("\n") + info.title;
+        }
+        if (info.isPaper()) {
+            label += QStringLiteral("\n") + SourceInfo::licenceName(info.licence);
+            if (!info.licence.isEmpty()) {
+                label += info.licenceSource == QLatin1String("user") ? tr(" (set by you)")
+                                                                     : tr(" (per OpenAlex, for this copy)");
+            }
+            label += info.bundleAllowed() ? tr(" — bundled on export with attribution")
+                                          : tr(" — linked on export, not bundled");
+        }
+        if (!info.copyVersion.isEmpty()) {
+            label += tr("\nThis file is the %1").arg(SourceInfo::versionName(info.copyVersion));
+        }
+        if (!info.downloadedFrom.isEmpty()) {
+            label += tr("\nDownloaded from %1").arg(QUrl(info.downloadedFrom).host());
+        }
+        labels.insert(it.key(), label);
+    }
+    m_sources->setSourceLabels(labels);
+}
+
+void MainWindow::attachIdentified(const QString &noteId, const QString &path,
+                                  const SourceInfo &info)
+{
+    const Note *current = m_store->note(noteId);
+    if (!current) {
+        return;
+    }
+    Note note = *current;
+    note.sourceInfo.insert(path, info); // set first: attaching won't re-guess it
+    m_store->save(note);
+    if (noteId == m_currentId) {
+        m_sources->addDocumentPath(path);
+        pushSourceLabels(*m_store->note(noteId));
+    } else {
+        // User switched notes during a download: attach to the right note.
+        Note again = *m_store->note(noteId);
+        if (!again.documents.contains(path)) {
+            again.documents.append(path);
+            m_store->save(again);
+            m_index->indexSource(noteId, path);
+        }
+    }
+}
+
+void MainWindow::updateSourceInfo(const QString &noteId, const QString &path,
+                                  const std::function<void(SourceInfo &)> &change)
+{
+    const Note *current = m_store->note(noteId);
+    if (!current || !current->sourceInfo.contains(path)) {
+        return;
+    }
+    Note note = *current;
+    change(note.sourceInfo[path]);
+    m_store->save(note);
+    if (noteId == m_currentId) {
+        pushSourceLabels(note);
+    }
+}
+
+QString MainWindow::sourcePathFor(const QString &noteId, const QString &name) const
+{
+    QDir dir(m_store->sourcesDirectory(noteId));
+    dir.mkpath(QStringLiteral("."));
+    QString safe = name;
+    safe.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9._-]")), QStringLiteral("_"));
+    return dir.filePath(safe + QStringLiteral(".pdf"));
+}
+
+namespace {
+// Accepts "2301.01234v2", "arXiv:2301.01234", "https://arxiv.org/abs/…",
+// and old-style "hep-th/9901001". Returns empty if it isn't an arXiv ID.
+QString normaliseArxiv(QString input)
+{
+    static const QRegularExpression id(QStringLiteral(
+        "(?:arxiv\\.org/(?:abs|pdf)/|arXiv:)?(\\d{4}\\.\\d{4,5}(?:v\\d+)?|[a-z\\-]+(?:\\.[A-Z]{2})?/\\d{7}(?:v\\d+)?)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = id.match(input.trimmed());
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+QString normaliseDoi(QString input)
+{
+    static const QRegularExpression doi(QStringLiteral("(10\\.\\d{4,9}/\\S+)"));
+    const QRegularExpressionMatch m = doi.match(input.trimmed());
+    return m.hasMatch() ? m.captured(1) : QString();
+}
+
+int versionRank(const QString &version)
+{
+    return version == QLatin1String("publishedVersion") ? 0
+         : version == QLatin1String("acceptedVersion") ? 1 : 2;
+}
+} // namespace
+
+void MainWindow::addSourceByArxiv()
+{
+    if (m_currentId.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString input = QInputDialog::getText(this, tr("Add arXiv paper"),
+        tr("arXiv ID or URL (include the version, e.g. 2301.01234v2, to pin an exact file):"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString id = normaliseArxiv(input);
+    if (id.isEmpty()) {
+        QMessageBox::warning(this, tr("Add arXiv paper"), tr("That doesn't look like an arXiv ID."));
+        return;
+    }
+    if (!m_fetcher) m_fetcher = new PaperFetcher(this);
+    m_status->setText(tr("Downloading arXiv %1…").arg(id));
+    const QString noteId = m_currentId;
+    const QString url = QStringLiteral("https://arxiv.org/pdf/") + id;
+    const QString path = sourcePathFor(noteId, id);
+    m_fetcher->downloadPdf(QUrl(url), path, [this, id, noteId, url, path](bool ok, const QString &error) {
+        if (!ok) {
+            m_status->setText(tr("arXiv download failed"));
+            QMessageBox::warning(this, tr("Add arXiv paper"),
+                                 tr("Could not download arXiv %1: %2").arg(id, error));
+            return;
+        }
+        SourceInfo info;
+        info.kind = QStringLiteral("arxiv");
+        info.id = id;
+        info.downloadedFrom = url;
+        attachIdentified(noteId, path, info);
+        m_status->setText(tr("Added arXiv %1").arg(id));
+
+        // Title/authors for attribution, and the licence of the arXiv copy
+        // (the arXiv location only; a journal version's licence doesn't apply).
+        QString base = id;
+        base.remove(QRegularExpression(QStringLiteral("v\\d+$")));
+        m_fetcher->lookupDoi(QStringLiteral("10.48550/arXiv.") + base,
+                             [this, noteId, path](const PaperFetcher::Work &work, const QString &) {
+            updateSourceInfo(noteId, path, [&work](SourceInfo &info) {
+                info.title = work.title;
+                info.authors = work.authors;
+                for (const auto &loc : work.locations) {
+                    const bool arxivCopy = loc.pdfUrl.contains(QLatin1String("arxiv.org"))
+                        || loc.landingUrl.contains(QLatin1String("arxiv.org"));
+                    if (arxivCopy && !loc.licence.isEmpty() && info.licenceSource != QLatin1String("user")) {
+                        info.licence = loc.licence;
+                        info.licenceSource = QStringLiteral("openalex");
+                        break;
+                    }
+                }
+            });
+        });
+    });
+}
+
+void MainWindow::addSourceByDoi()
+{
+    if (m_currentId.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString input = QInputDialog::getText(this, tr("Add paper by DOI"),
+        tr("DOI or doi.org link (e.g. 10.1371/journal.pone.0000308):"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString doi = normaliseDoi(input);
+    if (doi.isEmpty()) {
+        QMessageBox::warning(this, tr("Add paper by DOI"), tr("That doesn't look like a DOI."));
+        return;
+    }
+    if (!m_fetcher) m_fetcher = new PaperFetcher(this);
+    m_status->setText(tr("Looking up %1 on OpenAlex…").arg(doi));
+    const QString noteId = m_currentId;
+    m_fetcher->lookupDoi(doi, [this, doi, noteId](const PaperFetcher::Work &work, const QString &error) {
+        SourceInfo fallback;
+        fallback.kind = QStringLiteral("doi");
+        fallback.id = doi;
+        fallback.title = work.title;
+        fallback.authors = work.authors;
+        if (!error.isEmpty()) {
+            attachOwnCopy(noteId, fallback, tr("OpenAlex lookup failed: %1.").arg(error));
+            return;
+        }
+        // Licence is checked per location, against the very copy that would be
+        // downloaded: a CC BY preprint does not make a publisher PDF open.
+        QVector<SourceInfo> candidates;
+        for (const auto &loc : work.locations) {
+            if (loc.pdfUrl.isEmpty() || !SourceInfo::licenceAllowsBundling(loc.licence)) {
+                continue;
+            }
+            SourceInfo info = fallback;
+            info.licence = loc.licence;
+            info.licenceSource = QStringLiteral("openalex");
+            info.downloadedFrom = loc.pdfUrl;
+            info.copyVersion = loc.version;
+            candidates.append(info);
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), [&work](const SourceInfo &a, const SourceInfo &b) {
+            auto rankOf = [&work](const SourceInfo &i) {
+                for (const auto &loc : work.locations) {
+                    if (loc.pdfUrl == i.downloadedFrom) return versionRank(loc.version);
+                }
+                return 3;
+            };
+            return rankOf(a) < rankOf(b);
+        });
+        if (candidates.isEmpty()) {
+            attachOwnCopy(noteId, fallback,
+                          work.isOa ? tr("OpenAlex lists it as open access, but has no openly "
+                                         "licensed PDF it can download.")
+                                    : tr("OpenAlex lists it as closed access."));
+            return;
+        }
+        tryOpenCopies(noteId, candidates, fallback);
+    });
+}
+
+void MainWindow::tryOpenCopies(const QString &noteId, QVector<SourceInfo> candidates,
+                               const SourceInfo &fallback)
+{
+    if (candidates.isEmpty()) {
+        attachOwnCopy(noteId, fallback,
+                      tr("Openly licensed copies are listed, but none of their hosts returned a "
+                         "PDF (some block automated downloads)."));
+        return;
+    }
+    const SourceInfo next = candidates.takeFirst();
+    m_status->setText(tr("Downloading open copy from %1…").arg(QUrl(next.downloadedFrom).host()));
+    const QString path = sourcePathFor(noteId, next.id);
+    m_fetcher->downloadPdf(QUrl(next.downloadedFrom), path,
+                           [this, noteId, next, candidates, fallback, path](bool ok, const QString &) {
+        if (!ok) {
+            tryOpenCopies(noteId, candidates, fallback); // next location
+            return;
+        }
+        attachIdentified(noteId, path, next);
+        m_status->setText(tr("Added %1 (%2, %3, from %4)")
+                              .arg(next.id, SourceInfo::versionName(next.copyVersion),
+                                   SourceInfo::licenceName(next.licence),
+                                   QUrl(next.downloadedFrom).host()));
+    });
+}
+
+void MainWindow::attachOwnCopy(const QString &noteId, const SourceInfo &info, const QString &why)
+{
+    m_status->setText(tr("No downloadable open copy"));
+    if (noteId != m_currentId) {
+        return; // user moved on; don't pop a file dialog for another note
+    }
+    QMessageBox::information(this, tr("Add paper by DOI"),
+                             tr("%1\n\nChoose your own copy of %2. It stays private to this note; "
+                                "on export the paper is linked by DOI, not bundled.")
+                                 .arg(why, info.id));
+    const QString file = QFileDialog::getOpenFileName(
+        this, tr("Choose your copy of %1").arg(info.id), QString(), tr("PDF (*.pdf);;All files (*)"));
+    if (file.isEmpty()) {
+        return;
+    }
+    const QString copy = m_store->importSource(noteId, file);
+    if (copy.isEmpty()) {
+        QMessageBox::warning(this, tr("Add paper by DOI"), tr("Could not copy the file into the note."));
+        return;
+    }
+    // Your copy may be any version, so no licence is assumed for it.
+    SourceInfo own = info;
+    own.licence.clear();
+    own.licenceSource.clear();
+    own.downloadedFrom.clear();
+    own.copyVersion.clear();
+    attachIdentified(noteId, copy, own);
+}
+
+void MainWindow::editSourceInfo(const QString &path)
+{
+    const Note *current = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
+    if (!current) {
+        return;
+    }
+    const SourceInfo info = current->sourceInfo.value(path);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Source identity and licence"));
+    auto *form = new QFormLayout(&dialog);
+    auto *kind = new QComboBox(&dialog);
+    kind->addItem(tr("Local file (your own; bundled)"), QStringLiteral("local_file"));
+    kind->addItem(tr("DOI"), QStringLiteral("doi"));
+    kind->addItem(tr("arXiv"), QStringLiteral("arxiv"));
+    kind->setCurrentIndex(qMax(0, kind->findData(info.kind)));
+    auto *id = new QLineEdit(info.id, &dialog);
+    id->setPlaceholderText(tr("10.1145/3313831.3376231  or  2301.01234v2"));
+    auto *title = new QLineEdit(info.title, &dialog);
+    auto *authors = new QLineEdit(info.authors.join(QStringLiteral("; ")), &dialog);
+    authors->setPlaceholderText(tr("Separate authors with ;"));
+
+    // A specific licence, not a yes/no: the export prints a legal notice.
+    auto *licence = new QComboBox(&dialog);
+    licence->addItem(tr("Unknown / not open (link only)"), QString());
+    for (const char *l : {"cc-by-4.0", "cc-by-sa-4.0", "cc-by-3.0", "cc-by-sa-3.0", "cc0",
+                          "public-domain", "cc-by-nc-4.0", "cc-by-nd-4.0", "cc-by-nc-nd-4.0"}) {
+        licence->addItem(SourceInfo::licenceName(QLatin1String(l)), QLatin1String(l));
+    }
+    if (!info.licence.isEmpty() && licence->findData(info.licence) < 0) {
+        licence->addItem(SourceInfo::licenceName(info.licence), info.licence);
+    }
+    licence->setCurrentIndex(qMax(0, licence->findData(info.licence)));
+    auto *hint = new QLabel(&dialog);
+    hint->setWordWrap(true);
+
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(tr("Kind"), kind);
+    form->addRow(tr("Identifier"), id);
+    form->addRow(tr("Title"), title);
+    form->addRow(tr("Authors"), authors);
+    form->addRow(tr("Licence of this file"), licence);
+    form->addRow(hint);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto sync = [kind, id, licence, hint] {
+        const bool paper = kind->currentData().toString() != QLatin1String("local_file");
+        id->setEnabled(paper);
+        licence->setEnabled(paper);
+        const QString l = licence->currentData().toString();
+        hint->setText(!paper ? tr("Your own file: bundled with the export.")
+            : SourceInfo::licenceAllowsBundling(l)
+                ? tr("Bundled unmodified as a separate file, with attribution (title, authors, "
+                     "link, licence) printed on the published page.")
+                : tr("Linked by identifier only; the file is never published. The hash describes "
+                     "your copy, not the publisher's."));
+    };
+    connect(kind, &QComboBox::currentIndexChanged, &dialog, sync);
+    connect(licence, &QComboBox::currentIndexChanged, &dialog, sync);
+    sync();
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    Note updated = *current;
+    SourceInfo next = info; // keeps download origin
+    next.kind = kind->currentData().toString();
+    const bool paper = next.kind != QLatin1String("local_file");
+    next.id = paper ? id->text().trimmed() : QString();
+    next.title = title->text().trimmed();
+    next.authors.clear();
+    for (const QString &a : authors->text().split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+        next.authors.append(a.trimmed());
+    }
+    const QString picked = paper ? licence->currentData().toString() : QString();
+    if (picked != info.licence) {
+        next.licence = picked;
+        next.licenceSource = picked.isEmpty() ? QString() : QStringLiteral("user");
+    }
+    updated.sourceInfo.insert(path, next);
+    m_store->save(updated);
+    pushSourceLabels(updated);
+}
+
+void MainWindow::openSearchResult(const QString &noteId, const QString &path, int page)
+{
+    if (!m_store->note(noteId)) {
+        return;
+    }
+    if (!m_search->text().isEmpty()) {
+        m_search->clear(); // the note list filter might hide the result
+    }
+    switchToNote(noteId);
+    if (!path.isEmpty()) {
+        const int index = static_cast<int>(m_sources->documents().indexOf(path));
+        if (index >= 0) {
+            m_sources->select(index);
+            m_sources->jumpToPage(page);
+        }
+    } else {
+        m_body->setFocus();
+    }
+}
+
+void MainWindow::openSettings()
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Settings"));
+    auto *form = new QFormLayout(&dialog);
+    auto *key = new QLineEdit(PaperFetcher::apiKey(), &dialog);
+    key->setPlaceholderText(tr("optional"));
+    key->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    auto *hint = new QLabel(tr("Paper lookups use OpenAlex without an account. If you hit rate "
+                               "limits (common on shared university networks), paste a free "
+                               "OpenAlex API key here. It is stored only on this computer."), &dialog);
+    hint->setWordWrap(true);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(tr("OpenAlex API key"), key);
+    form->addRow(hint);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() == QDialog::Accepted) {
+        PaperFetcher::setApiKey(key->text());
+    }
 }
 
 void MainWindow::onQuotePinned(const Anchor &anchor)
@@ -584,33 +1086,36 @@ void MainWindow::onQuotePinned(const Anchor &anchor)
     Note note = *current;
     note.anchors.append(anchor);
     const int number = note.anchors.size();
-    note.body += QStringLiteral("\n[[anchor:%1]] “%2”\n")
-                     .arg(number).arg(anchor.text.simplified().left(80));
+    note.body += QStringLiteral("\n%1\n").arg(Note::anchorLink(number, anchor.text));
     m_loading = true;
     m_store->save(note);
     m_body->setMarkdownSource(note.body);
     m_loading = false;
     m_sources->setKnownAnchors(note.anchors);
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
 }
 
 void MainWindow::onCursorAnchor()
 {
     const QString line = m_body->currentLineSource();
 
-    static const QRegularExpression anchorToken(QStringLiteral("\\[\\[anchor:(\\d+)\\]\\]"));
+    static const QRegularExpression anchorToken(
+        QStringLiteral("\\]\\(anchor:(\\d+)\\)|\\[\\[anchor:(\\d+)\\]\\]"));
     const QRegularExpressionMatch anchorMatch = anchorToken.match(line);
     if (!anchorMatch.hasMatch()) {
         m_lastCursorAnchor.clear();
     }
     if (anchorMatch.hasMatch() && !m_currentId.isEmpty()) {
         // Resolve once per anchor line, not on every cursor move within it.
-        const QString key = m_currentId + QLatin1Char('#') + anchorMatch.captured(1);
+        const QString number = anchorMatch.captured(1).isEmpty() ? anchorMatch.captured(2)
+                                                                 : anchorMatch.captured(1);
+        const QString key = m_currentId + QLatin1Char('#') + number;
         if (key == m_lastCursorAnchor) {
             return;
         }
         m_lastCursorAnchor = key;
         const Note *note = m_store->note(m_currentId);
-        const int index = anchorMatch.captured(1).toInt() - 1;
+        const int index = number.toInt() - 1;
         if (note && index >= 0 && index < note->anchors.size()) {
             const ResolveResult result = m_sources->resolveAnchor(note->anchors.at(index));
             m_sources->showAnchor(result.anchor, result.status, result.matchCount);
@@ -692,88 +1197,16 @@ void MainWindow::exportWorkspace()
         return;
     }
 
-    QDir dir(directory);
-    dir.mkpath(QStringLiteral("sources"));
-
-    // Copy the sources and point each anchor's locator at its bundled copy.
-    // Identity (hash, offsets, text) is untouched: the reader gets the same
-    // struct the author resolved.
-    QHash<QString, QString> bundled;
-    for (const QString &path : note->documents) {
-        const QString relative = QStringLiteral("sources/%1").arg(QFileInfo(path).fileName());
-        QFile::remove(dir.filePath(relative));
-        QFile::copy(path, dir.filePath(relative));
-        bundled.insert(path, relative);
-    }
-
-    QJsonArray anchorArray;
-    for (Anchor anchor : note->anchors) {
-        anchor.sourceUri = bundled.value(anchor.sourceUri, anchor.sourceUri);
-        anchorArray.append(anchor.toJson());
-    }
-    const QByteArray anchorsJson = QJsonDocument(anchorArray).toJson(QJsonDocument::Indented);
-
-    QString body = MarkdownRenderer::toHtml(note->body);
-    static const QRegularExpression token(QStringLiteral("\\[\\[anchor:(\\d+)\\]\\]"));
-    body.replace(token, QStringLiteral("<span class=\"anchor\" data-index=\"\\1\">[\\1]</span>"));
-    // data-index is 1-based in the note; the JSON array is 0-based.
-    static const QRegularExpression index(QStringLiteral("data-index=\"(\\d+)\""));
-    QString shifted;
-    qsizetype last = 0;
-    for (auto it = index.globalMatch(body); it.hasNext();) {
-        const QRegularExpressionMatch m = it.next();
-        shifted += body.mid(last, m.capturedStart() - last);
-        shifted += QStringLiteral("data-index=\"%1\"").arg(m.captured(1).toInt() - 1);
-        last = m.capturedEnd();
-    }
-    shifted += body.mid(last);
-
-    auto resource = [](const QString &name) {
-        QFile file(QStringLiteral(":/publish/") + name);
-        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
-    };
-
-    QString html = QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">");
-    html += QStringLiteral("<title>%1</title><style>body{max-width:760px;margin:40px auto;"
-                           "font-family:Inter,system-ui,sans-serif;line-height:1.6;background:#171719;"
-                           "color:#e6e6e8}h1,h2,h3{font-weight:600}a{color:#c792ea}"
-                           "code,pre{font-family:'JetBrains Mono',monospace;background:#232326;"
-                           "border:1px solid #2e2e33;border-radius:6px;padding:1px 5px}"
-                           "pre{padding:12px}small{color:#6b6b73}"
-                           ".anchor{cursor:pointer;border-radius:5px;padding:0 6px;"
-                           "font:600 12px 'JetBrains Mono',monospace;background:#2b2b2f;color:#a1a1a8}"
-                           ".anchor[data-status=verified]{background:#173a22;color:#4ac26b}"
-                           ".anchor[data-status=relocated],.anchor[data-status=ambiguous],"
-                           ".anchor[data-status=changed]{background:#3d321a;color:#e5b53e}"
-                           ".anchor[data-status=broken]{background:#3d1d1d;color:#ef5b5b;"
-                           "text-decoration:line-through}</style></head><body>")
-        .arg(note->title.toHtmlEscaped());
-    html += QStringLiteral("<h1>%1</h1>").arg(note->title.toHtmlEscaped());
-    html += shifted;
-    html += QStringLiteral("<script type=\"application/json\" id=\"anchors\">");
-    html += QString::fromUtf8(anchorsJson).replace(QStringLiteral("</"), QStringLiteral("<\\/"));
-    html += QStringLiteral("</script><script>");
-    html += QString::fromUtf8(resource(QStringLiteral("reader.js")));
-    html += QStringLiteral("</script><p><small>Each [n] is an anchor: exact characters, page-local "
-                           "offsets and the SHA-256 of the source. Run <code>python3 verify.py</code> "
-                           "for the full resolution ladder.</small></p></body></html>");
-
-    QFile htmlFile(dir.filePath(QStringLiteral("note.html")));
-    QFile anchorsFile(dir.filePath(QStringLiteral("anchors.json")));
-    QFile verifyFile(dir.filePath(QStringLiteral("verify.py")));
-    if (!htmlFile.open(QIODevice::WriteOnly)
-        || !anchorsFile.open(QIODevice::WriteOnly)
-        || !verifyFile.open(QIODevice::WriteOnly)) {
-        QMessageBox::warning(this, tr("Export workspace"), tr("Could not write the export files."));
+    QString error;
+    if (!exportNote(*note, directory, &error)) {
+        QMessageBox::warning(this, tr("Export"), error);
         return;
     }
-    htmlFile.write(html.toUtf8());
-    anchorsFile.write(anchorsJson);
-    verifyFile.write(resource(QStringLiteral("verify.py")));
-
-    QMessageBox::information(this, tr("Export workspace"),
-                             tr("Exported note, anchors and source copies to %1").arg(directory));
+    QMessageBox::information(this, tr("Export"),
+                             tr("Exported to %1. Papers are linked by DOI/arXiv; only files "
+                                "whose licence allows it were bundled.").arg(directory));
 }
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     flushPendingSave();

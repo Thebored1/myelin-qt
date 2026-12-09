@@ -386,7 +386,13 @@ SourcePane::SourcePane(QWidget *parent)
     m_dots->setContentsMargins(8, 0, 8, 0);
     layout->addWidget(m_dots);
 
-    connect(m_addButton, &QPushButton::clicked, this, &SourcePane::addDocument);
+    auto *addMenu = new QMenu(m_addButton);
+    addMenu->addAction(tr("From file…"), this, &SourcePane::addDocument);
+    addMenu->addAction(tr("By arXiv ID…"), this, &SourcePane::addArxivRequested);
+    addMenu->addAction(tr("By DOI…"), this, &SourcePane::addDoiRequested);
+    connect(m_addButton, &QPushButton::clicked, this, [this, addMenu] {
+        addMenu->popup(m_addButton->mapToGlobal(QPoint(0, m_addButton->height())));
+    });
     connect(m_removeButton, &QPushButton::clicked, this, &SourcePane::removeCurrent);
     connect(m_pinButton, &QPushButton::clicked, this, &SourcePane::pinQuote);
     connect(m_dots, &DotBar::clicked, this, &SourcePane::select);
@@ -435,7 +441,17 @@ void SourcePane::rebuildTabs()
         auto *tab = new QPushButton(metrics.elidedText(name, Qt::ElideMiddle, 140), this);
         tab->setObjectName(i == m_index ? QStringLiteral("SourceTabActive")
                                         : QStringLiteral("SourceTab"));
-        tab->setToolTip(tr("%1  (Ctrl+%2)").arg(m_paths.at(i)).arg(i + 1));
+        const QString label = m_sourceLabels.value(m_paths.at(i), tr("Local file"));
+        tab->setToolTip(tr("%1\n%2  (Ctrl+%3)\nRight-click to set DOI / arXiv ID")
+                            .arg(label, QFileInfo(m_paths.at(i)).fileName()).arg(i + 1));
+        tab->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(tab, &QWidget::customContextMenuRequested, this, [this, i, tab](const QPoint &pos) {
+            QMenu menu(tab);
+            QAction *info = menu.addAction(tr("Paper identifier and licence…"));
+            if (menu.exec(tab->mapToGlobal(pos)) == info && i < m_paths.size()) {
+                emit sourceInfoRequested(m_paths.at(i));
+            }
+        });
         tab->setCursor(Qt::PointingHandCursor);
         connect(tab, &QPushButton::clicked, this, [this, i] { select(i); });
         m_tabs->addWidget(tab);
@@ -681,8 +697,9 @@ void SourcePane::refreshMarks()
 
     QVector<PdfSelectionView::Mark> marks;
     QList<QTextEdit::ExtraSelection> extras;
-    for (const Anchor &anchor : std::as_const(m_anchors)) {
-        if (documentIndexFor(anchor) != m_index) {
+    for (qsizetype i = 0; i < m_anchors.size(); ++i) {
+        const Anchor &anchor = m_anchors.at(i);
+        if (!m_referenced.value(i, false) || documentIndexFor(anchor) != m_index) {
             continue;
         }
         Anchor placed = anchor;
@@ -712,6 +729,23 @@ void SourcePane::refreshMarks()
     } else {
         mTextView->setExtraSelections(extras);
     }
+}
+
+void SourcePane::setSourceLabels(const QHash<QString, QString> &labels)
+{
+    if (labels != m_sourceLabels) {
+        m_sourceLabels = labels;
+        rebuildTabs();
+    }
+}
+
+void SourcePane::setReferencedAnchors(const QVector<bool> &referenced)
+{
+    if (referenced == m_referenced) {
+        return; // typing that doesn't touch a token costs nothing here
+    }
+    m_referenced = referenced;
+    refreshMarks();
 }
 
 void SourcePane::setKnownAnchors(const QVector<Anchor> &anchors)

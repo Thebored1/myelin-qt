@@ -79,14 +79,49 @@ reliable option.
 
 ## Publishing
 
-**Ctrl+Shift+E** exports the note with the same Anchor objects into a folder:
-`note.html` (with the anchor JSON embedded), `anchors.json`, copies of the
-bound sources, and `verify.py`. Run `python3 verify.py` in that folder to
-run the full resolution ladder against the bundled bytes (PDFs need
-`pip install pypdfium2`, the same pdfium engine the app uses, so offsets line
-up). In `note.html` each `[n]` checks its source hash in the browser (serve the
-folder over HTTP) and runs the ladder for text sources. The reader gets the
-same struct, not a rendered quote string.
+**Ctrl+Shift+E** exports the note to a folder: `note.html`, `anchors.json`,
+`verify.py`, and `sources/` for the files that may be redistributed.
+
+Each source has a kind, set automatically on attach (arXiv stamp / file name,
+DOI on the first page) and editable via right-click on its tab:
+
+| Kind | Export |
+|---|---|
+| Local file (your own) | bundled |
+| arXiv / DOI, open licence (CC-BY) | bundled, shown in the embedded viewer |
+| arXiv, not marked open | linked; the viewer embeds arxiv.org's PDF |
+| DOI, not open | linked only: opens in a new tab, never re-hosted |
+
+Every anchor carries `source_kind`/`source_id` plus `source_sha256`, and the
+page says plainly that the hash is of **the copy the author used**.
+
+Verification, labelled for what it proves:
+
+- **Online** (page served over HTTPS): bundled sources are fetched and hashed
+  automatically: "Matches the author's copy". arXiv PDFs fetched from arXiv
+  itself: "Matches the published paper" (or "differs").
+- **Offline**: drop your copy onto the page; the browser hashes it locally:
+  "Your file is byte-identical to the author's copy". Or run
+  `python3 verify.py paper.pdf`.
+- **No file**: "Not verified here", with the DOI link.
+
+### Adding papers
+
+**+ Source** offers *From file*, *By arXiv ID* (downloads from arxiv.org) and
+*By DOI*. A DOI is looked up on OpenAlex; if a location lists a PDF under
+CC BY, CC BY-SA, CC0 or public domain, that copy is downloaded and its licence
+recorded. The licence check is per location: a CC BY preprint never makes a
+publisher PDF bundleable. Downloads must be real PDFs (Content-Type and
+`%PDF-` header); challenge pages fall through to the next location. Closed
+papers ask for your own copy, which is never auto-marked as open.
+
+Bundled CC BY / BY-SA sources are published unmodified as separate files, and
+the export prints attribution (title, authors, link, licence) on the page.
+
+Privacy: lookups and downloads send no account, email or user identifier
+(client name `MyelinNotes/0.1`). The servers contacted (OpenAlex, arXiv,
+publisher hosts) do see your IP address, as with any web request. An optional
+free OpenAlex API key can be set in **Settings** if you hit rate limits.
 
 ## Requirements
 
@@ -123,3 +158,30 @@ using it under the LGPL.
 Markdown rendering uses **md4c** (MIT licensed), zlib (zlib license) is used
 for EPUB extraction, and all are linked as external libraries. No
 anti-tamper or license-check code is present.
+
+## Search (Ctrl+K)
+
+**Ctrl+K** opens a search palette over every note (title and body) and every
+page of every attached source. Results are ranked with BM25 (titles weigh
+more), show a snippet with the matched words in bold, and open on Enter: a
+note opens in the editor, a page hit opens its note and jumps the source pane
+to that page. Every word you type is a prefix match (`evid` finds
+*evidence*), accents are ignored, and words are ANDed; no query syntax to
+learn and none that can break. Matching starts at two characters.
+
+The index is SQLite FTS5 in `search.sqlite` next to the notes folder. It is
+built on a background thread with its own connection, so indexing never
+blocks typing. Queries run on their own reader thread: each keystroke
+cancels the previous query, so the palette never makes typing wait. Sources are re-extracted only when a
+file's size or modification time changes.
+
+## Performance
+
+Performance is the key requirement. `ctest` runs `perf-bench`, which drives
+the real app offscreen with generated 15 MB PDFs and fails if any hot path
+(note switch, render, cursor move, keystroke, PDF drag-select) exceeds its
+budget. Set `MYELIN_PERF_SCALE=2` to loosen budgets on slow machines.
+
+```
+cmake --build build && (cd build && ctest --output-on-failure)
+```

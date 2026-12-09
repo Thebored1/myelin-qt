@@ -16,3 +16,25 @@ In practice:
   `QPalette` + the custom `QProxyStyle` in `src/theme.cpp`.
 - Measure before and after changes that could affect responsiveness (note
   switch, typing, scrolling, PDF selection) and report the numbers.
+
+## Performance budgets are enforced
+
+`tests/perf_bench.cpp` runs the real app offscreen and fails if any hot path
+exceeds its budget. Run it after every change, before calling work done:
+
+```
+cmake --build build && (cd build && ctest --output-on-failure)
+```
+
+- Never raise a budget to make a change pass. Make the change faster, or
+  stop and tell the user what it costs and why.
+- A new feature that adds a hot path (something run per keystroke, cursor
+  move, mouse move, paint or switch) gets a new metric and budget in the
+  benchmark in the same change.
+- Current baseline (dev machine, offscreen): note switch ~45 ms with a 15 MB
+  PDF, full render ~0.9 ms, cursor move on anchor line ~0.06 ms, keystroke
+  ~0.15 ms, PDF drag ~4 ms per frame, Ctrl+K search ~0 ms GUI cost and
+  ~4 ms keystroke-to-results.
+- Search queries never run on the GUI thread (reader thread, latest query
+  wins via sqlite3_interrupt). Long text sources are indexed in ~3000-char
+  sections: big FTS5 rows make ranking/snippets slow.

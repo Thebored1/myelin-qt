@@ -67,6 +67,11 @@ private:
     void notify();
 
     bool m_dragging = false;
+    // QPdfDocument::getSelection re-parses the page text on every call
+    // (~6 ms on a dense page), so mouse moves are coalesced: only the latest
+    // point is resolved, once per event-loop pass.
+    bool m_selectionQueued = false;
+    QPointF m_queuedPoint;
     QPointF m_press;
     int m_selectionPage = -1;
     std::optional<QPdfSelection> m_selection;

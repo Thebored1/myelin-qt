@@ -4,6 +4,8 @@
 #include <QFile>
 #include <QPdfDocument>
 #include <QPdfSelection>
+#include <QJsonArray>
+#include <QRegularExpression>
 
 namespace {
 constexpr qsizetype kContextLength = 40;
@@ -36,6 +38,124 @@ void place(Anchor &anchor, const QString &text, int page, int at)
 }
 } // namespace
 
+QString SourceInfo::url() const
+{
+    if (kind == QLatin1String("doi") && !id.isEmpty()) {
+        return QStringLiteral("https://doi.org/") + id;
+    }
+    if (kind == QLatin1String("arxiv") && !id.isEmpty()) {
+        return QStringLiteral("https://arxiv.org/abs/") + id;
+    }
+    return {};
+}
+
+bool SourceInfo::licenceAllowsBundling(const QString &licence)
+{
+    // BY, BY-SA, CC0 and public domain allow republishing unchanged, also on
+    // a commercial page. NC and ND variants are excluded on purpose.
+    const QString l = licence.toLower();
+    if (l.contains(QLatin1String("-nc")) || l.contains(QLatin1String("-nd"))) {
+        return false;
+    }
+    return l == QLatin1String("cc-by") || l.startsWith(QLatin1String("cc-by-sa"))
+        || QRegularExpression(QStringLiteral("^cc-by-\\d")).match(l).hasMatch()
+        || l.startsWith(QLatin1String("cc0")) || l == QLatin1String("public-domain");
+}
+
+QString SourceInfo::licenceName(const QString &licence)
+{
+    const QString l = licence.toLower();
+    static const QRegularExpression versioned(QStringLiteral("^cc-(by(?:-sa|-nc|-nd|-nc-sa|-nc-nd)?)-(\\d\\.\\d)$"));
+    if (const auto m = versioned.match(l); m.hasMatch()) {
+        return QStringLiteral("CC %1 %2").arg(m.captured(1).toUpper().replace(QLatin1Char('-'), QLatin1Char(' ')).replace(QStringLiteral("BY "), QStringLiteral("BY-")), m.captured(2));
+    }
+    if (l.startsWith(QLatin1String("cc-"))) {
+        return QStringLiteral("CC ") + l.mid(3).toUpper() + QStringLiteral(" (version not stated)");
+    }
+    if (l == QLatin1String("cc0")) return QStringLiteral("CC0 1.0");
+    if (l == QLatin1String("public-domain")) return QStringLiteral("Public domain");
+    return licence.isEmpty() ? QStringLiteral("Unknown / not open") : licence;
+}
+
+QString SourceInfo::licenceUrl(const QString &licence)
+{
+    const QString l = licence.toLower();
+    static const QRegularExpression versioned(QStringLiteral("^cc-((?:by)(?:-sa|-nc|-nd|-nc-sa|-nc-nd)?)-(\\d\\.\\d)$"));
+    if (const auto m = versioned.match(l); m.hasMatch()) {
+        return QStringLiteral("https://creativecommons.org/licenses/%1/%2/").arg(m.captured(1), m.captured(2));
+    }
+    if (l == QLatin1String("cc0")) return QStringLiteral("https://creativecommons.org/publicdomain/zero/1.0/");
+    if (l.startsWith(QLatin1String("cc-"))) {
+        // Version unknown: point at the family list rather than guess a version.
+        return QStringLiteral("https://creativecommons.org/licenses/");
+    }
+    return {};
+}
+
+QString SourceInfo::versionName(const QString &version)
+{
+    if (version == QLatin1String("publishedVersion")) return QStringLiteral("published version");
+    if (version == QLatin1String("acceptedVersion")) return QStringLiteral("accepted manuscript");
+    if (version == QLatin1String("submittedVersion")) return QStringLiteral("preprint (submitted version)");
+    return {};
+}
+
+QJsonObject SourceInfo::toJson() const
+{
+    QJsonObject json{{QStringLiteral("kind"), kind},
+                     {QStringLiteral("id"), id},
+                     {QStringLiteral("open_licence"), bundleAllowed() && isPaper()}};
+    if (!licence.isEmpty()) json.insert(QStringLiteral("licence"), licence);
+    if (!licenceSource.isEmpty()) json.insert(QStringLiteral("licence_source"), licenceSource);
+    if (!downloadedFrom.isEmpty()) json.insert(QStringLiteral("downloaded_from"), downloadedFrom);
+    if (!copyVersion.isEmpty()) json.insert(QStringLiteral("copy_version"), copyVersion);
+    if (!title.isEmpty()) json.insert(QStringLiteral("title"), title);
+    if (!authors.isEmpty()) json.insert(QStringLiteral("authors"), QJsonArray::fromStringList(authors));
+    return json;
+}
+
+SourceInfo SourceInfo::fromJson(const QJsonObject &json)
+{
+    SourceInfo info;
+    info.kind = json.value(QStringLiteral("kind")).toString(QStringLiteral("local_file"));
+    info.id = json.value(QStringLiteral("id")).toString();
+    info.licence = json.value(QStringLiteral("licence")).toString();
+    info.licenceSource = json.value(QStringLiteral("licence_source")).toString();
+    info.downloadedFrom = json.value(QStringLiteral("downloaded_from")).toString();
+    info.copyVersion = json.value(QStringLiteral("copy_version")).toString();
+    info.title = json.value(QStringLiteral("title")).toString();
+    for (const QJsonValue &v : json.value(QStringLiteral("authors")).toArray()) {
+        info.authors.append(v.toString());
+    }
+    // A bare "open" tick from older versions, without a licence, no longer
+    // counts: the user must pick the specific licence.
+    return info;
+}
+
+SourceInfo SourceInfo::detect(const QString &fileName, const QString &firstPageText)
+{
+    SourceInfo info;
+    // arXiv: new-style IDs (2301.01234v2) in the file name or the page's
+    // "arXiv:2301.01234v2" stamp.
+    static const QRegularExpression arxiv(
+        QStringLiteral("(?:arXiv:)?\\b(\\d{4}\\.\\d{4,5}(?:v\\d+)?)\\b"));
+    static const QRegularExpression doi(
+        QStringLiteral("\\b(10\\.\\d{4,9}/[^\\s\"<>]+[^\\s\"<>.,;)])"));
+    const QRegularExpressionMatch stamp = arxiv.match(firstPageText);
+    const QRegularExpressionMatch name = arxiv.match(fileName);
+    if (firstPageText.contains(QLatin1String("arXiv:")) && stamp.hasMatch()) {
+        info.kind = QStringLiteral("arxiv");
+        info.id = stamp.captured(1);
+    } else if (name.hasMatch()) {
+        info.kind = QStringLiteral("arxiv");
+        info.id = name.captured(1);
+    } else if (const QRegularExpressionMatch d = doi.match(firstPageText); d.hasMatch()) {
+        info.kind = QStringLiteral("doi");
+        info.id = d.captured(1);
+    }
+    return info;
+}
+
 QString anchorStatusName(AnchorStatus status)
 {
     switch (status) {
@@ -61,6 +181,12 @@ QJsonObject Anchor::toJson() const
     if (!sourceUri.isEmpty()) {
         json.insert(QStringLiteral("source_uri"), sourceUri);
     }
+    if (!sourceKind.isEmpty()) {
+        json.insert(QStringLiteral("source_kind"), sourceKind);
+    }
+    if (!sourceId.isEmpty()) {
+        json.insert(QStringLiteral("source_id"), sourceId);
+    }
     return json;
 }
 
@@ -78,6 +204,8 @@ Anchor Anchor::fromJson(const QJsonObject &json)
     anchor.sourceVersion = static_cast<quint32>(
         json.value(QStringLiteral("source_version")).toInteger(0));
     anchor.sourceUri = json.value(QStringLiteral("source_uri")).toString();
+    anchor.sourceKind = json.value(QStringLiteral("source_kind")).toString();
+    anchor.sourceId = json.value(QStringLiteral("source_id")).toString();
     if (anchor.sourceSha256.size() != kShaLength) {
         anchor.sourceSha256.clear();
     }

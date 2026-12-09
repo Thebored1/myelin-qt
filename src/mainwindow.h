@@ -2,11 +2,20 @@
 
 #include <QMainWindow>
 #include <QString>
+#include <QUrl>
+#include <QVector>
+
+#include <functional>
 
 class MarkdownEditor;
 struct Anchor;
+struct Note;
 class NoteStore;
 class SourcePane;
+class PaperFetcher;
+class SearchIndex;
+class SearchPalette;
+struct SourceInfo;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -37,6 +46,11 @@ private slots:
     void onSourceChanged(int index);
     void onQuotePinned(const Anchor &anchor);
     void exportWorkspace();
+    void editSourceInfo(const QString &path);
+    void addSourceByArxiv();
+    void addSourceByDoi();
+    void openSettings();
+    void openSearchResult(const QString &noteId, const QString &path, int page);
 
 private:
     void buildUi();
@@ -45,8 +59,20 @@ private:
     void loadNoteIntoEditor(const QString &id);
     void updateEditorState();
     void saveCurrentEditor();
+    void pushSourceLabels(const Note &note);
+    // Records the identity of a file already in the note's folder, then attaches it.
+    QString sourcePathFor(const QString &noteId, const QString &name) const;
+    void tryOpenCopies(const QString &noteId, QVector<SourceInfo> candidates,
+                       const SourceInfo &fallback);
+    void updateSourceInfo(const QString &noteId, const QString &path,
+                          const std::function<void(SourceInfo &)> &change);
+    void attachOwnCopy(const QString &noteId, const SourceInfo &info, const QString &why);
+    void attachIdentified(const QString &noteId, const QString &path, const SourceInfo &info);
 
     NoteStore *m_store = nullptr;
+    PaperFetcher *m_fetcher = nullptr;
+    SearchIndex *m_index = nullptr;
+    SearchPalette *m_palette = nullptr;
     SourcePane *m_sources = nullptr;
     MarkdownEditor *m_body = nullptr;
     QLineEdit *m_search = nullptr;
