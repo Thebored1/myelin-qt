@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QHash>
 #include <QString>
 #include <QUrl>
 #include <QVector>
@@ -15,11 +16,14 @@ class SourcePane;
 class PaperFetcher;
 class SearchIndex;
 class SearchPalette;
+class ParagraphIndex;
+struct ParagraphHit;
 struct SourceInfo;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
+class QSplitter;
 class QTimer;
 
 class MainWindow : public QMainWindow
@@ -31,6 +35,7 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
@@ -50,7 +55,16 @@ private slots:
     void addSourceByArxiv();
     void addSourceByDoi();
     void openSettings();
+    QWidget *buildFormatBar(QWidget *parent);
+    void refreshFormatBar();
+    void layoutFormatBar();
     void openSearchResult(const QString &noteId, const QString &path, int page);
+    void openParagraph(const ParagraphHit &hit);
+    void openSearchForCursor();
+    void previewParagraph(const ParagraphHit &hit);
+    void insertCitation(const ParagraphHit &hit);
+    bool migrateAnchorInNote(const QString &noteId, int index,
+                             const QVector<Anchor> &children);
 
 private:
     void buildUi();
@@ -68,12 +82,26 @@ private:
                           const std::function<void(SourceInfo &)> &change);
     void attachOwnCopy(const QString &noteId, const SourceInfo &info, const QString &why);
     void attachIdentified(const QString &noteId, const QString &path, const SourceInfo &info);
+    void applySourcePaneWidth();
+    void saveUiState();
 
     NoteStore *m_store = nullptr;
     PaperFetcher *m_fetcher = nullptr;
+    QWidget *m_formatBar = nullptr;
+    // Toolbar items in order; split between the main row and the overflow
+    // row (shown with the "⋯" toggle) depending on the available width.
+    QVector<QWidget *> m_formatItems;
+    QWidget *m_formatRow1 = nullptr;
+    QWidget *m_formatRow2 = nullptr;
+    class QPushButton *m_formatMore = nullptr;
+    int m_formatLaidOutWidth = -1;
+    class QComboBox *m_styleBox = nullptr;
+    QHash<QString, class QPushButton *> m_formatButtons;
     SearchIndex *m_index = nullptr;
+    ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
     SourcePane *m_sources = nullptr;
+    class QPushButton *m_addSourceButton = nullptr;
     MarkdownEditor *m_body = nullptr;
     QLineEdit *m_search = nullptr;
     QListWidget *m_list = nullptr;
@@ -82,6 +110,10 @@ private:
     QLineEdit *m_title = nullptr;
     QLabel *m_status = nullptr;
     QTimer *m_saveTimer = nullptr;
+    QSplitter *m_splitter = nullptr;
+    QTimer *m_uiStateTimer = nullptr;
+    int m_sourcePaneWidth = 440;
+    bool m_useGpuModel = true;
     QString m_currentId;
     int m_currentSource = -1;
     int m_previousSource = -1;

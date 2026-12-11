@@ -5,6 +5,7 @@
 #include <QPdfDocument>
 #include <QPdfSelection>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QThread>
 
 #include <sqlite3.h>
@@ -23,6 +24,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
     note_id UNINDEXED, path UNINDEXED, page UNINDEXED, text,
     tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
 INSERT INTO notes_fts(notes_fts, rank) VALUES ('rank', 'bm25(0.0, 10.0, 1.0)');
+CREATE TABLE IF NOT EXISTS index_meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS indexed_files(
     note_id TEXT NOT NULL, path TEXT NOT NULL, size INTEGER, mtime INTEGER,
     PRIMARY KEY (note_id, path));
@@ -39,6 +41,13 @@ sqlite3 *openDb(const QString &path)
     }
     sqlite3_busy_timeout(db, 2000);
     sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr);
+    // Bump when page text extraction changes: forgets file states so every
+    // source is re-indexed once with the new rules.
+    sqlite3_exec(db,
+        "BEGIN;"
+        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '2';"
+        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '2');"
+        "COMMIT;", nullptr, nullptr, nullptr);
     return db;
 }
 
@@ -82,6 +91,9 @@ public:
                                 m_deleteNotePages}) {
             sqlite3_finalize(s);
         }
+        // Fold the write-ahead log into the database and shrink it to zero on
+        // exit; SQLite never shrinks the -wal file by itself.
+        if (m_db) sqlite3_wal_checkpoint_v2(m_db, nullptr, SQLITE_CHECKPOINT_TRUNCATE, nullptr, nullptr);
         sqlite3_close(m_db);
     }
 
@@ -163,7 +175,13 @@ public:
             if (doc.load(path) != QPdfDocument::Error::None) return;
             pages.reserve(doc.pageCount());
             for (int p = 0; p < doc.pageCount(); ++p) {
-                pages.append(doc.getAllText(p).text());
+                QString text = doc.getAllText(p).text();
+                // Rejoin words hyphenated at line breaks: pdfium emits U+FFFE
+                // there, which the tokenizer would treat as a word boundary,
+                // so "research" wouldn't match "re-/search".
+                static const QRegularExpression hyphenBreak(QStringLiteral("[\\x{FFFE}\\x{00AD}]\\s*"));
+                text.replace(hyphenBreak, QString());
+                pages.append(text);
             }
         } else {
             // Text sources (txt/md/html/epub) have no pages. Index them in
@@ -258,6 +276,14 @@ SearchIndex::~SearchIndex()
     if (m_db) sqlite3_interrupt(m_db);
     m_readerThread->quit();
     m_readerThread->wait();
+    // Close the read connection first so the writer's TRUNCATE checkpoint
+    // isn't blocked by an open reader.
+    for (sqlite3_stmt *stmt : {m_noteRank, m_noteRow, m_pageRank, m_pageRow}) {
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_close(m_db);
+    m_db = nullptr;
+    m_noteRank = m_noteRow = m_pageRank = m_pageRow = nullptr;
     m_thread->quit();
     m_thread->wait();
     for (sqlite3_stmt *stmt : {m_noteRank, m_noteRow, m_pageRank, m_pageRow}) {

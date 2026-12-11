@@ -44,7 +44,13 @@ QVector<bool> Note::referencedAnchors(const QString &body, qsizetype anchorCount
 
 QString Note::anchorLink(int number, const QString &quote)
 {
-    QString text = quote.simplified();
+    // Display only: pdfium marks a line-break hyphen as U+FFFE (soft hyphen
+    // U+00AD elsewhere). Drop it so "re\uFFFEsearch" reads "research". The
+    // anchor's stored text keeps the exact characters.
+    QString text = quote;
+    text.remove(QChar(0xFFFE));
+    text.remove(QChar(0x00AD));
+    text = text.simplified();
     text.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
     text.replace(QLatin1Char('['), QStringLiteral("\\["));
     text.replace(QLatin1Char(']'), QStringLiteral("\\]"));

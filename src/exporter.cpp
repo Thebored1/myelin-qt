@@ -1,5 +1,7 @@
 #include "exporter.h"
 
+#include <QResource>
+
 #include "markdownrenderer.h"
 #include "note.h"
 
@@ -11,9 +13,15 @@
 #include <QRegularExpression>
 #include <QUrl>
 
+static void ensurePublishResources()
+{
+    Q_INIT_RESOURCE(publish);
+}
+
 namespace {
 QByteArray resource(const QString &name)
 {
+    ensurePublishResources();
     QFile file(QStringLiteral(":/publish/") + name);
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }

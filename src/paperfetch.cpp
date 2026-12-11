@@ -39,21 +39,29 @@ void PaperFetcher::get(const QUrl &url, int attempt, std::function<void(QNetwork
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader, QByteArrayLiteral("MyelinNotes/0.1"));
-    request.setTransferTimeout(30000);
+    // Inactivity timeout only (no total limit): arXiv throttles to a crawl
+    // at times, and 30 s of silence was too strict for it.
+    request.setTransferTimeout(120000);
     QNetworkReply *reply = m_network->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, url, attempt, done] {
-        reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (status == 429 && attempt + 1 < kMaxAttempts) {
             // Shared university IPs hit rate limits; wait as told, with backoff.
             bool ok = false;
             int wait = reply->rawHeader("Retry-After").trimmed().toInt(&ok);
             if (!ok || wait <= 0) wait = 1 << attempt;
+            reply->deleteLater();
             QTimer::singleShot(qMin(wait, kMaxRetryAfterSeconds) * 1000, this,
                                [this, url, attempt, done] { get(url, attempt + 1, done); });
             return;
         }
-        done(reply);
+        // Run the callback after this signal has returned, and delete the
+        // reply only once the callback is done. Callbacks open dialogs (nested
+        // event loops); deleting the reply inside one crashed the app.
+        QMetaObject::invokeMethod(this, [reply, done] {
+            done(reply);
+            reply->deleteLater();
+        }, Qt::QueuedConnection);
     });
 }
 

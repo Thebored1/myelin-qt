@@ -1,0 +1,35 @@
+{
+  "id": "harrier-oss-v1-0.6B-Q4_K_M",
+  "name": "Harrier-OSS-v1-0.6B (Q4_K_M)",
+  "filename": "harrier-oss-v1-0.6B-Q4_K_M.gguf",
+  "sizeBytes": 396705600,
+  "sha256": "90d684bf550ca2c50de9191f6d18c5d8b20d89dba78257478eb746e88c66ecb3",
+  "embeddingDim": 1024,
+  "maxSequenceTokens": 1024,
+  "queryPrefix": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
+  "documentPrefix": "",
+  "serveFlags": [
+    "--embedding",
+    "--pooling", "last",
+    "--embd-normalize", "2",
+    "--ctx-size", "8192",
+    "--batch-size", "512",
+    "--ubatch-size", "256",
+    "--n-gpu-layers", "99",
+    "--threads", "4",
+    "--parallel", "4",
+    "--no-webui"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "weights": "Copyright (c) Microsoft Corporation",
+    "gguf": "Copyright (c) 2025 SuperPauly",
+    "runtime": "Copyright (c) 2023-2026 The ggml authors",
+    "notices": "LICENSE-THIRD-PARTY"
+  },
+  "sources": {
+    "weights": "https://huggingface.co/microsoft/harrier-oss-v1-0.6b",
+    "gguf": "https://huggingface.co/SuperPauly/harrier-oss-v1-0.6b-gguf",
+    "runtime": "https://github.com/ggml-org/llama.cpp"
+  }
+}

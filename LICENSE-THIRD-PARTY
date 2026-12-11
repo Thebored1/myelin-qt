@@ -1,0 +1,109 @@
+Myelin Notes — third-party notices for the optional offline paragraph model
+
+Myelin Notes itself is distributed under the licence in LICENSE. The files
+below are not part of the Myelin Notes source tree; they are the third-party
+components you may ship alongside it. Nothing here is copyleft, so commercial
+distribution is allowed. Keep this file with every package that includes the
+model or the llama.cpp runtime.
+
+================================================================================
+MIT License (applies to each component listed below)
+================================================================================
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+1. Harrier-OSS-v1-0.6B — model weights and tokenizer
+================================================================================
+
+Copyright (c) Microsoft Corporation
+
+Licensed under the MIT License (declared in the model card and repository
+metadata).
+
+Upstream: https://huggingface.co/microsoft/harrier-oss-v1-0.6b
+
+Model card note that must stay with the model: queries must be encoded with
+the instruction prefix
+
+  Instruct: Given a web search query, retrieve relevant passages that answer
+  the query
+  Query: <your query>
+
+Documents are encoded with no prefix. Omitting the prefix degrades recall.
+Pooling is last-token, embeddings are L2-normalised by the runtime
+(--pooling last --embd-normalize 2).
+
+================================================================================
+2. harrier-oss-v1-0.6B-Q4_K_M.gguf — quantised GGUF conversion
+================================================================================
+
+Copyright (c) 2025 SuperPauly (GGUF conversion)
+
+Licensed under the MIT License (declared in the model card and repository
+metadata; base model: microsoft/harrier-oss-v1-0.6b).
+
+Upstream: https://huggingface.co/SuperPauly/harrier-oss-v1-0.6b-gguf
+
+The exact file this application is built against:
+
+  filename: harrier-oss-v1-0.6B-Q4_K_M.gguf
+  bytes:    396705600 (378.33 MiB)
+  SHA-256:  90d684bf550ca2c50de9191f6d18c5d8b20d89dba78257478eb746e88c66ecb3
+
+The same value is pinned in resources/harrier-model.json and checked by the
+application before the model is loaded. If the file on disk does not match,
+the app refuses to run it.
+
+================================================================================
+3. llama.cpp — embedding runtime
+================================================================================
+
+Copyright (c) 2023-2026 The ggml authors
+
+Licensed under the MIT License.
+
+Upstream: https://github.com/ggml-org/llama.cpp
+
+Myelin Notes does not bundle llama.cpp. It looks for a user-supplied
+llama-server (PATH, MYELIN_LLAMA_SERVER, or the app-data bin directory) and
+starts it locally with --embedding. If you ship a llama.cpp binary yourself,
+include this notice and, if you also ship the CUDA vendor libraries from its
+build, include NVIDIA's CUDA redistributable notices as well.
+
+================================================================================
+4. Model manifest
+================================================================================
+
+resources/harrier-model.json is the package manifest. It pins the filename,
+byte size, SHA-256, embedding dimension, required query prefix and the serve
+flags. Do not edit the hash to make a mismatched file load; replace the file.
+
+================================================================================
+pdfium (third_party/pdfium) — PDF geometry for the liquid view
+================================================================================
+
+Prebuilt libpdfium.so from https://github.com/bblanchon/pdfium-binaries
+(chromium/8206 build, see third_party/pdfium/VERSION). pdfium is BSD-3-Clause
+(third_party/pdfium/LICENSE); its bundled components (FreeType under the FTL,
+libjpeg-turbo, OpenJPEG, lcms2, libpng, zlib, abseil, ICU, HarfBuzz, highway,
+simdutf, fast_float, dragonbox, agg, llvm-libc) are permissively licensed;
+their texts are in third_party/pdfium/licenses/. No copyleft component is
+linked. Ship libpdfium.so next to the myelin-notes executable together with
+those licence files.

@@ -10,14 +10,21 @@ A small desktop notes app built with Qt Widgets.
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)
 - Each note is a workspace bound to a small set of source documents
 - A source pane sits to the left of the note: PDF, EPUB, HTML and text files
+- **Liquid** reflows any source into a responsive reading column using
+  deterministic content-addressed blocks: columns, paragraphs, headings,
+  footnotes and figures (as page crops) come from real PDF geometry (pdfium).
+  Everything the original view does works in liquid and vice versa: selection,
+  copy, Pin quote, permanent marks, anchor status highlights and Ctrl+K
+  previews (see docs/liquid-sources.md)
 - Cursor-driven anchors select and jump within the source pane; dots at the bottom-left show which source is active
 - One JSON file per note, saved atomically
 
 ## Source documents
 
 Use **+ Source** above the source pane to attach a PDF, EPUB, HTML, Markdown or
-text file. The paths are stored on the note (not copied into the notes
-folder). Use **Remove** to detach the current source.
+text file. Each note takes a private copy of the file into its own sources
+folder, so later edits to the original cannot silently invalidate citations.
+Use **Remove** to detach the current source.
 
 Instead of PDF-style tabs, put anchors in the note and let the cursor drive
 the source pane:
@@ -127,7 +134,10 @@ free OpenAlex API key can be set in **Settings** if you hit rate limits.
 
 - CMake 3.16+
 - A C++20 compiler
-- Qt 6.5+ (Core, Gui, Widgets, Pdf, PdfWidgets)
+- Qt 6.8 LTS (Core, Gui, Widgets, Pdf, PdfWidgets). Chosen over Qt 6.12
+  LTS: 6.8 is supported to 2029 and remains maintained, while 6.12 is the
+  newest LTS and no Myelin feature needs it; 6.8 is what this tree is built and
+  tested against. See [docs/qt-lts.md](docs/qt-lts.md).
 - md4c (development package: `libmd4c-dev` on Debian/Ubuntu)
 - zlib (`zlib1g-dev` on Debian/Ubuntu)
 
@@ -159,15 +169,48 @@ Markdown rendering uses **md4c** (MIT licensed), zlib (zlib license) is used
 for EPUB extraction, and all are linked as external libraries. No
 anti-tamper or license-check code is present.
 
-## Search (Ctrl+K)
+The optional paragraph model is **Harrier-OSS-v1-0.6B Q4_K_M** (weights and
+tokenizer MIT, Copyright (c) Microsoft Corporation; GGUF conversion MIT,
+Copyright (c) 2025 SuperPauly) and the runtime is **llama.cpp** (MIT,
+Copyright (c) 2023-2026 The ggml authors). The full notices and the pinned
+model SHA-256 are in LICENSE-THIRD-PARTY; the machine-readable pin is
+resources/harrier-model.json.
 
-**Ctrl+K** opens a search palette over every note (title and body) and every
-page of every attached source. Results are ranked with BM25 (titles weigh
-more), show a snippet with the matched words in bold, and open on Enter: a
-note opens in the editor, a page hit opens its note and jumps the source pane
-to that page. Every word you type is a prefix match (`evid` finds
-*evidence*), accents are ignored, and words are ANDed; no query syntax to
-learn and none that can break. Matching starts at two characters.
+## Find a paragraph you vaguely remember (Ctrl+K)
+
+**Ctrl+K in the note pane** is a citation picker. It seeds the query from the
+sentence at the cursor and returns **up to ten real paragraphs** from that
+note's PDFs, each with a two-line preview and its page. The panel opens over
+the note pane. Nothing is preselected: Up/Down (or a click) chooses a result,
+and the source pane scrolls to and spotlights that passage live; the editor
+caret does not move. **Enter** writes an Anchor for the exact span and inserts
+its Markdown link at the caret, ready to keep typing. Enter without choosing a
+result does nothing (the picker asks you to choose first).
+
+It runs completely offline: a single 379 MB Harrier-OSS-v1-0.6B Q4_K_M GGUF
+served by a local llama-server on 127.0.0.1. No cloud API, no chatbot, no
+generated summary. The model file is pinned by size and SHA-256
+(90d684bf550ca2c50de9191f6d18c5d8b20d89dba78257478eb746e88c66ecb3) in
+resources/harrier-model.json and checked before every launch of the server.
+
+Indexing and query embedding happen on a worker thread; the GUI never reads a
+PDF for this. Paragraphs are stored with page-local offsets (the same
+coordinates as anchors) in semantic.sqlite next to search.sqlite, and are
+re-embedded only when a source's size, mtime or the model hash changes.
+
+Setup, model/runtime locations and the licence chain are in
+docs/semantic-search.md. **Settings → Paragraph model device** switches the
+local model between GPU (fastest) and CPU (no CUDA required); it applies
+immediately. If the model or runtime is missing, Ctrl+K explains what is
+missing and falls back to the text index below.
+
+## Text search fallback (Ctrl+K without the model)
+
+The same palette can still search every note (title and body) and every page
+of every attached source with SQLite FTS5/BM25 (titles weigh more). Results
+show a snippet with the matched words in bold and open on Enter. Every word is
+a prefix match (`evid` finds *evidence*), accents are ignored, and words are
+ANDed; no query syntax to learn and none that can break.
 
 The index is SQLite FTS5 in `search.sqlite` next to the notes folder. It is
 built on a background thread with its own connection, so indexing never

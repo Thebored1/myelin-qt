@@ -7,6 +7,7 @@
 
 #include "theme.h"
 #include <QKeyEvent>
+#include <QMimeData>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QKeySequence>
@@ -22,6 +23,14 @@
 
 namespace {
 constexpr int kUndoLimit = 200;
+// Note text is 90% of the UI font; headings scale from it. One table for both
+// rendered and raw (editing) headings, so a heading never changes size when
+// the cursor enters it.
+constexpr qreal kBodyScale = 0.9;
+constexpr qreal kHeadingScale[] = {1.0, 1.6, 1.35, 1.18, 1.08, 1.0, 1.0};
+// Line height as a percentage of the font's natural height, for every line
+// (rendered and raw alike, so nothing moves when the cursor enters a line).
+constexpr int kLineHeightPercent = 135;
 constexpr int kHtmlCacheLimit = 1000;
 
 QRegularExpression tableSeparatorPattern()
@@ -56,12 +65,134 @@ QString normalizeTableRow(const QString &line)
 }
 } // namespace
 
+QVector<MarkdownEditor::LineDecor> MarkdownEditor::computeDecor(const QStringList &lines)
+{
+    static const QRegularExpression listItem(
+        QStringLiteral("^([ \\t]*)([-*+]|(\\d{1,9})[.)])([ \\t]+)(\\[([ xX])\\][ \\t]+)?"));
+    static const QRegularExpression quote(QStringLiteral("^( {0,3}>[ ]?)+"));
+    static const QRegularExpression setextUnderline(QStringLiteral("^ {0,3}(=+|-+)[ \\t]*$"));
+    static const QRegularExpression atxHeading(QStringLiteral("^ {0,3}(#{1,6})(?:[ \\t]|$)"));
+
+    QVector<LineDecor> decor(lines.size());
+    QVector<int> indents;   // open list levels (indent columns)
+    QVector<int> counters;  // last ordered number per level
+    bool inFence = false;
+    for (int i = 0; i < lines.size(); ++i) {
+        const QString &line = lines.at(i);
+        const QString trimmed = line.trimmed();
+        LineDecor &d = decor[i];
+        if (trimmed.startsWith(QLatin1String("```")) || trimmed.startsWith(QLatin1String("~~~"))) {
+            inFence = !inFence;
+            continue;
+        }
+        if (inFence) {
+            continue;
+        }
+        if (trimmed.isEmpty()) {
+            continue; // lists survive blank lines
+        }
+        if (const auto m = listItem.match(line); m.hasMatch()) {
+            int indent = 0;
+            for (const QChar c : m.captured(1)) indent += c == QLatin1Char('\t') ? 4 : 1;
+            while (!indents.isEmpty() && indent < indents.last()) {
+                indents.removeLast();
+                counters.removeLast();
+            }
+            if (indents.isEmpty() || indent > indents.last()) {
+                indents.append(indent);
+                counters.append(0);
+            }
+            d.kind = LineDecor::List;
+            d.level = quint8(qMin<qsizetype>(indents.size() - 1, 8));
+            if (!m.captured(3).isEmpty()) {
+                const int written = m.captured(3).toInt();
+                // Display numbers like a renderer would: the first item sets
+                // the start, later ones count up from it.
+                d.number = counters.last() > 0 ? counters.last() + 1 : written;
+                counters.last() = d.number;
+            } else {
+                counters.last() = 0;
+            }
+            if (!m.captured(5).isEmpty()) {
+                d.task = m.captured(6) == QLatin1String(" ") ? 0 : 1;
+            }
+            d.stripChars = int(m.capturedEnd(0));
+            continue;
+        }
+        if (const auto m = quote.match(line); m.hasMatch()) {
+            d.kind = LineDecor::Quote;
+            d.quoteDepth = quint8(qMin<qsizetype>(m.captured(0).count(QLatin1Char('>')), 8));
+            d.stripChars = int(m.capturedEnd(0));
+            indents.clear();
+            counters.clear();
+            continue;
+        }
+        const bool indentedCode = (line.startsWith(QLatin1String("    ")) || line.startsWith(QLatin1Char('\t')))
+            && indents.isEmpty()
+            && (i == 0 || lines.at(i - 1).trimmed().isEmpty() || decor.at(i - 1).kind == LineDecor::IndentedCode);
+        if (indentedCode) {
+            d.kind = LineDecor::IndentedCode;
+            d.stripChars = line.startsWith(QLatin1Char('\t')) ? 1 : 4;
+            continue;
+        }
+        if (const auto m = atxHeading.match(line); m.hasMatch()) {
+            d.kind = LineDecor::Heading;
+            d.level = quint8(m.capturedLength(1));
+        } else if (i + 1 < lines.size() && !trimmed.startsWith(QLatin1Char('|'))) {
+            // A paragraph line followed by ==== or ---- is a setext heading.
+            if (const auto u = setextUnderline.match(lines.at(i + 1)); u.hasMatch()) {
+                d.kind = LineDecor::Heading;
+                d.level = u.captured(1).startsWith(QLatin1Char('=')) ? 1 : 2;
+                decor[i + 1].kind = LineDecor::Heading; // underline belongs to it
+                decor[i + 1].level = d.level;
+                ++i;
+            }
+        }
+        indents.clear();
+        counters.clear();
+    }
+    return decor;
+}
+
+void MarkdownEditor::applySpacing(QTextBlockFormat &format, const LineDecor &decor, bool afterTable)
+{
+    if (decor.kind == LineDecor::List || decor.kind == LineDecor::Quote) {
+        format.setTopMargin(0);
+        format.setBottomMargin(0);
+        format.setLeftMargin(leftMarginFor(decor));
+    } else if (decor.kind == LineDecor::Heading) {
+        // Breathing room above headings, scaled by level.
+        static constexpr int kTop[] = {0, 18, 14, 10, 8, 6, 6};
+        format.setTopMargin(kTop[qBound(0, int(decor.level), 6)]);
+        format.setBottomMargin(4);
+    }
+    if (afterTable) {
+        format.setTopMargin(qMax<qreal>(format.topMargin(), 12)); // gap below tables
+    }
+}
+
+int MarkdownEditor::leftMarginFor(const LineDecor &decor)
+{
+    switch (decor.kind) {
+    case LineDecor::List: return 40 + 24 * decor.level;
+    case LineDecor::Quote: return 18 * decor.quoteDepth;
+    case LineDecor::IndentedCode: return 0;
+    default: return 0;
+    }
+}
+
 MarkdownEditor::MarkdownEditor(QWidget *parent)
     : QTextEdit(parent)
 {
     setAcceptDrops(false);
     setTabChangesFocus(false);
     setCursorWidth(0); // draw our own caret in paintEvent()
+    QFont noteFont = font();
+    noteFont.setPointSizeF(qMax<qreal>(8.0, noteFont.pointSizeF() * kBodyScale));
+    setFont(noteFont);
+    // Notes wrap to the window; nothing should ever need sideways scrolling.
+    setLineWrapMode(QTextEdit::WidgetWidth);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     document()->setDocumentMargin(24);
 
     m_hiddenFormat = QTextCharFormat();
@@ -90,12 +221,79 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
                 }
             });
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::onCursorMoved);
+    connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::formatStateChanged);
+}
+
+bool MarkdownEditor::stripInternalChars(QString &text)
+{
+    const QString original = text;
+    // U+2028 (line separator, from rich-text pastes) is a real line break:
+    // keep it as a Markdown hard break instead of deleting it.
+    text.replace(QChar(0x2028), QStringLiteral("  \n"));
+    text.removeIf([](QChar c) {
+        const ushort u = c.unicode();
+        return u == 0xFDD0 || u == 0xFDD1 || u == 0xFFFC;
+    });
+    return text != original;
+}
+
+QString MarkdownEditor::htmlToMarkdown(const QString &html)
+{
+    // Pastes from terminals and editors style everything with a monospace
+    // font; Qt's Markdown writer would turn that into code spans. Drop font
+    // families first (real code keeps its <pre>/<code> tags).
+    QString cleaned = html;
+    static const QRegularExpression fontFamily(QStringLiteral("font-family\\s*:[^;\"]*;?"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression fontFace(QStringLiteral("\\sface=\"[^\"]*\""),
+                                             QRegularExpression::CaseInsensitiveOption);
+    cleaned.remove(fontFamily);
+    cleaned.remove(fontFace);
+    QTextDocument doc;
+    doc.setHtml(cleaned);
+    QString markdown = doc.toMarkdown(QTextDocument::MarkdownDialectGitHub);
+    stripInternalChars(markdown);
+    return markdown.trimmed();
+}
+
+void MarkdownEditor::insertFromMimeData(const QMimeData *source)
+{
+    if (!source) {
+        return;
+    }
+    QString markdown = source->hasHtml() ? htmlToMarkdown(source->html()) : source->text();
+    if (markdown.isEmpty()) {
+        markdown = source->text();
+    }
+    markdown.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    stripInternalChars(markdown);
+    if (markdown.isEmpty()) {
+        return;
+    }
+    QTextCursor cursor = textCursor();
+    if (cursor.hasSelection() && ensureSelectionRaw(cursor)) {
+        cursor.removeSelectedText(); // goes through the normal edit path
+        setTextCursor(cursor);
+        cursor = textCursor();
+    }
+    // Multi-line pastes (tables, headings, lists) are blocks: give them
+    // their own lines instead of gluing them onto the current one.
+    if (markdown.contains(QLatin1Char('\n'))) {
+        if (cursor.positionInBlock() > 0) {
+            markdown.prepend(QStringLiteral("\n\n"));
+        }
+        if (!cursor.atBlockEnd()) {
+            markdown.append(QStringLiteral("\n\n"));
+        }
+    }
+    insertMarkdownAtCursor(markdown);
 }
 
 void MarkdownEditor::setMarkdownSource(const QString &markdown)
 {
     QString normalized = markdown;
     normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    stripInternalChars(normalized);
 
     m_source = normalized;
     m_rawFirstLine = 0;
@@ -112,6 +310,141 @@ void MarkdownEditor::setMarkdownSource(const QString &markdown)
 QString MarkdownEditor::markdownSource() const
 {
     return m_source;
+}
+
+QString MarkdownEditor::sentenceAtCursor() const
+{
+    const QTextCursor cursor = textCursor();
+    int line = lineForBlock(cursor.block().blockNumber());
+    if (line < 0 && cursorInRawRegion()) {
+        line = m_rawFirstLine;
+    }
+    const QStringList lines = m_source.split(QLatin1Char('\n'));
+
+    // Table rows, fences and indented code are not sentences: skip them and
+    // fall back to the nearest prose line instead of seeding Markov garbage.
+    auto isProse = [](QString text) {
+        text = text.trimmed();
+        if (text.isEmpty() || text.startsWith(QLatin1Char('|'))
+            || text.startsWith(QLatin1String("```")) || text.startsWith(QLatin1String("~~~"))
+            || text.startsWith(QLatin1Char('\t')) || text.startsWith(QLatin1String("    "))) {
+            return false;
+        }
+        int letters = 0;
+        for (const QChar c : text) {
+            if (c.isLetter()) ++letters;
+        }
+        return letters >= 3;
+    };
+    int originalLine = line;
+    if (originalLine < 0) {
+        // A table cell or another construct without a direct line mapping:
+        // use the nearest preceding mapped block as the fallback anchor.
+        for (QTextBlock block = cursor.block().previous(); block.isValid();
+             block = block.previous()) {
+            const int mapped = lineForBlock(block.blockNumber());
+            if (mapped >= 0) {
+                originalLine = mapped;
+                break;
+            }
+        }
+    }
+    if (line >= 0 && line < lines.size() && !isProse(lines.at(line))) {
+        line = -1;
+    }
+
+    auto clean = [](QString text) {
+        text.replace(QRegularExpression(QStringLiteral("^\\s*(#{1,6}|>|[-*+]|\\d+[.)])\\s*")),
+                     QString());
+        // Markdown links (including the app's anchor links) contribute only
+        // their visible label to the query.
+        text.replace(QRegularExpression(QStringLiteral("\\[([^\\]]*)\\]\\([^)]*\\)")),
+                     QStringLiteral("\\1"));
+        text.remove(QRegularExpression(QStringLiteral("[*_`]{1,3}")));
+        text.replace(QStringLiteral("\\["), QStringLiteral("["));
+        text.replace(QStringLiteral("\\]"), QStringLiteral("]"));
+        text = text.simplified();
+        if (text.size() > 320) {
+            text.truncate(320);
+        }
+        return text;
+    };
+
+    if (line >= 0 && line < lines.size()) {
+        const QString text = lines.at(line);
+        const int blockLength = qMax(1, cursor.block().length() - 1);
+        const int column = cursorInRawRegion()
+            ? cursor.positionInBlock()
+            : qBound(0, int(qreal(cursor.positionInBlock()) * text.size() / blockLength),
+                     int(text.size()));
+        int start = 0;
+        for (int i = qMin(column, int(text.size())) - 1; i >= 0; --i) {
+            const QChar c = text.at(i);
+            if ((c == QLatin1Char('.') || c == QLatin1Char('!') || c == QLatin1Char('?'))
+                && (i + 1 >= text.size() || text.at(i + 1).isSpace())) {
+                start = i + 1;
+                break;
+            }
+        }
+        while (start < text.size() && text.at(start).isSpace()) {
+            ++start;
+        }
+        int end = text.size();
+        for (int i = qMax(column, start); i < text.size(); ++i) {
+            const QChar c = text.at(i);
+            if ((c == QLatin1Char('.') || c == QLatin1Char('!') || c == QLatin1Char('?'))
+                && (i + 1 >= text.size() || text.at(i + 1).isSpace())) {
+                end = i + 1;
+                break;
+            }
+        }
+        const QString sentence = clean(text.mid(start, end - start));
+        if (!sentence.isEmpty()) {
+            return sentence;
+        }
+    }
+
+    // Blank line (or an unmapped block): use the nearest non-empty previous
+    // line so Ctrl+K still has something meaningful to search for.
+    for (int i = originalLine - 1; i >= 0 && i >= originalLine - 4; --i) {
+        if (i < lines.size() && isProse(lines.at(i))) {
+            const QString fallback = clean(lines.at(i));
+            if (!fallback.isEmpty()) {
+                return fallback;
+            }
+        }
+    }
+    return {};
+}
+
+void MarkdownEditor::insertMarkdownAtCursor(const QString &markdown)
+{
+    if (markdown.isEmpty()) {
+        return;
+    }
+    QTextCursor cursor = textCursor();
+    int line = lineForBlock(cursor.block().blockNumber());
+    if (line < 0 && cursorInRawRegion()) {
+        line = m_rawFirstLine;
+    }
+    QStringList lines = m_source.split(QLatin1Char('\n'));
+    if (line < 0 || line >= lines.size()) {
+        return;
+    }
+    const int blockLength = qMax(1, cursor.block().length() - 1);
+    const int column = cursorInRawRegion()
+        ? cursor.positionInBlock()
+        : qBound(0, int(qreal(cursor.positionInBlock()) * lines.at(line).size() / blockLength),
+                 int(lines.at(line).size()));
+
+    pushUndoSnapshot();
+    lines[line].insert(column, markdown);
+    m_source = lines.join(QLatin1Char('\n'));
+    m_sourceAtRegionStart = m_source;
+    m_rawFirstLine = -1;
+    m_rawLastLine = -1;
+    openRegionForLine(line, column + int(markdown.size()));
+    emit sourceChanged();
 }
 
 QString MarkdownEditor::currentLineSource() const
@@ -170,6 +503,16 @@ QVector<MarkdownEditor::Construct> MarkdownEditor::parseConstructs(const QString
             }
         }
 
+        // Setext heading: the text line and its ===/--- underline render as one.
+        static const QRegularExpression setextUnderline(QStringLiteral("^ {0,3}(=+|-+)[ \\t]*$"));
+        if (i + 1 < count && !trimmed.isEmpty() && !isListItem(lines.at(i))
+            && !trimmed.startsWith(QLatin1Char('#')) && !trimmed.startsWith(QLatin1Char('>'))
+            && setextUnderline.match(lines.at(i + 1)).hasMatch()) {
+            constructs.append({i, i + 1, Construct::Single});
+            i += 2;
+            continue;
+        }
+
         constructs.append({i, i, Construct::Single});
         ++i;
     }
@@ -214,12 +557,20 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
         mark(0, headingStart, m_hiddenFormat);
     }
 
-    const QRegularExpression listMarker(QStringLiteral("^(\\s*)([-*+]|\\d+\\.)([ \\t]+)"));
+    // List markers and quote prefixes live in the gutter while editing (like
+    // heading #s), so raw text sits exactly where the rendered text was.
+    // Hide indentation + marker; the length is end - 0 (it used to pass the
+    // end position as a length, which also hid the first letters of nested items).
+    static const QRegularExpression listMarker(
+        QStringLiteral("^([ \\t]*)([-*+]|\\d{1,9}[.)])([ \\t]+)(\\[[ xX]\\][ \\t]+)?"));
     const auto listMatch = listMarker.match(line);
     if (listMatch.hasMatch()) {
-        mark(static_cast<int>(listMatch.capturedStart(2)),
-             static_cast<int>(listMatch.capturedEnd(3)),
-             m_hiddenFormat);
+        mark(0, static_cast<int>(listMatch.capturedEnd(0)), m_hiddenFormat);
+    } else {
+        static const QRegularExpression quotePrefix(QStringLiteral("^( {0,3}>[ ]?)+"));
+        if (const auto quoteMatch = quotePrefix.match(line); quoteMatch.hasMatch()) {
+            mark(0, static_cast<int>(quoteMatch.capturedEnd(0)), m_hiddenFormat);
+        }
     }
 
     auto styleDelimited = [&spans, &line, &mark](const QRegularExpression &pattern,
@@ -261,7 +612,6 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
                    1, linkFormat);
 
     if (headingLevel > 0) {
-        static constexpr qreal kHeadingScale[] = {1.0, 2.0, 1.5, 1.25, 1.1, 1.05, 1.0};
         QTextCharFormat format;
         format.setFontWeight(QFont::Bold);
         const qreal baseSize = document()->defaultFont().pointSizeF();
@@ -291,6 +641,8 @@ void MarkdownEditor::rebuild()
     const int scrollValue = verticalScrollBar()->value();
     const QStringList lines = m_source.split(QLatin1Char('\n'));
     const QVector<Construct> constructs = parseConstructs(lines);
+    m_decor = computeDecor(lines);
+    m_lines = lines;
 
     document()->clear();
     document()->setDefaultFont(font());
@@ -305,6 +657,7 @@ void MarkdownEditor::rebuild()
     const QTextBlockFormat defaultBlockFormat;
     bool first = true;
     bool afterTable = false;
+    bool tableGapPending = false;
 
     for (const Construct &construct : constructs) {
         const bool raw = m_rawFirstLine >= 0
@@ -317,7 +670,10 @@ void MarkdownEditor::rebuild()
             cursor.insertBlock(defaultBlockFormat);
         }
 
+        cursor.setCharFormat(QTextCharFormat()); // nothing inherited from the previous block
         const int firstBlock = cursor.block().blockNumber();
+        const bool constructHasText = !lines.at(construct.first).trimmed().isEmpty();
+        const bool gapHere = tableGapPending && constructHasText;
 
         if (raw) {
             for (int line = construct.first; line <= construct.last; ++line) {
@@ -327,9 +683,7 @@ void MarkdownEditor::rebuild()
                 formatRawLine(cursor, lines.at(line));
                 QTextBlockFormat format = m_renderedBlockFormats.value(line);
                 format.setBackground(m_rawBackground);
-                if (isListItem(lines.at(line))) {
-                    format.setLeftMargin(40);
-                }
+                applySpacing(format, m_decor.at(line), gapHere && line == construct.first);
                 cursor.setBlockFormat(format);
             }
         } else if (construct.kind == Construct::Fence) {
@@ -343,6 +697,9 @@ void MarkdownEditor::rebuild()
                     format.setLineHeight(25, QTextBlockFormat::ProportionalHeight);
                 } else {
                     format.setBackground(m_codeBackground);
+                    // Code stays at single spacing: no gaps between the
+                    // background bands, and it reads like an editor.
+                    format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
                     cursor.insertText(lines.at(line), m_codeFormat);
                 }
                 cursor.setBlockFormat(format);
@@ -356,15 +713,25 @@ void MarkdownEditor::rebuild()
                     tableLine = normalizeTableRow(tableLine);
                 }
                 markdown = tableLines.join(QLatin1Char('\n'));
-            } else if (construct.kind == Construct::Single
-                       && isListItem(lines.at(construct.first))) {
-                // Render only the item text. Qt's <ul><li> importer would
-                // add an extra empty block, changing the gap when this
-                // line becomes raw. The bullet is drawn in paintEvent().
-                static const QRegularExpression marker(
-                    QStringLiteral("^\\s*(?:[-*+]|\\d+\\.)\\s+"));
-                markdown = lines.at(construct.first);
-                markdown.remove(marker);
+            } else if (construct.kind == Construct::Single && construct.first == construct.last
+                       && (m_decor.at(construct.first).kind == LineDecor::List
+                           || m_decor.at(construct.first).kind == LineDecor::Quote)) {
+                // Render only the item / quoted text; bullets, numbers,
+                // checkboxes and quote bars are painted in paintEvent().
+                // (Qt's <ul>/<blockquote> import adds blocks and margins that
+                // would shift the layout when the line becomes raw.)
+                markdown = lines.at(construct.first).mid(m_decor.at(construct.first).stripChars);
+            }
+
+            if (construct.kind == Construct::Single && construct.first == construct.last
+                && m_decor.at(construct.first).kind == LineDecor::IndentedCode) {
+                QTextBlockFormat format = cursor.blockFormat();
+                format.setBackground(m_codeBackground);
+                format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+                cursor.setBlockFormat(format);
+                cursor.insertText(lines.at(construct.first).mid(m_decor.at(construct.first).stripChars),
+                                  m_codeFormat);
+                goto mapped;
             }
 
             const auto cached = m_htmlCache.constFind(markdown);
@@ -372,7 +739,7 @@ void MarkdownEditor::rebuild()
             if (cached != m_htmlCache.constEnd()) {
                 html = cached.value();
             } else {
-                html = MarkdownRenderer::toHtml(markdown);
+                html = MarkdownRenderer::toQtHtml(markdown);
                 if (m_htmlCache.size() >= kHtmlCacheLimit) {
                     m_htmlCache.clear();
                 }
@@ -380,18 +747,27 @@ void MarkdownEditor::rebuild()
             }
             cursor.insertHtml(html);
 
-            if (construct.kind == Construct::Single
-                && isListItem(lines.at(construct.first))) {
-                for (int b = firstBlock; b < document()->blockCount(); ++b) {
-                    QTextCursor blockCursor(document()->findBlockByNumber(b));
-                    QTextBlockFormat format = blockCursor.blockFormat();
-                    format.setTopMargin(0);
-                    format.setBottomMargin(0);
-                    format.setLeftMargin(40);
+            for (int b = firstBlock; b < document()->blockCount(); ++b) {
+                QTextCursor blockCursor(document()->findBlockByNumber(b));
+                QTextBlockFormat format = blockCursor.blockFormat();
+                if (b == firstBlock || construct.kind != Construct::Table) {
+                    applySpacing(format, m_decor.at(construct.first), gapHere && b == firstBlock);
                     blockCursor.setBlockFormat(format);
+                }
+                if (m_decor.at(construct.first).kind == LineDecor::Heading) {
+                    // Override Qt's built-in <hN> sizes with the shared scale.
+                    QTextCharFormat size;
+                    size.setFontPointSize(document()->defaultFont().pointSizeF()
+                                          * kHeadingScale[qBound(0, int(m_decor.at(construct.first).level), 6)]);
+                    // This block's text only: selecting the block separator
+                    // too would leak the size into the following lines.
+                    blockCursor.movePosition(QTextCursor::StartOfBlock);
+                    blockCursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                    blockCursor.mergeCharFormat(size);
                 }
             }
         }
+        mapped:
 
         const int lastBlock = document()->blockCount() - 1;
         m_blockToLine.resize(document()->blockCount());
@@ -438,6 +814,23 @@ void MarkdownEditor::rebuild()
         }
 
         afterTable = !raw && construct.kind == Construct::Table;
+        // The "gap below table" waits across blank lines for the next line
+        // that has content.
+        if (afterTable) {
+            tableGapPending = true;
+        } else if (constructHasText) {
+            tableGapPending = false;
+        }
+    }
+
+    // One pass, part of the rebuild that already touches every block. Blocks
+    // that set their own height (collapsed code-fence markers) keep it.
+    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+        QTextBlockFormat format = block.blockFormat();
+        if (format.lineHeightType() == QTextBlockFormat::SingleHeight) {
+            format.setLineHeight(kLineHeightPercent, QTextBlockFormat::ProportionalHeight);
+            QTextCursor(block).setBlockFormat(format);
+        }
     }
 
     m_regionFirstBlock = -1;
@@ -700,6 +1093,16 @@ void MarkdownEditor::applyDocumentChange(int position, int charsRemoved, int cha
     }
 
     pushUndoSnapshot();
+    if (stripInternalChars(added)) {
+        // Structure (a table/frame) got into the raw region, e.g. via drag
+        // and drop. Keep only its text and re-render from the source.
+        m_source.replace(sourceStart + (position - rawDocStart), charsRemoved, added);
+        m_rebuilding = true;
+        rebuild();
+        m_rebuilding = false;
+        emit sourceChanged();
+        return;
+    }
     m_source.replace(sourceStart + (position - rawDocStart), charsRemoved, added);
     m_rawDocEnd += charsAdded - charsRemoved;
     emit sourceChanged();
@@ -1022,51 +1425,98 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
     const QRect firstCursor = cursorRect(QTextCursor(first));
     const QPointF offset(firstRect.x() - firstCursor.x(),
                          firstRect.y() - firstCursor.y());
-    const QStringList lines = m_source.split(QLatin1Char('\n'));
-
-    const QRegularExpression heading(QStringLiteral("^(#{1,6})(\\s+)"));
-    const QRegularExpression listMarker(QStringLiteral("^(\\s*)([-*+]|\\d+\\.)([ \\t]+)"));
-
-    for (int b = 0; b < document()->blockCount(); ++b) {
-        const QTextBlock block = document()->findBlockByNumber(b);
-        if (!block.isValid() || block.text().trimmed().isEmpty()) {
-            continue;
+    // Only blocks inside the viewport, and no Markdown parsing: everything
+    // comes from m_decor (computed once per rebuild). Painting used to split
+    // the whole source and run regexes over every block on every paint.
+    const int top = static_cast<int>(offset.y());
+    const int bottom = top + viewport()->height();
+    QTextBlock block = cursorForPosition(QPoint(0, 0)).block();
+    // Step back to the start of a quote run so bars connect at the top edge.
+    for (; block.isValid(); block = block.next()) {
+        const QRectF rect = document()->documentLayout()->blockBoundingRect(block);
+        if (rect.top() > bottom) {
+            break;
         }
         if (QTextCursor(block).currentTable() != nullptr) {
             continue;
         }
-        const int line = lineForBlock(b);
-        if (line < 0 || line >= lines.size()) {
+        const int line = lineForBlock(block.blockNumber());
+        if (line < 0 || line >= m_decor.size()) {
             continue;
         }
-        const QString text = lines.at(line);
-        const bool raw = m_rawFirstLine >= 0
-            && line >= m_rawFirstLine && line <= m_rawLastLine;
+        const LineDecor &decor = m_decor.at(line);
+        const bool raw = m_rawFirstLine >= 0 && line >= m_rawFirstLine && line <= m_rawLastLine;
+        const qreal y = rect.top() - offset.y();
+        // Real baseline of the block's first laid-out line (fonts differ for
+        // headings, and margins shift it).
+        const QTextLayout *layout = block.layout();
+        const int baseline = layout && layout->lineCount() > 0
+            ? static_cast<int>(y + layout->position().y() - rect.top() + layout->lineAt(0).y()
+                               + layout->lineAt(0).ascent())
+            : static_cast<int>(y) + metrics.ascent();
 
-        const auto listMatch = listMarker.match(text);
-        if (listMatch.hasMatch()) {
-            const QRectF rect = document()->documentLayout()->blockBoundingRect(block);
-            const int baseline = static_cast<int>(rect.top() - offset.y()) + metrics.ascent();
-            if (raw) {
-                painter.setPen(m_markupFormat.foreground().color());
-                painter.drawText(QPointF(4, baseline), listMatch.captured(2));
-            }
-            painter.setPen(palette().color(QPalette::Text));
-            painter.drawText(QPointF(40, baseline), QStringLiteral("•"));
-            continue;
-        }
-
-        if (!raw) {
-            continue;
-        }
-        const auto headingMatch = heading.match(text);
-        if (headingMatch.hasMatch()) {
-            const QRectF rect = document()->documentLayout()->blockBoundingRect(block);
-            const int baseline = static_cast<int>(rect.top() - offset.y()) + metrics.ascent();
+        if (raw && decor.kind == LineDecor::Heading && line < m_lines.size()
+            && m_lines.at(line).trimmed().startsWith(QLatin1Char('#'))) {
             painter.setPen(m_markupFormat.foreground().color());
-            painter.drawText(QPointF(4, baseline),
-                             QString(static_cast<qsizetype>(headingMatch.capturedLength(1)),
-                                     QLatin1Char('#')));
+            painter.drawText(QPointF(4, baseline), QString(decor.level, QLatin1Char('#')));
+            continue;
+        }
+
+        if (decor.kind == LineDecor::Quote) {
+            // One bar per nesting level. Bars reach down to the next line's
+            // top (when it is also quoted), so extra line spacing can't leave gaps.
+            qreal height = rect.height();
+            const QTextBlock next = block.next();
+            if (next.isValid()) {
+                const int nextLine = lineForBlock(next.blockNumber());
+                if (nextLine >= 0 && nextLine < m_decor.size()
+                    && m_decor.at(nextLine).kind == LineDecor::Quote) {
+                    height = document()->documentLayout()->blockBoundingRect(next).top() - rect.top();
+                }
+            }
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(Theme::BorderHi);
+            for (int d = 0; d < decor.quoteDepth; ++d) {
+                const qreal x = document()->documentMargin() + 18 * d + 2;
+                painter.drawRect(QRectF(x, y, 3, height));
+            }
+            continue;
+        }
+
+        if (decor.kind == LineDecor::List) {
+            const qreal x = document()->documentMargin() + 40 + 24 * decor.level - 22;
+            if (raw && line < m_lines.size()) {
+                // Editing: show the source marker (e.g. "-", "12.", "- [x]")
+                // dimmed in the bullet's place; the text stays aligned.
+                QString marker = m_lines.at(line).left(decor.stripChars).trimmed();
+                painter.setPen(m_markupFormat.foreground().color());
+                painter.drawText(QPointF(x + 14 - metrics.horizontalAdvance(marker), baseline), marker);
+                continue;
+            }
+            if (decor.task >= 0) {
+                // Checkbox instead of a bullet.
+                const QRectF box(x, baseline - metrics.ascent() + 2, metrics.ascent() - 2, metrics.ascent() - 2);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(QPen(decor.task ? Theme::Violet : Theme::TextMuted, 1.4));
+                painter.setBrush(decor.task ? Theme::Violet : Qt::transparent);
+                painter.drawRoundedRect(box, 3, 3);
+                if (decor.task) {
+                    painter.setPen(QPen(Qt::white, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    const QPointF p1(box.left() + box.width() * 0.22, box.top() + box.height() * 0.52);
+                    const QPointF p2(box.left() + box.width() * 0.42, box.top() + box.height() * 0.72);
+                    const QPointF p3(box.left() + box.width() * 0.78, box.top() + box.height() * 0.30);
+                    painter.drawPolyline(QPolygonF{p1, p2, p3});
+                }
+                painter.setRenderHint(QPainter::Antialiasing, false);
+            } else if (decor.number >= 0) {
+                const QString label = QString::number(decor.number) + QLatin1Char('.');
+                painter.setPen(palette().color(QPalette::Text));
+                painter.drawText(QPointF(x + 14 - metrics.horizontalAdvance(label), baseline), label);
+            } else {
+                static const QString bullets[] = {QStringLiteral("•"), QStringLiteral("◦"), QStringLiteral("▪")};
+                painter.setPen(palette().color(QPalette::Text));
+                painter.drawText(QPointF(x, baseline), bullets[decor.level % 3]);
+            }
         }
     }
 
@@ -1079,4 +1529,410 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
             painter.fillRect(QRect(caret.left(), caret.top(), 2, height), Theme::Brand);
         }
     }
+}
+// ===================== Formatting (toolbar & shortcuts) =====================
+//
+// All operations rewrite the Markdown source and re-select the result, so a
+// toolbar action is indistinguishable from typing the symbols by hand.
+
+namespace {
+const QRegularExpression &blockPrefixPattern()
+{
+    // indent, then one block prefix: heading, quote, task, bullet or number.
+    static const QRegularExpression pattern(QStringLiteral(
+        "^([ \\t]*)(#{1,6}[ \\t]+|>[ ]?|[-*+][ \\t]+\\[[ xX]\\][ \\t]+|[-*+][ \\t]+|\\d{1,9}[.)][ \\t]+)?"));
+    return pattern;
+}
+
+bool isWordChar(QChar c)
+{
+    return c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('\'');
+}
+
+QString markerFor(MarkdownEditor::Inline style)
+{
+    switch (style) {
+    case MarkdownEditor::Inline::Bold: return QStringLiteral("**");
+    case MarkdownEditor::Inline::Italic: return QStringLiteral("*");
+    case MarkdownEditor::Inline::Strike: return QStringLiteral("~~");
+    case MarkdownEditor::Inline::Code: return QStringLiteral("`");
+    }
+    return {};
+}
+
+// Number of `c` characters immediately left of `pos` / right from `pos`.
+int runLeft(const QString &s, int pos, QChar c)
+{
+    int n = 0;
+    while (pos - n - 1 >= 0 && s.at(pos - n - 1) == c) ++n;
+    return n;
+}
+int runRight(const QString &s, int pos, QChar c)
+{
+    int n = 0;
+    while (pos + n < s.size() && s.at(pos + n) == c) ++n;
+    return n;
+}
+
+// Is [from, to) of `text` wrapped by `style`'s markers? Handles *** runs.
+bool isWrapped(const QString &text, int from, int to, MarkdownEditor::Inline style)
+{
+    if (style == MarkdownEditor::Inline::Bold || style == MarkdownEditor::Inline::Italic) {
+        const int l = runLeft(text, from, QLatin1Char('*'));
+        const int r = runRight(text, to, QLatin1Char('*'));
+        const int n = qMin(l, r);
+        if (style == MarkdownEditor::Inline::Bold) return n >= 2;
+        if (n == 1 || n == 3) return true;
+        const int lu = runLeft(text, from, QLatin1Char('_'));
+        const int ru = runRight(text, to, QLatin1Char('_'));
+        return qMin(lu, ru) == 1;
+    }
+    const QString m = markerFor(style);
+    return from >= m.size() && text.mid(from - m.size(), m.size()) == m && text.mid(to, m.size()) == m;
+}
+
+// Toggle state at `column` of one line: inside an unclosed-before/closed-after
+// span of the marker.
+bool spanActiveAt(const QString &line, int column, const QString &marker, bool single)
+{
+    int before = 0;
+    int i = 0;
+    while (i < column && i < line.size()) {
+        if (line.mid(i, marker.size()) == marker) {
+            if (single) {
+                // a lone '*' (not part of ** pairs) toggles italic
+                const int run = runRight(line, i, marker.at(0));
+                if (run % 2 == 1) ++before;
+                i += run;
+                continue;
+            }
+            ++before;
+            i += int(marker.size());
+            continue;
+        }
+        ++i;
+    }
+    if (before % 2 == 0) return false;
+    // ...and closed somewhere after the caret
+    for (int j = column; j < line.size(); ++j) {
+        if (line.mid(j, marker.size()) == marker) {
+            if (!single) return true;
+            const int run = runRight(line, j, marker.at(0));
+            if (run % 2 == 1) return true;
+            j += run - 1;
+        }
+    }
+    return false;
+}
+} // namespace
+
+void MarkdownEditor::lineColumn(const QString &source, int offset, int &line, int &column)
+{
+    offset = qBound(0, offset, int(source.size()));
+    line = int(QStringView(source).left(offset).count(QLatin1Char('\n')));
+    const int lineStart = int(source.lastIndexOf(QLatin1Char('\n'), offset - 1)) + 1;
+    column = offset - lineStart;
+}
+
+int MarkdownEditor::sourceOffset(int documentPos) const
+{
+    const QTextBlock block = document()->findBlock(documentPos);
+    int line = lineForBlock(block.blockNumber());
+    if (line < 0) line = m_rawFirstLine;
+    if (line < 0) return 0;
+    int offset = 0;
+    for (int l = 0, i = 0; l < line && i < m_source.size(); ++i) {
+        if (m_source.at(i) == QLatin1Char('\n')) {
+            ++l;
+            offset = i + 1;
+        }
+    }
+    const int lineEnd = int(m_source.indexOf(QLatin1Char('\n'), offset));
+    const int lineLength = (lineEnd < 0 ? int(m_source.size()) : lineEnd) - offset;
+    return offset + qBound(0, documentPos - block.position(), lineLength);
+}
+
+bool MarkdownEditor::selectionInSource(int &from, int &to)
+{
+    QTextCursor cursor = textCursor();
+    if (!ensureSelectionRaw(cursor)) return false;
+    cursor = textCursor();
+    if (!cursor.hasSelection() && !cursorInRawRegion()) {
+        // Caret on a rendered line: open it first (same as clicking it).
+        const int line = lineForBlock(cursor.block().blockNumber());
+        if (line < 0) return false;
+        openRegionForLine(line, cursor.positionInBlock());
+        cursor = textCursor();
+    }
+    from = sourceOffset(cursor.selectionStart());
+    to = sourceOffset(cursor.selectionEnd());
+    return true;
+}
+
+void MarkdownEditor::commitFormatting(const QString &source, int selectFrom, int selectTo)
+{
+    if (source == m_source) return;
+    pushUndoSnapshot();
+    m_redoStack.clear();
+    m_source = source;
+    int line1, col1, line2, col2;
+    lineColumn(m_source, selectFrom, line1, col1);
+    lineColumn(m_source, selectTo, line2, col2);
+    // Raw region = every construct the new selection touches.
+    int first = line1, last = line2;
+    for (const Construct &c : parseConstructs(m_source.split(QLatin1Char('\n')))) {
+        if (c.first <= last && c.last >= first) {
+            first = qMin(first, c.first);
+            last = qMax(last, c.last);
+        }
+    }
+    m_rawFirstLine = -1; // force the rebuild in switchRegion
+    m_rawLastLine = -1;
+    switchRegion(first, last, line1, col1);
+    QTextCursor cursor(document());
+    cursor.setPosition(documentPosition(line1, col1));
+    if (selectTo != selectFrom) {
+        cursor.setPosition(documentPosition(line2, col2), QTextCursor::KeepAnchor);
+    }
+    setTextCursor(cursor);
+    emit sourceChanged();
+    emit formatStateChanged();
+}
+
+void MarkdownEditor::toggleInline(Inline style)
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QString s = m_source;
+    const QString m = markerFor(style);
+    const int len = int(m.size());
+
+    if (from == to) {
+        // No selection: act on the word under the caret, like a word processor.
+        int a = from, b = to;
+        while (a > 0 && isWordChar(s.at(a - 1))) --a;
+        while (b < s.size() && isWordChar(s.at(b))) ++b;
+        if (a == b) {
+            // Nowhere to apply it: insert an empty pair, caret in between.
+            s.insert(from, m + m);
+            commitFormatting(s, from + len, from + len);
+            return;
+        }
+        from = a;
+        to = b;
+    }
+
+    // Selection that includes its own markers (e.g. user selected "**x**").
+    if (to - from >= 2 * len && s.mid(from, len) == m && s.mid(to - len, len) == m
+        && (style != Inline::Italic || s.mid(from, 2) != QLatin1String("**"))) {
+        s.remove(to - len, len);
+        s.remove(from, len);
+        commitFormatting(s, from, to - 2 * len);
+        return;
+    }
+
+    // Per line: inline formatting can't span paragraphs in Markdown.
+    struct Segment { int a, b; };
+    QVector<Segment> segments;
+    for (int start = from; start <= to;) {
+        int end = int(s.indexOf(QLatin1Char('\n'), start));
+        if (end < 0 || end > to) end = to;
+        int a = start, b = end;
+        // Skip a block prefix at line start, and surrounding spaces.
+        if (a == 0 || s.at(a - 1) == QLatin1Char('\n')) {
+            const auto prefix = blockPrefixPattern().match(s.mid(a, b - a));
+            a += int(prefix.capturedEnd(0));
+        }
+        while (a < b && s.at(a).isSpace()) ++a;
+        while (b > a && s.at(b - 1).isSpace()) --b;
+        if (a < b) segments.append({a, b});
+        if (end >= to) break;
+        start = end + 1;
+    }
+    if (segments.isEmpty()) return;
+
+    const bool remove = isWrapped(s, segments.first().a, segments.first().b, style);
+    int delta = 0;      // total length change
+    int firstCut = len; // marker length removed/added at the first segment
+    // Edit from the end so earlier offsets stay valid.
+    for (int i = int(segments.size()) - 1; i >= 0; --i) {
+        const Segment seg = segments.at(i);
+        int cut = len;
+        if (remove) {
+            if (!isWrapped(s, seg.a, seg.b, style)) continue;
+            if (style == Inline::Italic && runLeft(s, seg.a, QLatin1Char('*')) == 0) {
+                cut = 1; // _italic_
+            }
+            s.remove(seg.b, cut);
+            s.remove(seg.a - cut, cut);
+            delta -= 2 * cut;
+        } else {
+            s.insert(seg.b, m);
+            s.insert(seg.a, m);
+            delta += 2 * len;
+        }
+        if (i == 0) firstCut = cut;
+    }
+    // Keep the same text selected.
+    const Segment first = segments.first();
+    const Segment last = segments.last();
+    const int newFrom = remove ? first.a - firstCut : first.a + len;
+    const int newTo = remove ? last.b - (2 * int(segments.size()) - 1) * firstCut
+                             : last.b + (2 * int(segments.size()) - 1) * len;
+    commitFormatting(s, newFrom, qMax(newFrom, newTo));
+}
+
+void MarkdownEditor::setBlockStyle(BlockStyle style, int headingLevel)
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QStringList lines = m_source.split(QLatin1Char('\n'));
+    int firstLine, c1, lastLine, c2;
+    lineColumn(m_source, from, firstLine, c1);
+    lineColumn(m_source, to, lastLine, c2);
+    if (lastLine > firstLine && c2 == 0) --lastLine; // selection ending at a line start
+
+    auto currentStyle = [](const QString &prefix, int &level) {
+        const QString p = prefix.trimmed();
+        level = 0;
+        if (p.startsWith(QLatin1Char('#'))) { level = int(p.size()); return BlockStyle::Heading; }
+        if (p.startsWith(QLatin1Char('>'))) return BlockStyle::Quote;
+        if (p.contains(QLatin1Char('['))) return BlockStyle::Task;
+        if (!p.isEmpty() && p.at(0).isDigit()) return BlockStyle::Numbered;
+        if (!p.isEmpty()) return BlockStyle::Bullet;
+        return BlockStyle::Paragraph;
+    };
+
+    // Toggle: if every non-empty line already has this style, go back to text.
+    bool allAlready = true;
+    for (int l = firstLine; l <= lastLine; ++l) {
+        if (lines.at(l).trimmed().isEmpty()) continue;
+        int level = 0;
+        const auto m = blockPrefixPattern().match(lines.at(l));
+        if (currentStyle(m.captured(2), level) != style
+            || (style == BlockStyle::Heading && level != headingLevel)) {
+            allAlready = false;
+        }
+    }
+    if (allAlready && style != BlockStyle::Paragraph) style = BlockStyle::Paragraph;
+
+    int caretShift = 0;
+    int number = 1;
+    for (int l = firstLine; l <= lastLine; ++l) {
+        QString &line = lines[l];
+        if (line.trimmed().isEmpty() && firstLine != lastLine) continue;
+        const auto m = blockPrefixPattern().match(line);
+        const QString indent = m.captured(1);
+        const QString body = line.mid(m.capturedEnd(0));
+        QString prefix;
+        switch (style) {
+        case BlockStyle::Paragraph: break;
+        case BlockStyle::Heading: prefix = QString(qBound(1, headingLevel, 6), QLatin1Char('#')) + QLatin1Char(' '); break;
+        case BlockStyle::Bullet: prefix = QStringLiteral("- "); break;
+        case BlockStyle::Numbered: prefix = QString::number(number++) + QStringLiteral(". "); break;
+        case BlockStyle::Task: prefix = QStringLiteral("- [ ] "); break;
+        case BlockStyle::Quote: prefix = QStringLiteral("> "); break;
+        }
+        // Headings and quotes don't nest by indentation; lists keep it.
+        const bool keepIndent = style == BlockStyle::Bullet || style == BlockStyle::Numbered
+            || style == BlockStyle::Task;
+        const QString rebuilt = (keepIndent ? indent : QString()) + prefix + body;
+        if (l == firstLine) caretShift = int(rebuilt.size() - line.size());
+        line = rebuilt;
+    }
+    const QString source = lines.join(QLatin1Char('\n'));
+    // Keep the caret on the same text it was on.
+    int offset = 0;
+    for (int l = 0; l < firstLine; ++l) offset += int(lines.at(l).size()) + 1;
+    const int caret = qBound(offset, from + caretShift, offset + int(lines.at(firstLine).size()));
+    const int end = to == from ? caret : int(source.size()) - (int(m_source.size()) - to);
+    commitFormatting(source, caret, qMax(caret, qMin(end, int(source.size()))));
+}
+
+void MarkdownEditor::insertLink(const QString &url)
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QString s = m_source;
+    const QString text = from == to ? QStringLiteral("link text") : s.mid(from, to - from);
+    const QString link = QLatin1Char('[') + text + QStringLiteral("](") + url + QLatin1Char(')');
+    s.replace(from, to - from, link);
+    // Select the link text so it can be typed over.
+    commitFormatting(s, from + 1, from + 1 + int(text.size()));
+}
+
+void MarkdownEditor::insertCodeBlock()
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QString s = m_source;
+    const int lineStart = int(s.lastIndexOf(QLatin1Char('\n'), from - 1)) + 1;
+    int lineEnd = int(s.indexOf(QLatin1Char('\n'), qMax(to - (to > from ? 1 : 0), from)));
+    if (lineEnd < 0) lineEnd = int(s.size());
+    const QString body = s.mid(lineStart, lineEnd - lineStart);
+    const QString block = QStringLiteral("```\n") + body + QStringLiteral("\n```");
+    s.replace(lineStart, lineEnd - lineStart, block);
+    commitFormatting(s, lineStart + 4, lineStart + 4 + int(body.size()));
+}
+
+void MarkdownEditor::insertTable(int rows, int columns)
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QString s = m_source;
+    QStringList out;
+    QStringList header, rule, empty;
+    for (int c = 0; c < columns; ++c) {
+        header << QStringLiteral(" Column %1 ").arg(c + 1);
+        rule << QStringLiteral("---");
+        empty << QStringLiteral("  ");
+    }
+    out << QLatin1Char('|') + header.join(QLatin1Char('|')) + QLatin1Char('|');
+    out << QLatin1Char('|') + rule.join(QLatin1Char('|')) + QLatin1Char('|');
+    for (int r = 0; r < rows; ++r) out << QLatin1Char('|') + empty.join(QLatin1Char('|')) + QLatin1Char('|');
+    // On its own lines, after the current one.
+    int lineEnd = int(s.indexOf(QLatin1Char('\n'), to));
+    if (lineEnd < 0) lineEnd = int(s.size());
+    const bool lineEmpty = s.mid(s.lastIndexOf(QLatin1Char('\n'), from - 1) + 1,
+                                 lineEnd - (s.lastIndexOf(QLatin1Char('\n'), from - 1) + 1)).trimmed().isEmpty();
+    const QString lead = lineEmpty ? QString() : QStringLiteral("\n\n");
+    const QString table = out.join(QLatin1Char('\n'));
+    s.insert(lineEnd, lead + table + (lineEnd < s.size() ? QStringLiteral("\n") : QString()));
+    const int cell = lineEnd + int(lead.size()) + 2; // inside "Column 1"
+    commitFormatting(s, cell, cell + 8);
+}
+
+void MarkdownEditor::insertHorizontalRule()
+{
+    int from = 0, to = 0;
+    if (!selectionInSource(from, to)) return;
+    QString s = m_source;
+    int lineEnd = int(s.indexOf(QLatin1Char('\n'), to));
+    if (lineEnd < 0) lineEnd = int(s.size());
+    const QString rule = QStringLiteral("\n\n---\n");
+    s.insert(lineEnd, rule);
+    commitFormatting(s, lineEnd + int(rule.size()), lineEnd + int(rule.size()));
+}
+
+MarkdownEditor::FormatState MarkdownEditor::formatState() const
+{
+    // Cheap: only the caret's line (the raw block is the source line).
+    FormatState state;
+    if (!cursorInRawRegion()) return state;
+    const QTextCursor cursor = textCursor();
+    const QString line = cursor.block().text();
+    const int column = cursor.positionInBlock();
+    const auto m = blockPrefixPattern().match(line);
+    const QString p = m.captured(2).trimmed();
+    if (p.startsWith(QLatin1Char('#'))) { state.block = BlockStyle::Heading; state.headingLevel = int(p.size()); }
+    else if (p.startsWith(QLatin1Char('>'))) state.block = BlockStyle::Quote;
+    else if (p.contains(QLatin1Char('['))) state.block = BlockStyle::Task;
+    else if (!p.isEmpty() && p.at(0).isDigit()) state.block = BlockStyle::Numbered;
+    else if (!p.isEmpty()) state.block = BlockStyle::Bullet;
+    state.bold = spanActiveAt(line, column, QStringLiteral("**"), false);
+    state.italic = spanActiveAt(line, column, QStringLiteral("*"), true)
+        || spanActiveAt(line, column, QStringLiteral("_"), false);
+    state.strike = spanActiveAt(line, column, QStringLiteral("~~"), false);
+    state.code = spanActiveAt(line, column, QStringLiteral("`"), false);
+    return state;
 }

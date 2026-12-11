@@ -3,6 +3,7 @@
 #include "markdowneditor.h"
 #include "exporter.h"
 #include "paperfetch.h"
+#include "paragraphindex.h"
 #include "searchindex.h"
 #include "searchpalette.h"
 #include "markdownrenderer.h"
@@ -12,7 +13,11 @@
 #include "theme.h"
 
 #include <QAction>
+#include <QFrame>
+#include <QFontDatabase>
+#include <QApplication>
 #include <QInputDialog>
+#include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSaveFile>
@@ -26,6 +31,7 @@
 #include <QPdfDocument>
 #include <QCloseEvent>
 #include <QDir>
+#include <QSettings>
 #include <QEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -34,6 +40,7 @@
 #include <QFont>
 #include <QKeyEvent>
 #include <QKeySequence>
+#include <QShowEvent>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -67,12 +74,28 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(kAutoSaveDelayMs);
+    m_sourcePaneWidth = qBound(160, QSettings().value(QStringLiteral("ui/sourcePaneWidth"), 440).toInt(), 1200);
+    m_useGpuModel = QSettings().value(QStringLiteral("model/device"), QStringLiteral("gpu")).toString()
+        != QLatin1String("cpu");
+    m_uiStateTimer = new QTimer(this);
+    m_uiStateTimer->setSingleShot(true);
+    m_uiStateTimer->setInterval(400);
+    connect(m_uiStateTimer, &QTimer::timeout, this, &MainWindow::saveUiState);
 
     qApp->installEventFilter(this);
 
     // Search index lives next to the notes folder; built in the background.
     m_index = new SearchIndex(QFileInfo(m_store->notesDirectory()).dir()
                                   .filePath(QStringLiteral("search.sqlite")), this);
+    // Paragraph vectors live next to the FTS index. The worker starts the
+    // local model only when there is a source to index or a query to embed.
+    // Benchmarks and headless tests can opt out: starting a 379 MB model on
+    // every MainWindow would otherwise contaminate unrelated measurements.
+    if (!qEnvironmentVariableIsSet("MYELIN_DISABLE_PARAGRAPH_INDEX")) {
+        m_paragraphs = new ParagraphIndex(QFileInfo(m_store->notesDirectory()).dir()
+                                              .filePath(QStringLiteral("semantic.sqlite")),
+                                          m_useGpuModel, this);
+    }
 
     buildUi();
     connectSignals();
@@ -83,6 +106,9 @@ MainWindow::MainWindow(QWidget *parent)
         m_index->indexNote(note.id, note.title, note.body);
         for (const QString &path : note.documents) {
             m_index->indexSource(note.id, path);
+            if (m_paragraphs) {
+                m_paragraphs->indexSource(note.id, path);
+            }
         }
     }
     m_currentSource = m_sources->currentIndex();
@@ -121,6 +147,8 @@ QPushButton *ghost(const QString &text, QWidget *parent, const QString &tip = {}
     button->setToolTip(tip);
     return button;
 }
+
+
 } // namespace
 
 void MainWindow::buildUi()
@@ -161,6 +189,7 @@ void MainWindow::buildUi()
     canvasLayout->addWidget(topBar);
 
     auto *splitter = new QSplitter(Qt::Horizontal, canvas);
+    m_splitter = splitter;
     splitter->setChildrenCollapsible(false);
     splitter->setHandleWidth(1);
     auto *splitHost = new QWidget(canvas);
@@ -171,7 +200,9 @@ void MainWindow::buildUi()
 
     // Notes pane
     auto *sidebar = makePane(splitter);
-    sidebar->setMinimumWidth(220);
+    // Small minimums so the window fits half (or a third) of the screen;
+    // window managers refuse to snap a window wider than the snap area.
+    sidebar->setMinimumWidth(170);
     auto *sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(0, 0, 0, 10);
     sidebarLayout->setSpacing(8);
@@ -212,35 +243,37 @@ void MainWindow::buildUi()
     Theme::framePane(m_sources);
     m_sources->hide();
 
-    // Editor pane
+    // Editor pane. Keep it wide enough for the Ctrl+K citation picker to fit
+    // inside the note pane even when the source pane is wide.
     auto *editor = makePane(splitter);
+    editor->setMinimumWidth(300); // the toolbar overflows instead of forcing width
     auto *editorLayout = new QVBoxLayout(editor);
     editorLayout->setContentsMargins(0, 0, 0, 0);
     editorLayout->setSpacing(0);
     QHBoxLayout *editorHeader = nullptr;
     editorLayout->addWidget(makeHeader(editor, &editorHeader));
-    auto *editorChip = new QLabel(tr("✻  Note"), editor);
-    editorChip->setObjectName(QStringLiteral("TabChip"));
-    auto *mdChip = new QLabel(tr("Markdown"), editor);
-    mdChip->setObjectName(QStringLiteral("TabChipIdle"));
-    editorHeader->addWidget(editorChip);
-    editorHeader->addWidget(mdChip);
-    editorHeader->addStretch(1);
-
-    auto *editorBody = new QVBoxLayout;
-    editorBody->setContentsMargins(28, 16, 12, 0);
-    editorBody->setSpacing(4);
+    // The note's title lives in the header bar, where the tab chip was.
     m_title = new QLineEdit(editor);
     m_title->setObjectName(QStringLiteral("Title"));
     m_title->setPlaceholderText(tr("Untitled"));
     QFont titleFont = m_title->font();
-    titleFont.setPointSizeF(titleFont.pointSizeF() + 6);
+    titleFont.setPointSizeF(titleFont.pointSizeF() + 1);
     titleFont.setBold(true);
     m_title->setFont(titleFont);
-    editorBody->addWidget(m_title);
-    editorLayout->addLayout(editorBody);
+    m_title->setFrame(false);
+    editorHeader->addWidget(m_title, 1);
+    // Shown only while the source pane is hidden (note has no sources).
+    auto *addSource = ghost(tr("+ Source"), editor, tr("Attach a PDF, arXiv paper or DOI"));
+    editorHeader->addWidget(addSource);
+    connect(addSource, &QPushButton::clicked, this, [this, addSource] {
+        m_sources->addMenu()->popup(addSource->mapToGlobal(QPoint(0, addSource->height())));
+    });
+    m_addSourceButton = addSource;
+    addSource->hide(); // shown once a note without sources is open
 
     m_body = new MarkdownEditor(editor);
+    m_formatBar = buildFormatBar(editor);
+    editorLayout->insertWidget(1, m_formatBar); // right under the header
     m_body->setPlaceholderText(tr("Start writing Markdown…"));
     m_body->setFrameShape(QFrame::NoFrame);
     editorLayout->addWidget(m_body, 1);
@@ -262,7 +295,16 @@ void MainWindow::buildUi()
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 0);
     splitter->setStretchFactor(2, 1);
-    splitter->setSizes({260, 440, 640});
+    splitter->setSizes({260, m_sourcePaneWidth, 640});
+    connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
+        if (m_sources->isVisible()) {
+            const int width = m_splitter->sizes().value(1);
+            if (width > 0) {
+                m_sourcePaneWidth = width;
+                m_uiStateTimer->start();
+            }
+        }
+    });
 
     connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
@@ -294,6 +336,12 @@ void MainWindow::connectSignals()
     connect(m_sources, &SourcePane::sourceInfoRequested, this, &MainWindow::editSourceInfo);
     connect(m_sources, &SourcePane::addArxivRequested, this, &MainWindow::addSourceByArxiv);
     connect(m_sources, &SourcePane::addDoiRequested, this, &MainWindow::addSourceByDoi);
+    connect(m_sources, &SourcePane::hasDocumentsChanged, this, [this](bool has) {
+        m_addSourceButton->setVisible(!has && !m_currentId.isEmpty());
+        if (has) {
+            applySourcePaneWidth();
+        }
+    });
     connect(m_body, &QTextEdit::cursorPositionChanged, this, &MainWindow::onCursorAnchor);
     connect(m_store, &NoteStore::noteSaved, this, &MainWindow::onNoteSaved);
 
@@ -318,7 +366,8 @@ void MainWindow::connectSignals()
     });
     addAction(findAction);
 
-    m_palette = new SearchPalette(m_index, this);
+    m_palette = new SearchPalette(m_index, m_paragraphs, this);
+    m_palette->setPlacementWidget(m_body);
     m_palette->setTitleResolver([this](const QString &id) {
         const Note *note = m_store->note(id);
         return note ? note->displayTitle() : QString();
@@ -326,10 +375,23 @@ void MainWindow::connectSignals()
     connect(m_palette, &SearchPalette::activated, this, [this](const SearchIndex::Hit &hit) {
         openSearchResult(hit.noteId, hit.path, hit.page);
     });
+    connect(m_palette, &SearchPalette::paragraphActivated, this,
+            [this](const ParagraphHit &hit) {
+                if (m_palette->citationMode()) {
+                    insertCitation(hit);
+                } else {
+                    openParagraph(hit);
+                }
+            });
+    connect(m_palette, &SearchPalette::paragraphHighlighted, this,
+            [this](const ParagraphHit &hit) { previewParagraph(hit); });
+    connect(m_palette, &SearchPalette::dismissed, this, [this] {
+        m_sources->clearParagraphHighlight();
+    });
     auto *searchAction = new QAction(this);
     searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+K")));
     searchAction->setShortcutContext(Qt::WindowShortcut);
-    connect(searchAction, &QAction::triggered, m_palette, &SearchPalette::open);
+    connect(searchAction, &QAction::triggered, this, &MainWindow::openSearchForCursor);
     addAction(searchAction);
 
     auto *helpAction = new QAction(this);
@@ -358,9 +420,23 @@ void MainWindow::connectSignals()
                "  Ctrl+F              Focus search\n"
                "  Ctrl+1..9          Show source N (press again to return)\n"
                "  Hold Ctrl           Expand source names at bottom\n"
-               "  Ctrl+K             Search notes and sources\n"
+               "  Ctrl+K             Find/cite the paragraph at the cursor\n"
+               "                      (↑↓ previews in the PDF, Enter cites)\n"
                "  Ctrl+Shift+E       Export note with anchors\n"
-               "  F1                  This help"));
+               "\nFormatting (toolbar, or type the Markdown)\n"
+               "  Ctrl+B / Ctrl+I    Bold / italic\n"
+               "  Alt+Shift+5        Strikethrough\n"
+               "  Ctrl+E             Inline code\n"
+               "  Ctrl+Shift+K       Link\n"
+               "  Ctrl+Alt+0…4       Normal text / Heading 1–4\n"
+               "  Ctrl+Shift+8/7/9   Bullets / numbers / checklist\n"
+               "  Ctrl+Shift+.       Quote\n"
+               "  Ctrl+Alt+C         Code block\n"
+               "  F1                  This help\n"
+               "\nOffline paragraph model\n"
+               "  Harrier-OSS-v1-0.6B Q4_K_M (MIT), served locally by llama-server.\n"
+               "  SHA-256 is pinned in resources/harrier-model.json; the licence\n"
+               "  notices are in LICENSE-THIRD-PARTY. Nothing leaves this computer."));
     });
     addAction(helpAction);
 }
@@ -467,6 +543,7 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         }
         const Note *note = m_store->note(id);
         m_title->setText(note->title);
+        m_title->setCursorPosition(0); // show the start of long titles
         m_sources->setKnownAnchors(note->anchors);
         m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors.size()));
         pushSourceLabels(*note);
@@ -488,6 +565,7 @@ void MainWindow::updateEditorState()
     const bool hasNote = !m_currentId.isEmpty() && m_store->note(m_currentId) != nullptr;
     m_title->setEnabled(hasNote);
     m_body->setEnabled(hasNote);
+    if (m_formatBar) m_formatBar->setEnabled(hasNote);
     m_deleteButton->setEnabled(hasNote);
 
     if (hasNote) {
@@ -605,6 +683,9 @@ void MainWindow::deleteCurrentNote()
     m_currentId.clear();
     if (m_store->remove(id)) {
         m_index->removeNote(id);
+        if (m_paragraphs) {
+            m_paragraphs->removeNote(id);
+        }
     } else {
         m_currentId = id;
         loadNoteIntoEditor(id);
@@ -652,10 +733,20 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
         it = paths.contains(it.key()) ? std::next(it) : note.sourceInfo.erase(it);
     }
     for (const QString &old : std::as_const(current->documents)) {
-        if (!paths.contains(old)) m_index->removeSource(m_currentId, old);
+        if (!paths.contains(old)) {
+            m_index->removeSource(m_currentId, old);
+            if (m_paragraphs) {
+                m_paragraphs->removeSource(m_currentId, old);
+            }
+        }
     }
     for (const QString &path : paths) {
-        if (!current->documents.contains(path)) m_index->indexSource(m_currentId, path);
+        if (!current->documents.contains(path)) {
+            m_index->indexSource(m_currentId, path);
+            if (m_paragraphs) {
+                m_paragraphs->indexSource(m_currentId, path);
+            }
+        }
     }
     note.documents = paths;
     m_store->save(note);
@@ -691,6 +782,11 @@ void MainWindow::pushSourceLabels(const Note &note)
         labels.insert(it.key(), label);
     }
     m_sources->setSourceLabels(labels);
+    QHash<QString, QString> titles;
+    for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
+        if (!it.value().title.isEmpty()) titles.insert(it.key(), it.value().title);
+    }
+    m_sources->setSourceTitles(titles);
 }
 
 void MainWindow::attachIdentified(const QString &noteId, const QString &path,
@@ -713,6 +809,9 @@ void MainWindow::attachIdentified(const QString &noteId, const QString &path,
             again.documents.append(path);
             m_store->save(again);
             m_index->indexSource(noteId, path);
+            if (m_paragraphs) {
+                m_paragraphs->indexSource(noteId, path);
+            }
         }
     }
 }
@@ -1050,11 +1149,379 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
     }
 }
 
+void MainWindow::openParagraph(const ParagraphHit &hit)
+{
+    if (!m_store->note(hit.noteId)) {
+        return;
+    }
+    if (!m_search->text().isEmpty()) {
+        m_search->clear();
+    }
+    switchToNote(hit.noteId);
+    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
+    m_sources->setFocus();
+}
+
+void MainWindow::openSearchForCursor()
+{
+    QWidget *focus = QApplication::focusWidget();
+    const bool inEditor = m_body->hasFocus() || (focus && m_body->isAncestorOf(focus));
+
+    if (inEditor && !m_currentId.isEmpty()) {
+        const QString seed = m_body->sentenceAtCursor();
+        if (!seed.isEmpty()) {
+            // Citation picker: search only this note's sources, preview the
+            // hit live, and insert the link at the unchanged editor cursor.
+            m_palette->setNoteFilter(m_currentId);
+            m_palette->openCitation(seed);
+            return;
+        }
+    }
+    m_palette->open();
+}
+
+void MainWindow::previewParagraph(const ParagraphHit &hit)
+{
+    if (hit.noteId != m_currentId || !m_store->note(hit.noteId)) {
+        return;
+    }
+    // No switchToNote, no focus change: the editor caret stays exactly where
+    // it was while the PDF follows the highlighted result.
+    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
+}
+
+void MainWindow::insertCitation(const ParagraphHit &hit)
+{
+    if (hit.noteId != m_currentId || !m_store->note(m_currentId)) {
+        return;
+    }
+    const Anchor anchor = m_sources->anchorForSpan(hit.path, hit.page, hit.start, hit.end);
+    if (anchor.text.trimmed().isEmpty()) {
+        m_status->setText(tr("Could not read that paragraph from the source."));
+        return;
+    }
+
+    Note note = *m_store->note(m_currentId);
+    note.title = m_title->text();
+    note.anchors.append(anchor);
+    const int number = int(note.anchors.size());
+    // The palette never moved the editor cursor, so this lands at the spot
+    // Ctrl+K was pressed on.
+    m_body->insertMarkdownAtCursor(Note::anchorLink(number, anchor.text));
+    note.body = m_body->markdownSource();
+    note.modified = QDateTime::currentDateTime();
+    m_store->save(note);
+    m_body->setFocus();
+    m_sources->setKnownAnchors(note.anchors);
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
+    m_status->setText(tr("Anchor %1 inserted at the cursor").arg(number));
+}
+
+QWidget *MainWindow::buildFormatBar(QWidget *parent)
+{
+    // Google Docs-style toolbar. Every button edits the Markdown source the
+    // same way typing the symbols would, so both ways of writing coexist.
+    auto *bar = new QWidget(parent);
+    bar->setObjectName(QStringLiteral("PaneHeader")); // hairline below, like the header
+    bar->setAttribute(Qt::WA_StyledBackground, true);
+    auto *rows = new QVBoxLayout(bar);
+    rows->setContentsMargins(8, 4, 8, 4);
+    rows->setSpacing(2);
+    m_formatRow1 = new QWidget(bar);
+    m_formatRow2 = new QWidget(bar);
+    auto *row = new QHBoxLayout(m_formatRow1);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(2);
+    auto *row2 = new QVBoxLayout(m_formatRow2); // overflow lines are added here
+    row2->setContentsMargins(0, 0, 0, 0);
+    row2->setSpacing(2);
+    rows->addWidget(m_formatRow1);
+    rows->addWidget(m_formatRow2);
+    m_formatRow2->hide();
+
+    m_styleBox = new QComboBox(bar);
+    m_styleBox->addItem(tr("Normal text"), 0);
+    for (int level = 1; level <= 4; ++level) m_styleBox->addItem(tr("Heading %1").arg(level), level);
+    m_styleBox->setToolTip(tr("Paragraph style (Ctrl+Alt+0…4)"));
+    m_styleBox->setFocusPolicy(Qt::NoFocus);
+    m_styleBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_styleBox->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_styleBox->setMinimumWidth(m_styleBox->fontMetrics().horizontalAdvance(tr("Normal text")) + 44);
+    connect(m_styleBox, &QComboBox::activated, this, [this](int index) {
+        const int level = m_styleBox->itemData(index).toInt();
+        m_body->setBlockStyle(level == 0 ? MarkdownEditor::BlockStyle::Paragraph
+                                         : MarkdownEditor::BlockStyle::Heading, level);
+        m_body->setFocus();
+    });
+    row->addWidget(m_styleBox);
+
+    auto separator = [bar, row] {
+        // A widget (not layout spacing) so it can move between rows.
+        auto *holder = new QWidget(bar);
+        holder->setFixedSize(9, 18);
+        holder->setProperty("_separator", true);
+        auto *line = new QFrame(holder);
+        line->setGeometry(4, 0, 1, 18);
+        line->setAutoFillBackground(true);
+        QPalette pal = line->palette();
+        pal.setColor(QPalette::Window, Theme::Border);
+        line->setPalette(pal);
+        row->addWidget(holder);
+    };
+
+    // key, label, tooltip, shortcut, checkable, font tweak, action
+    auto add = [&](const QString &key, const QString &label, const QString &tip,
+                   const QKeySequence &shortcut, bool checkable, std::function<void(QFont &)> style,
+                   std::function<void()> action) {
+        auto *button = new QPushButton(label, bar);
+        button->setObjectName(QStringLiteral("Ghost"));
+        button->setCheckable(checkable);
+        button->setFocusPolicy(Qt::NoFocus); // keep the caret in the note
+        button->setCursor(Qt::PointingHandCursor);
+        button->setToolTip(shortcut.isEmpty() ? tip
+                           : QStringLiteral("%1 (%2)").arg(tip, shortcut.toString(QKeySequence::NativeText)));
+        button->setMinimumWidth(30);
+        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed); // never squash labels
+        if (style) {
+            QFont f = button->font();
+            style(f);
+            button->setFont(f);
+            button->setProperty("_keepFont", true);
+        }
+        connect(button, &QPushButton::clicked, this, [this, action] {
+            action();
+            m_body->setFocus();
+            refreshFormatBar();
+        });
+        if (!shortcut.isEmpty()) {
+            auto *act = new QAction(m_body);
+            act->setShortcut(shortcut);
+            act->setShortcutContext(Qt::WidgetShortcut);
+            connect(act, &QAction::triggered, this, [this, action] { action(); refreshFormatBar(); });
+            m_body->addAction(act);
+        }
+        m_formatButtons.insert(key, button);
+        row->addWidget(button);
+    };
+    using I = MarkdownEditor::Inline;
+    using B = MarkdownEditor::BlockStyle;
+    separator();
+    add("bold", QStringLiteral("B"), tr("Bold"), QKeySequence(QStringLiteral("Ctrl+B")), true,
+        [](QFont &f) { f.setBold(true); }, [this] { m_body->toggleInline(I::Bold); });
+    add("italic", QStringLiteral("I"), tr("Italic"), QKeySequence(QStringLiteral("Ctrl+I")), true,
+        [](QFont &f) { f.setItalic(true); f.setFamily(QStringLiteral("serif")); },
+        [this] { m_body->toggleInline(I::Italic); });
+    add("strike", QStringLiteral("S"), tr("Strikethrough"), QKeySequence(QStringLiteral("Alt+Shift+5")), true,
+        [](QFont &f) { f.setStrikeOut(true); }, [this] { m_body->toggleInline(I::Strike); });
+    add("code", QStringLiteral("</>"), tr("Inline code"), QKeySequence(QStringLiteral("Ctrl+E")), true,
+        [](QFont &f) { f.setFamily(QFontDatabase::systemFont(QFontDatabase::FixedFont).family()); },
+        [this] { m_body->toggleInline(I::Code); });
+    add("link", tr("Link"), tr("Insert link"), QKeySequence(QStringLiteral("Ctrl+Shift+K")), false, nullptr, [this] {
+        bool ok = false;
+        const QString url = QInputDialog::getText(this, tr("Insert link"), tr("URL:"),
+                                                  QLineEdit::Normal, QStringLiteral("https://"), &ok).trimmed();
+        if (ok && !url.isEmpty()) m_body->insertLink(url);
+    });
+    separator();
+    add("bullet", QStringLiteral("•  List"), tr("Bulleted list"), QKeySequence(QStringLiteral("Ctrl+Shift+8")), true,
+        nullptr, [this] { m_body->setBlockStyle(B::Bullet); });
+    add("numbered", QStringLiteral("1.  List"), tr("Numbered list"), QKeySequence(QStringLiteral("Ctrl+Shift+7")), true,
+        nullptr, [this] { m_body->setBlockStyle(B::Numbered); });
+    add("task", QStringLiteral("☐  Tasks"), tr("Checklist"), QKeySequence(QStringLiteral("Ctrl+Shift+9")), true,
+        nullptr, [this] { m_body->setBlockStyle(B::Task); });
+    add("quote", QStringLiteral("❝  Quote"), tr("Quote"), QKeySequence(QStringLiteral("Ctrl+Shift+.")), true,
+        nullptr, [this] { m_body->setBlockStyle(B::Quote); });
+    separator();
+    add("codeblock", tr("Code block"), tr("Code block"), QKeySequence(QStringLiteral("Ctrl+Alt+C")), false,
+        nullptr, [this] { m_body->insertCodeBlock(); });
+    add("table", tr("Table"), tr("Insert table (3 columns)"), QKeySequence(), false,
+        nullptr, [this] { m_body->insertTable(); });
+    add("rule", tr("Divider"), tr("Horizontal line"), QKeySequence(), false,
+        nullptr, [this] { m_body->insertHorizontalRule(); });
+    // Collect items in order; layoutFormatBar() distributes them.
+    for (int i = 0; i < row->count(); ++i) {
+        if (QWidget *w = row->itemAt(i)->widget()) m_formatItems.append(w);
+    }
+    m_formatMore = new QPushButton(QStringLiteral("⋯"), bar);
+    m_formatMore->setObjectName(QStringLiteral("Ghost"));
+    m_formatMore->setCheckable(true);
+    m_formatMore->setFocusPolicy(Qt::NoFocus);
+    m_formatMore->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_formatMore->setToolTip(tr("More formatting"));
+    connect(m_formatMore, &QPushButton::toggled, this, [this](bool on) {
+        m_formatRow2->setVisible(on && m_formatRow2->layout()->count() > 0);
+    });
+    bar->installEventFilter(this);
+
+    // Paragraph styles by shortcut, as in Google Docs.
+    for (int level = 0; level <= 4; ++level) {
+        auto *act = new QAction(m_body);
+        act->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+%1").arg(level)));
+        act->setShortcutContext(Qt::WidgetShortcut);
+        connect(act, &QAction::triggered, this, [this, level] {
+            m_body->setBlockStyle(level == 0 ? MarkdownEditor::BlockStyle::Paragraph
+                                             : MarkdownEditor::BlockStyle::Heading, level);
+            refreshFormatBar();
+        });
+        m_body->addAction(act);
+    }
+    connect(m_body, &MarkdownEditor::formatStateChanged, this, &MainWindow::refreshFormatBar);
+    return bar;
+}
+
+void MainWindow::layoutFormatBar()
+{
+    // Runs on resize only. Fill the main row in order; the rest goes behind
+    // the "⋯" toggle, wrapped over as many lines as the width needs.
+    const int available = m_formatBar->width() - 16;
+    if (available == m_formatLaidOutWidth || available <= 0) return;
+    m_formatLaidOutWidth = available;
+
+    auto *row1 = static_cast<QHBoxLayout *>(m_formatRow1->layout());
+    auto *overflow = static_cast<QVBoxLayout *>(m_formatRow2->layout());
+    while (QLayoutItem *item = row1->takeAt(0)) delete item;
+    // Old overflow lines: move their items out first, then drop the lines.
+    for (QWidget *w : std::as_const(m_formatItems)) w->setParent(m_formatBar);
+    m_formatMore->setParent(m_formatBar);
+    while (QLayoutItem *item = overflow->takeAt(0)) {
+        delete item->widget();
+        delete item;
+    }
+
+    const int spacing = row1->spacing();
+    auto width = [spacing](QWidget *w) { return w->sizeHint().width() + spacing; };
+    int total = 0;
+    for (QWidget *w : std::as_const(m_formatItems)) total += width(w);
+    const bool overflowing = total > available;
+    const int budget = overflowing ? available - width(m_formatMore) : available;
+
+    // Split into lines: first line limited by `budget`, the rest by `available`.
+    QVector<QVector<QWidget *>> lines(1);
+    int used = 0;
+    for (QWidget *w : std::as_const(m_formatItems)) {
+        const int limit = lines.size() == 1 ? budget : available;
+        if (used + width(w) > limit && !lines.last().isEmpty()) {
+            lines.append(QVector<QWidget *>());
+            used = 0;
+        }
+        lines.last().append(w);
+        used += width(w);
+    }
+    for (int l = 0; l < lines.size(); ++l) {
+        QHBoxLayout *row = row1;
+        if (l > 0) {
+            auto *line = new QWidget(m_formatRow2);
+            row = new QHBoxLayout(line);
+            row->setContentsMargins(0, 0, 0, 0);
+            row->setSpacing(spacing);
+            overflow->addWidget(line);
+        }
+        for (int i = 0; i < lines[l].size(); ++i) {
+            QWidget *w = lines[l][i];
+            row->addWidget(w);
+            // Separators only between items, never at a line's edge.
+            const bool separator = w->property("_separator").toBool();
+            w->setVisible(!(separator && (i == 0 || i == lines[l].size() - 1)));
+        }
+        row->addStretch(1);
+    }
+    if (overflowing) row1->addWidget(m_formatMore);
+    m_formatMore->setVisible(overflowing);
+    m_formatRow2->setVisible(overflowing && m_formatMore->isChecked());
+}
+
+void MainWindow::refreshFormatBar()
+{
+    // Runs on every cursor move: reads one line, no source parsing.
+    const MarkdownEditor::FormatState st = m_body->formatState();
+    using B = MarkdownEditor::BlockStyle;
+    auto set = [this](const char *key, bool on) {
+        if (QPushButton *b = m_formatButtons.value(QLatin1String(key))) {
+            if (b->isChecked() != on) b->setChecked(on);
+        }
+    };
+    set("bold", st.bold);
+    set("italic", st.italic);
+    set("strike", st.strike);
+    set("code", st.code);
+    set("bullet", st.block == B::Bullet);
+    set("numbered", st.block == B::Numbered);
+    set("task", st.block == B::Task);
+    set("quote", st.block == B::Quote);
+    const int index = st.block == B::Heading ? qBound(0, st.headingLevel, 4) : 0;
+    if (m_styleBox->currentIndex() != index) {
+        QSignalBlocker block(m_styleBox);
+        m_styleBox->setCurrentIndex(index);
+    }
+}
+
+bool MainWindow::migrateAnchorInNote(const QString &noteId, int index,
+                                         const QVector<Anchor> &children)
+{
+    const Note *current = m_store->note(noteId);
+    if (!current || children.isEmpty() || index < 0 || index >= current->anchors.size()) {
+        return false;
+    }
+    Note note = *current;
+    note.title = m_title->text();
+    const int oldNumber = index + 1;
+    const int added = int(children.size()) - 1;
+    note.anchors.removeAt(index);
+    for (int i = 0; i < children.size(); ++i) {
+        note.anchors.insert(index + i, children.at(i));
+    }
+
+    static const QRegularExpression link(
+        QStringLiteral(R"(\[“[^”]*”\]\(anchor:(\d+)\))"));
+    QString body;
+    qsizetype last = 0;
+    for (auto it = link.globalMatch(note.body); it.hasNext();) {
+        const QRegularExpressionMatch match = it.next();
+        body += QStringView(note.body).mid(last, match.capturedStart() - last);
+        const int number = match.captured(1).toInt();
+        if (number == oldNumber) {
+            for (int i = 0; i < children.size(); ++i) {
+                if (i) body += QLatin1Char(' ');
+                body += Note::anchorLink(oldNumber + i, children.at(i).text);
+            }
+        } else if (number > oldNumber) {
+            QString replacement = match.captured(0);
+            replacement.replace(QStringLiteral("anchor:%1").arg(number),
+                                QStringLiteral("anchor:%1").arg(number + added));
+            body += replacement;
+        } else {
+            body += match.captured(0);
+        }
+        last = match.capturedEnd();
+    }
+    body += QStringView(note.body).mid(last);
+    note.body = body;
+    note.modified = QDateTime::currentDateTime();
+    m_store->save(note);
+    m_loading = true;
+    m_body->setMarkdownSource(note.body);
+    m_loading = false;
+    m_sources->setKnownAnchors(note.anchors);
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
+    m_status->setText(tr("Migrated anchor into %1 blocks").arg(children.size()));
+    return true;
+}
+
 void MainWindow::openSettings()
 {
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Settings"));
     auto *form = new QFormLayout(&dialog);
+    auto *device = new QComboBox(&dialog);
+    device->addItem(tr("GPU (fastest)"), QStringLiteral("gpu"));
+    device->addItem(tr("CPU (works without a GPU)"), QStringLiteral("cpu"));
+    device->setCurrentIndex(m_useGpuModel ? 0 : 1);
+    auto *deviceHint = new QLabel(tr("The local paragraph model uses this device. Measured here: "
+                                     "GPU indexes a 198-paragraph paper in ~4.8 s, CPU in ~25 s; "
+                                     "searches are ~11 ms vs ~130 ms. A running model server "
+                                     "restarts on the next search."), &dialog);
+    deviceHint->setWordWrap(true);
+
     auto *key = new QLineEdit(PaperFetcher::apiKey(), &dialog);
     key->setPlaceholderText(tr("optional"));
     key->setEchoMode(QLineEdit::PasswordEchoOnEdit);
@@ -1063,6 +1530,8 @@ void MainWindow::openSettings()
                                "OpenAlex API key here. It is stored only on this computer."), &dialog);
     hint->setWordWrap(true);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(tr("Paragraph model device"), device);
+    form->addRow(deviceHint);
     form->addRow(tr("OpenAlex API key"), key);
     form->addRow(hint);
     form->addRow(buttons);
@@ -1070,6 +1539,15 @@ void MainWindow::openSettings()
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() == QDialog::Accepted) {
         PaperFetcher::setApiKey(key->text());
+        const bool useGpu = device->currentData().toString() != QLatin1String("cpu");
+        QSettings().setValue(QStringLiteral("model/device"),
+                             useGpu ? QStringLiteral("gpu") : QStringLiteral("cpu"));
+        if (useGpu != m_useGpuModel) {
+            m_useGpuModel = useGpu;
+            if (m_paragraphs) {
+                m_paragraphs->setUseGpu(useGpu);
+            }
+        }
     }
 }
 
@@ -1117,7 +1595,26 @@ void MainWindow::onCursorAnchor()
         const Note *note = m_store->note(m_currentId);
         const int index = number.toInt() - 1;
         if (note && index >= 0 && index < note->anchors.size()) {
-            const ResolveResult result = m_sources->resolveAnchor(note->anchors.at(index));
+            Anchor anchor = note->anchors.at(index);
+            const SourceBlockRules::AnchorMigration migration =
+                m_sources->migrateAnchorToActive(anchor);
+            if (migration.ok && !migration.children.isEmpty()) {
+                if (migration.children.size() == 1) {
+                    Note updated = *note;
+                    updated.anchors[index] = migration.children.first();
+                    m_store->save(updated);
+                    anchor = migration.children.first();
+                    m_sources->setKnownAnchors(updated.anchors);
+                    m_sources->setReferencedAnchors(
+                        Note::referencedAnchors(updated.body, updated.anchors.size()));
+                } else {
+                    if (migrateAnchorInNote(m_currentId, index, migration.children)) {
+                        m_lastCursorAnchor.clear();
+                        return;
+                    }
+                }
+            }
+            const ResolveResult result = m_sources->resolveAnchor(anchor);
             m_sources->showAnchor(result.anchor, result.status, result.matchCount);
         }
         return;
@@ -1150,6 +1647,10 @@ void MainWindow::onSourceChanged(int index)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_formatBar && event->type() == QEvent::Resize) {
+        layoutFormatBar();
+        return false;
+    }
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         if (key->key() == Qt::Key_Control) {
@@ -1179,6 +1680,16 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
         if (key->key() == Qt::Key_Control) {
             m_sources->setSourcesExpanded(false);
         }
+    } else if (event->type() == QEvent::MouseButtonPress) {
+        QWidget *clicked = qobject_cast<QWidget *>(obj);
+        if (!clicked && obj) {
+            clicked = qobject_cast<QWidget *>(obj->parent());
+        }
+        if (m_palette && m_palette->isVisible() && clicked
+            && clicked != m_palette && !m_palette->isAncestorOf(clicked)) {
+            m_palette->hide();
+        }
+        m_sources->clearTransientHighlightUnlessInside(clicked);
     }
     return QMainWindow::eventFilter(obj, event);
 }
@@ -1210,5 +1721,46 @@ void MainWindow::exportWorkspace()
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     flushPendingSave();
+    saveUiState();
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::showEvent(QShowEvent *event)
+{
+    QMainWindow::showEvent(event);
+    applySourcePaneWidth();
+}
+
+void MainWindow::applySourcePaneWidth()
+{
+    if (!m_splitter || !m_sources->isVisible()) {
+        return;
+    }
+    const int total = m_splitter->width();
+    if (total <= 0) {
+        // Called before the first layout (a note can load in the constructor);
+        // retry once the window has a real width.
+        QTimer::singleShot(0, this, &MainWindow::applySourcePaneWidth);
+        return;
+    }
+    const QList<int> current = m_splitter->sizes();
+    const int sidebar = qMax(220, current.value(0));
+    const int width = qBound(160, m_sourcePaneWidth,
+                             qMax(160, total - sidebar - 280));
+    const int editor = qMax(280, total - sidebar - width);
+    m_splitter->setSizes({sidebar, width, editor});
+}
+
+void MainWindow::saveUiState()
+{
+    if (!m_splitter) {
+        return;
+    }
+    if (m_sources->isVisible()) {
+        const int width = m_splitter->sizes().value(1);
+        if (width > 0) {
+            m_sourcePaneWidth = width;
+        }
+    }
+    QSettings().setValue(QStringLiteral("ui/sourcePaneWidth"), m_sourcePaneWidth);
 }

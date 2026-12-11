@@ -11,7 +11,11 @@
 #include "anchor.h"
 #include "mainwindow.h"
 #include "markdowneditor.h"
+#include "paragraphrank.h"
 #include "pdfselectionview.h"
+#include "liquidview.h"
+#include "pdfiumlib.h"
+#include "sourceblock.h"
 #include "searchindex.h"
 #include "searchpalette.h"
 #include "sourcepane.h"
@@ -19,10 +23,12 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfDocument>
+#include <QScrollBar>
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -82,7 +88,9 @@ struct Result { const char *name; double ms; double budget; };
 int main(int argc, char **argv)
 {
     QTemporaryDir data;
+    qputenv("MYELIN_DISABLE_PARAGRAPH_INDEX", "1");
     qputenv("XDG_DATA_HOME", data.path().toUtf8());
+    qputenv("XDG_CACHE_HOME", data.filePath(QStringLiteral("cache")).toUtf8());
     qputenv("HOME", data.path().toUtf8());
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) qputenv("QT_QPA_PLATFORM", "offscreen");
 
@@ -115,11 +123,25 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    auto currentId = [&] {
+        const auto *item = list->currentItem();
+        return item ? item->data(Qt::UserRole).toString() : QString();
+    };
+    auto rowForId = [&](const QString &id) {
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->data(Qt::UserRole).toString() == id) return i;
+        }
+        return -1;
+    };
+
     // Two notes, each with its own 15 MB PDF and 5 pinned quotes.
+    QStringList pdfIds;
     for (int n = 0; n < 2; ++n) {
         const QString pdf = data.filePath(QStringLiteral("source%1.pdf").arg(n));
         writePdf(pdf);
         newNote->click();
+        QApplication::processEvents();
+        pdfIds.append(currentId());
         pane->addDocumentPath(pdf);
         const QString copy = pane->documents().value(0);
         QPdfDocument doc;
@@ -130,17 +152,64 @@ int main(int argc, char **argv)
             emit pane->quotePinned(AnchorResolver::make(text, k * 10, 10, 40, sha, 1, copy));
         }
     }
+    // A third note: a 1 MB plain-text source with one pinned quote. Text
+    // used to be laid out in a QTextBrowser, where applying the highlight
+    // selections relaid out the whole book (~220 ms) on every open.
+    const QString book = data.filePath(QStringLiteral("book.txt"));
+    QString bookText;
+    bookText.reserve(1100000);
+    for (int line = 0; bookText.size() < 1000000; ++line) {
+        bookText += QStringLiteral("Line %1: the quick brown fox jumps over the lazy dog.\n").arg(line);
+    }
+    {
+        QFile file(book);
+        file.open(QIODevice::WriteOnly);
+        file.write(bookText.toUtf8());
+    }
+    newNote->click();
+    QApplication::processEvents();
+    const QString bookId = currentId();
+    pane->addDocumentPath(book);
+    const QString bookCopy = pane->documents().value(0);
+    QFile bookFile(bookCopy);
+    bookFile.open(QIODevice::ReadOnly);
+    bookText = QString::fromUtf8(bookFile.readAll());
+    const QByteArray bookSha = AnchorResolver::fileSha256(bookCopy);
+    emit pane->quotePinned(
+        AnchorResolver::make(bookText, 5000, 40, 40, bookSha, 1, bookCopy));
     QApplication::processEvents();
 
     QVector<Result> results;
 
     // 1. Switching notes.
-    int row = 0;
+    const int pdfRowA = rowForId(pdfIds.value(0));
+    const int pdfRowB = rowForId(pdfIds.value(1));
+    const int bookRow = rowForId(bookId);
+    if (pdfRowA < 0 || pdfRowB < 0 || bookRow < 0) {
+        std::fprintf(stderr, "perf-bench: could not locate generated notes\n");
+        return 2;
+    }
+    int row = pdfRowA;
     results.append({"note switch", medianMs(10, [&] {
-        row ^= 1;
+        row = row == pdfRowA ? pdfRowB : pdfRowA;
         list->setCurrentRow(row);
         QApplication::processEvents();
     }), 100});
+
+    // 1b. Switching to the 1 MB text note (from a PDF note, so every open
+    //     really loads and lays out the text; not a cached re-show).
+    QVector<double> textSwitch;
+    for (int i = 0; i < 10; ++i) {
+        list->setCurrentRow(pdfRowA);
+        QApplication::processEvents();
+        QElapsedTimer timer;
+        timer.start();
+        list->setCurrentRow(bookRow);
+        QApplication::processEvents();
+        textSwitch.append(timer.nsecsElapsed() / 1e6);
+    }
+    std::sort(textSwitch.begin(), textSwitch.end());
+    results.append({"note switch, 1 MB text", textSwitch.at(textSwitch.size() / 2), 80});
 
     // 2. Full window render (theme / painting cost).
     results.append({"full window render", medianMs(30, [&] { window.grab(); }), 6});
@@ -191,6 +260,20 @@ int main(int argc, char **argv)
     }), 10});
     QTest::mouseRelease(viewport, Qt::LeftButton, {}, start + QPoint(40, 10));
 
+    // 5b. Live citation preview: each arrow key selects a paragraph, scrolls
+    //     the PDF and redraws the spotlight.
+    list->setCurrentRow(pdfRowA);
+    QApplication::processEvents();
+    const QString previewPath = pane->documents().value(0);
+    int previewOffset = 0;
+    pane->showParagraph(previewPath, 0, 200, 120);
+    QApplication::processEvents();
+    results.append({"paragraph preview (new span)", medianMs(30, [&] {
+        previewOffset = (previewOffset + 40) % 800;
+        pane->showParagraph(previewPath, 0, 200 + previewOffset, 120);
+        QApplication::processEvents();
+    }), 25});
+
     // 6. Ctrl+K search: one query + result list rebuild, as per keystroke.
     //    Index holds both notes and every page of both 66-page PDFs.
     auto *index = window.findChild<SearchIndex *>();
@@ -220,6 +303,119 @@ int main(int argc, char **argv)
             QApplication::processEvents(QEventLoop::WaitForMoreEvents);
         }
     }), 16});
+
+    // 7. Paragraph ranking over a 5k-paragraph library, 1024-d Harrier
+    //    vectors. This is the per-keystroke hot path once the query embedding
+    //    returns; the model call itself runs on the worker.
+    constexpr int kParagraphs = 5000;
+    constexpr int kDim = 1024;
+    QVector<float> rankMatrix(kParagraphs * kDim);
+    QVector<float> rankQuery(kDim);
+    for (int i = 0; i < rankMatrix.size(); ++i) {
+        rankMatrix[i] = float((i * 37) % 1000) / 1000.0f - 0.5f;
+    }
+    for (int i = 0; i < kDim; ++i) {
+        rankQuery[i] = float((i * 53) % 1000) / 1000.0f - 0.5f;
+    }
+    QVector<ParagraphRank> rankResult;
+    results.append({"paragraph rank (5k x 1024)", medianMs(15, [&] {
+        rankResult = rankVectors(rankMatrix.constData(), kParagraphs, kDim,
+                                 rankQuery.constData(), 3);
+    }), 30});
+    if (rankResult.size() != 3) {
+        std::fprintf(stderr, "perf-bench: paragraph ranking returned %lld rows\n",
+                     static_cast<long long>(rankResult.size()));
+        return 2;
+    }
+
+    // 8. Liquid view: a 1000-paragraph reflowed source (a long paper or a
+    //    short book). Loading, resizing, scrolling and drag-selecting are
+    //    hot paths; layout is virtualised, so none may scale with the
+    //    document.
+    {
+        QVector<SourceBlock> blocks;
+        const QString sentence = QStringLiteral(
+            "Reflowed paragraphs keep their exact characters, so anchors made here land on the "
+            "same offsets as in the original page; hyphen\uFFFEated words rejoin. ");
+        for (int i = 0; i < 1000; ++i) {
+            SourceBlock block;
+            block.recipe = i % 50 == 25 ? QStringLiteral("visual") : QStringLiteral("text");
+            block.page = i / 20;
+            block.order = i % 20;
+            block.box = QRectF(72, 72 + (i % 20) * 30, 450, 28);
+            block.kind = i % 20 == 0 ? QStringLiteral("heading") : QStringLiteral("paragraph");
+            block.text = block.recipe == QLatin1String("visual") ? QString()
+                : (i % 20 == 0 ? QStringLiteral("%1. Section heading").arg(i / 20)
+                               : sentence.repeated(1 + i % 4));
+            block.textStart = 0;
+            block.textEnd = int(block.text.size());
+            block.id = SourceBlockRules::makeTextId(QByteArray(32, 'b'), block.page, block.box,
+                                                    block.text + QString::number(i), 4);
+            blocks.append(block);
+        }
+        LiquidView liquid;
+        liquid.resize(520, 760);
+        liquid.show();
+        QApplication::processEvents();
+        results.append({"liquid load (1k blocks)", medianMs(10, [&] {
+            liquid.setBlocks(blocks);
+            liquid.viewport()->repaint();
+        }), 16});
+        int width = 520;
+        results.append({"liquid resize (1k blocks)", medianMs(20, [&] {
+            width = width == 520 ? 527 : 520;
+            liquid.resize(width, 760);
+            liquid.viewport()->repaint();
+        }), 16});
+        int scrollStep = 0;
+        results.append({"liquid scroll + paint", medianMs(40, [&] {
+            QScrollBar *bar = liquid.verticalScrollBar();
+            bar->setValue((++scrollStep * 700) % qMax(1, bar->maximum()));
+            liquid.viewport()->repaint();
+        }), 8});
+        liquid.verticalScrollBar()->setValue(0);
+        QWidget *port = liquid.viewport();
+        const QPoint from(60, 40);
+        QTest::mousePress(port, Qt::LeftButton, {}, from);
+        int dragStep = 0;
+        results.append({"liquid drag, 8 moves/frame", medianMs(30, [&] {
+            for (int m = 0; m < 8; ++m) {
+                const QPoint at = from + QPoint(5 * (dragStep % 70), 3 * (dragStep % 150));
+                ++dragStep;
+                QMouseEvent move(QEvent::MouseMove, at, port->mapToGlobal(at),
+                                 Qt::LeftButton, Qt::LeftButton, {});
+                QApplication::sendEvent(port, &move);
+            }
+            liquid.viewport()->repaint();
+        }), 8});
+        QTest::mouseRelease(port, Qt::LeftButton, {}, from + QPoint(100, 100));
+        if (!liquid.hasSelection()) {
+            std::fprintf(stderr, "perf-bench: liquid drag selected nothing\n");
+            return 2;
+        }
+    }
+
+    // 9. Block extraction (background, once per document, cached forever):
+    //    per-page cost on the 66-page benchmark PDF, geometry from pdfium.
+    {
+        const QString pdf = data.filePath(QStringLiteral("source0.pdf"));
+        QPdfDocument probe;
+        probe.load(pdf);
+        const int pages = qMax(1, probe.pageCount());
+        QVector<SourceBlock> extracted;
+        const double total = medianMs(3, [&] {
+            QString error;
+            extracted = SourceBlockExtractor::extract(pdf, QByteArray(32, 'e'), {}, &error);
+        });
+        results.append({"block extraction per page", total / pages, 25});
+        int lines = 0;
+        for (const SourceBlock &block : extracted) lines += int(block.text.count(QLatin1Char('\n'))) + 1;
+        if (extracted.isEmpty() || !Pdfium::api()) {
+            std::fprintf(stderr, "perf-bench: extraction failed (pdfium: %s)\n",
+                         qPrintable(Pdfium::loadError()));
+            return 2;
+        }
+    }
 
     bool ok = true;
     std::printf("%-28s %10s %10s\n", "metric", "median", "budget");

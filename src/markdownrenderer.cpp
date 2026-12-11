@@ -4,6 +4,7 @@
 #include <md4c.h>
 
 #include <QByteArray>
+#include <QRegularExpression>
 
 namespace {
 void collectHtml(const MD_CHAR *data, MD_SIZE size, void *userData)
@@ -28,4 +29,21 @@ QString MarkdownRenderer::toHtml(const QString &markdown)
     output.replace(QStringLiteral("<table>"),
                    QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"6\">"));
     return output;
+}
+
+QString MarkdownRenderer::toQtHtml(const QString &markdown)
+{
+    QString html = toHtml(markdown);
+    // Tables fill the editor width and wrap their cells instead of growing
+    // wider than the window.
+    html.replace(QStringLiteral("<table border=\"1\""), QStringLiteral("<table width=\"100%\" border=\"1\""));
+    if (html.contains(QLatin1String("<del>"))) {
+        html.replace(QLatin1String("<del>"), QLatin1String("<s>"));
+        html.replace(QLatin1String("</del>"), QLatin1String("</s>"));
+    }
+    if (html.contains(QLatin1String("<img"))) {
+        static const QRegularExpression image(QStringLiteral("<img[^>]*\\balt=\"([^\"]*)\"[^>]*>"));
+        html.replace(image, QStringLiteral("<span style=\"color:#a3a3a3\">[image: \\1]</span>"));
+    }
+    return html;
 }

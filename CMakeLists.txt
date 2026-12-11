@@ -10,7 +10,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Qt Virtual Keyboard, ...).
 # QtPdf is available as LGPL-3 (Debian copyright: "LGPL-3 or GPL-2");
 # we use it under LGPLv3. No GPL-only Qt module is used.
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Pdf PdfWidgets Network)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Pdf PdfWidgets Network)
 
 # md4c is MIT licensed and linked as an external library.
 find_path(MD4C_INCLUDE_DIR NAMES md4c-html.h REQUIRED)
@@ -41,6 +41,20 @@ qt_add_library(myelin-core STATIC
     src/sourcepane.cpp
     src/pdfselectionview.h
     src/pdfselectionview.cpp
+    src/modelmanifest.h
+    src/modelmanifest.cpp
+    src/paragraphsplit.h
+    src/paragraphsplit.cpp
+    src/paragraphrank.h
+    src/paragraphrank.cpp
+    src/paragraphindex.h
+    src/paragraphindex.cpp
+    src/sourceblock.h
+    src/sourceblock.cpp
+    src/pdfiumlib.h
+    src/pdfiumlib.cpp
+    src/liquidview.h
+    src/liquidview.cpp
     src/theme.h
     src/theme.cpp
     src/exporter.h
@@ -57,14 +71,26 @@ qt_add_resources(myelin-core "publish"
     PREFIX "/publish"
     BASE resources
     FILES resources/verify.py resources/reader.js resources/reader.html
+          resources/harrier-model.json
 )
 
 target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR})
+
+# pdfium (BSD-3/Apache-2.0, prebuilt from bblanchon/pdfium-binaries) for PDF
+# geometry QtPdf does not expose. Loaded at runtime with dlopen (see
+# pdfiumlib.h), never linked: it carries its own FreeType. Only its headers
+# are used at build time; the library is copied next to the executables.
+set(PDFIUM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium)
+target_include_directories(myelin-core PUBLIC ${PDFIUM_DIR}/include)
+target_compile_definitions(myelin-core PRIVATE
+    MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_DIR}/lib/libpdfium.so")
+configure_file(${PDFIUM_DIR}/lib/libpdfium.so ${CMAKE_CURRENT_BINARY_DIR}/libpdfium.so COPYONLY)
 target_link_libraries(myelin-core PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Pdf Qt6::PdfWidgets Qt6::Network
     ${MD4C_LIBRARY} ${MD4C_HTML_LIBRARY}
     SQLite3::SQLite3
     z
+    ${CMAKE_DL_LIBS}
 )
 
 qt_add_executable(myelin-notes src/main.cpp)
@@ -79,6 +105,18 @@ if(MYELIN_BUILD_BENCH)
     qt_add_executable(perf-bench tests/perf_bench.cpp)
     target_link_libraries(perf-bench PRIVATE myelin-core Qt6::Test)
     add_test(NAME performance COMMAND perf-bench)
+
+    qt_add_executable(network-dialog-test tests/network_dialog_test.cpp)
+    target_link_libraries(network-dialog-test PRIVATE myelin-core)
+    add_test(NAME network-dialog COMMAND network-dialog-test)
+
+    qt_add_executable(format-test tests/format_test.cpp)
+    target_link_libraries(format-test PRIVATE myelin-core Qt6::Test)
+    add_test(NAME formatting COMMAND format-test)
+
+    qt_add_executable(semantic-test tests/semantic_test.cpp)
+    target_link_libraries(semantic-test PRIVATE myelin-core)
+    add_test(NAME semantic COMMAND semantic-test)
     set_tests_properties(performance PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 300)
@@ -88,4 +126,7 @@ include(GNUInstallDirs)
 install(TARGETS myelin-notes
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(FILES LICENSE-THIRD-PARTY
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes
 )

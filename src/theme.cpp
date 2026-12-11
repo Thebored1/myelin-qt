@@ -124,7 +124,9 @@ public:
             pal.setColor(QPalette::ButtonText, text);
             pal.setColor(QPalette::Disabled, QPalette::ButtonText, TextMuted);
             button->setPalette(pal);
-            button->setFont(font);
+            if (!button->property("_keepFont").toBool()) { // toolbar B / I / S keep their look
+                button->setFont(font);
+            }
             return;
         }
         if (auto *edit = qobject_cast<QLineEdit *>(w)) {

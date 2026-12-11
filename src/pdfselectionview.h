@@ -6,6 +6,8 @@
 #include <QPoint>
 #include <QRectF>
 #include <QString>
+#include <QHash>
+#include <QPdfSelection>
 #include <QVector>
 
 #include <functional>
@@ -22,6 +24,9 @@ public:
 
     using SelectionCallback = std::function<void(const QString &text, int start, int end, int page)>;
     void setSelectionCallback(SelectionCallback callback);
+    // Called when a click outside a transient (search-hit) highlight clears
+    // it, so the owner can drop its "Found paragraph" status too.
+    void setTransientClearedCallback(std::function<void()> callback);
     void setPinCallback(std::function<void()> callback);
 
     bool hasSelection() const { return m_selectionPage >= 0 && m_selection && m_selection->isValid(); }
@@ -29,16 +34,31 @@ public:
     void clearSelection();
 
     // Persistent highlight for the anchor under the editor cursor.
-    void setHighlight(int page, int start, int length, const QColor &color);
+    // A transient highlight belongs to a search hit and disappears on the
+    // next click outside it; a permanent one tracks an anchor under the cursor.
+    void setHighlight(int page, int start, int length, const QColor &color,
+                      bool transient = false);
     void clearHighlight();
+    bool highlightIsTransient() const { return m_highlightTransient; }
+    // Select a known span (semantic paragraph hit) so Ctrl+C / the right-click
+    // Pin quote menu work without a mouse drag.
+    void selectSpan(int page, int start, int length);
 
     // Permanent highlights: one per pinned quote on this document. Drawn as
     // an overlay from anchor offsets, never written into the PDF bytes.
     struct Mark { int page; int start; int length; QColor color; };
-    void setMarks(const QVector<Mark> &marks);
+    // documentKey identifies the bytes (path + sha256); cached geometry is
+    // reused while it is unchanged, including across a reload.
+    void setMarks(const QVector<Mark> &marks, const QString &documentKey = {});
+    // Geometry for an anchor span, cached per document.
+    std::optional<QPdfSelection> selectionAt(int page, int start, int length);
 
     // Page rectangle in viewport coordinates.
     QRectF pageRect(int page) const;
+    // Current anchor/paragraph highlight state (used by tests).
+    bool hasHighlight() const { return m_highlightPage >= 0 && m_highlight
+                                       && m_highlight->isValid(); }
+    int highlightPage() const { return m_highlightPage; }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -60,11 +80,17 @@ private:
     mutable const void *m_layoutDoc = nullptr;
     mutable int m_layoutPages = -1;
     QPointF toPagePoint(QPointF viewPoint, int page) const;
+    bool pressInsideCurrentSpan(QPointF viewPoint) const;
     void updateSelection(QPointF to);
     void paintSelection(QPainter &painter, int page, const QPdfSelection &selection,
                         const QColor &color) const;
     void copySelection() const;
     void notify();
+
+    // documentKey -> spanKey -> geometry; bounded because each entry is a
+    // few glyph polygons per pinned quote.
+    QHash<QString, QHash<QString, QPdfSelection>> m_selectionCache;
+    QString m_selectionCacheKey;
 
     bool m_dragging = false;
     // QPdfDocument::getSelection re-parses the page text on every call
@@ -78,8 +104,11 @@ private:
     int m_highlightPage = -1;
     std::optional<QPdfSelection> m_highlight;
     QColor m_highlightColor;
+    bool m_highlightTransient = false;
+    bool m_pressedInsideSpan = false;
     struct PlacedMark { int page; QPdfSelection selection; QColor color; };
     QVector<PlacedMark> m_marks;
     SelectionCallback m_callback;
     std::function<void()> m_pin;
+    std::function<void()> m_transientCleared;
 };

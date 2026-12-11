@@ -73,6 +73,11 @@ void PdfSelectionView::setPinCallback(std::function<void()> callback)
     m_pin = std::move(callback);
 }
 
+void PdfSelectionView::setTransientClearedCallback(std::function<void()> callback)
+{
+    m_transientCleared = std::move(callback);
+}
+
 void PdfSelectionView::ensureLayout() const
 {
     QPdfDocument *doc = document();
@@ -165,7 +170,8 @@ void PdfSelectionView::clearSelection()
     viewport()->update();
 }
 
-void PdfSelectionView::setHighlight(int page, int start, int length, const QColor &color)
+void PdfSelectionView::setHighlight(int page, int start, int length, const QColor &color,
+                                    bool transient)
 {
     if (!document() || page < 0 || page >= document()->pageCount() || length <= 0) {
         clearHighlight();
@@ -174,18 +180,44 @@ void PdfSelectionView::setHighlight(int page, int start, int length, const QColo
     m_highlightPage = page;
     m_highlight = document()->getSelectionAtIndex(page, start, length);
     m_highlightColor = color;
+    m_highlightTransient = transient;
     viewport()->update();
 }
 
-void PdfSelectionView::setMarks(const QVector<Mark> &marks)
+std::optional<QPdfSelection> PdfSelectionView::selectionAt(int page, int start, int length)
 {
+    if (!document() || page < 0 || page >= document()->pageCount() || length <= 0) {
+        return std::nullopt;
+    }
+    const QString key = QStringLiteral("%1:%2:%3").arg(page).arg(start).arg(length);
+    auto &spans = m_selectionCache[m_selectionCacheKey];
+    auto it = spans.constFind(key);
+    if (it != spans.constEnd()) {
+        return it.value();
+    }
+    const QPdfSelection selection = document()->getSelectionAtIndex(page, start, length);
+    spans.insert(key, selection);
+    return selection;
+}
+
+void PdfSelectionView::setMarks(const QVector<Mark> &marks, const QString &documentKey)
+{
+    m_selectionCacheKey = documentKey;
+    if (!m_selectionCache.contains(documentKey)) {
+        // Keep geometry for the handful of documents a session cycles
+        // through; opening an unrelated note must not evict the others.
+        if (m_selectionCache.size() >= 16) {
+            m_selectionCache.clear();
+        }
+        m_selectionCache.insert(documentKey, {});
+    }
     m_marks.clear();
     if (document()) {
         for (const Mark &mark : marks) {
             if (mark.page >= 0 && mark.page < document()->pageCount() && mark.length > 0) {
-                m_marks.append({mark.page,
-                                document()->getSelectionAtIndex(mark.page, mark.start, mark.length),
-                                mark.color});
+                if (const auto selection = selectionAt(mark.page, mark.start, mark.length)) {
+                    m_marks.append({mark.page, *selection, mark.color});
+                }
             }
         }
     }
@@ -196,7 +228,21 @@ void PdfSelectionView::clearHighlight()
 {
     m_highlightPage = -1;
     m_highlight.reset();
+    m_highlightTransient = false;
     viewport()->update();
+}
+
+void PdfSelectionView::selectSpan(int page, int start, int length)
+{
+    const auto selection = selectionAt(page, start, length);
+    if (!selection) {
+        return;
+    }
+    m_selectionPage = page;
+    m_selection = *selection;
+    m_dragging = false;
+    viewport()->update();
+    notify();
 }
 
 void PdfSelectionView::paintSelection(QPainter &painter, int page,
@@ -251,8 +297,50 @@ void PdfSelectionView::updateSelection(QPointF to)
     viewport()->update();
 }
 
+bool PdfSelectionView::pressInsideCurrentSpan(QPointF viewPoint) const
+{
+    if (!document() || m_selectionPage < 0) {
+        return false;
+    }
+    if (pageAt(viewPoint) != m_selectionPage) {
+        return false;
+    }
+    const QPointF point = toPagePoint(viewPoint, m_selectionPage);
+    auto inside = [&point](const QPdfSelection &selection) {
+        if (!selection.isValid()) {
+            return false;
+        }
+        for (const QPolygonF &polygon : selection.bounds()) {
+            if (polygon.boundingRect().adjusted(-3, -3, 3, 3).contains(point)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (m_selection && inside(*m_selection)) {
+        return true;
+    }
+    return m_highlight && m_highlightPage == m_selectionPage && inside(*m_highlight);
+}
+
 void PdfSelectionView::mousePressEvent(QMouseEvent *event)
 {
+    const bool insideSpan = pressInsideCurrentSpan(event->position());
+    m_pressedInsideSpan = insideSpan;
+    if (!insideSpan) {
+        // A transient paragraph highlight is a search result, not a mark:
+        // clicking anywhere else in the page removes it.
+        if (m_selection) {
+            clearSelection();
+        }
+        const bool wasTransient = m_highlightTransient;
+        if (wasTransient) {
+            clearHighlight();
+        }
+        if (wasTransient && m_transientCleared) {
+            m_transientCleared();
+        }
+    }
     if (event->button() != Qt::LeftButton || !document()) {
         QPdfView::mousePressEvent(event);
         return;
@@ -260,7 +348,9 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
     setFocus(Qt::MouseFocusReason);
     m_press = event->position();
     m_selectionPage = pageAt(m_press);
-    m_selection.reset();
+    if (!insideSpan) {
+        m_selection.reset();
+    }
     m_dragging = m_selectionPage >= 0;
     viewport()->update();
 }
@@ -291,7 +381,12 @@ void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
     }
     m_dragging = false;
     if ((event->position() - m_press).manhattanLength() < 3) {
-        clearSelection();
+        if (!m_pressedInsideSpan) {
+            clearSelection();
+            if (m_highlightTransient) {
+                clearHighlight();
+            }
+        }
         return;
     }
     updateSelection(event->position());

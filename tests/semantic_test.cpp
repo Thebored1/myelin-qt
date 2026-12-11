@@ -1,0 +1,316 @@
+#include "anchor.h"
+#include "markdowneditor.h"
+#include "modelmanifest.h"
+#include "paragraphrank.h"
+#include "paragraphsplit.h"
+#include "pdfiumlib.h"
+#include "sourceblock.h"
+
+#include <QImage>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QPdfSelection>
+#include <QPdfWriter>
+
+#include <QApplication>
+#include <QString>
+#include <QTemporaryDir>
+#include <QTextBlock>
+#include <cstdio>
+
+static int failures = 0;
+
+static void check(bool condition, const char *what)
+{
+    if (!condition) {
+        std::printf("FAIL: %s\n", what);
+        ++failures;
+    }
+}
+
+int main(int argc, char **argv)
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QApplication app(argc, argv);
+
+    // The package pin: a model with different bytes must never load.
+    const ModelManifest &manifest = ModelManifest::load();
+    check(manifest.valid(), "model manifest loads");
+    check(manifest.filename == QStringLiteral("harrier-oss-v1-0.6B-Q4_K_M.gguf"),
+          "model filename pinned");
+    check(manifest.sizeBytes == 396705600, "model byte size pinned");
+    check(manifest.sha256
+              == QStringLiteral("90d684bf550ca2c50de9191f6d18c5d8b20d89dba78257478eb746e88c66ecb3"),
+          "model SHA-256 pinned");
+    check(manifest.embeddingDim == 1024, "embedding dimension pinned");
+    check(manifest.queryPrefix.startsWith(QStringLiteral("Instruct: Given a web search query")),
+          "model query prefix pinned");
+
+    // Paragraph ranges are exact slices of the page text, in order, with no
+    // overlaps. This is what makes a hit highlightable and pinnable.
+    const QString page = QStringLiteral(
+        "Running header\n\n"
+        "First paragraph. It has two sentences.\n\n\n"
+        "Second paragraph starts here and continues with more words so that it "
+        "is not treated as a heading fragment by the splitter. Another sentence "
+        "closes it.\n\n"
+        "Tiny\n\n"
+        "Third paragraph, which should absorb the tiny heading above when the "
+        "splitter merges fragments.\n");
+    const auto paragraphs = ParagraphSplit::splitPage(page, 7);
+    check(!paragraphs.isEmpty(), "split returns paragraphs");
+    int previousEnd = 0;
+    for (const PdfParagraph &p : paragraphs) {
+        check(p.page == 7, "page number");
+        check(p.start >= previousEnd, "paragraphs do not overlap");
+        check(p.end > p.start, "non-empty range");
+        check(page.mid(p.start, p.end - p.start) == p.text, "text is the exact slice");
+        previousEnd = p.end;
+    }
+
+    // A very long run is split near a sentence boundary.
+    QString longPage;
+    for (int i = 0; i < 80; ++i) {
+        longPage += QStringLiteral("Sentence number %1 has a few words in it. ").arg(i);
+    }
+    const auto longParagraphs = ParagraphSplit::splitPage(longPage, 2);
+    check(longParagraphs.size() >= 2, "long page is split");
+    for (const PdfParagraph &p : longParagraphs) {
+        check(p.end - p.start <= 1600, "chunks stay bounded");
+        check(longPage.mid(p.start, p.end - p.start) == p.text, "long slice exact");
+    }
+
+    const QString normalized = ParagraphSplit::normalizeForEmbedding(
+        QStringLiteral("  re\u00ADsearch\nwith  U+FFFE inside  "));
+    check(!normalized.contains(QChar(0x00AD)) && !normalized.contains(QChar(0xFFFE)),
+          "hyphenation marks removed");
+    check(normalized == QStringLiteral("research with  inside") || normalized.contains("research"),
+          "normalisation removes line noise");
+
+    // Ranking: cosine over normalised vectors, highest first.
+    const float matrix[] = {
+        1.0f, 0.0f, 0.0f, 0.0f,
+        0.8f, 0.6f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f, 0.0f,
+        -1.0f, 0.0f, 0.0f, 0.0f,
+    };
+    const float query[] = {1.0f, 0.0f, 0.0f, 0.0f};
+    const auto ranked = rankVectors(matrix, 4, 4, query, 2);
+    check(ranked.size() == 2, "top-k size");
+    check(ranked.at(0).index == 0 && ranked.at(0).score > 0.999f, "best vector first");
+    check(ranked.at(1).index == 1 && ranked.at(1).score > 0.79f, "second vector second");
+
+    const QSet<int> allowed{1, 2};
+    const auto filtered = rankVectors(matrix, 4, 4, query, 2, &allowed);
+    check(filtered.size() == 2 && filtered.at(0).index == 1, "ranking honours the note filter");
+
+    // Ctrl+K seeding and insertion use the same cursor.
+    MarkdownEditor editor;
+    editor.setMarkdownSource(QStringLiteral(
+        "# Title\n\nThe quick brown fox jumps. Second sentence stays.\n"));
+    QTextBlock block = editor.document()->firstBlock();
+    while (block.isValid() && !block.text().contains(QStringLiteral("brown"))) {
+        block = block.next();
+    }
+    QTextCursor cursor(block);
+    cursor.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, 10);
+    editor.setTextCursor(cursor);
+    const QString sentence = editor.sentenceAtCursor();
+    check(sentence.startsWith(QStringLiteral("The quick brown fox")), "sentence seeded at cursor");
+    editor.insertMarkdownAtCursor(QStringLiteral(" [X](anchor:1)"));
+    const QString inserted = editor.markdownSource();
+    check(inserted.contains(QStringLiteral(" [X](anchor:1)")), "citation link inserted");
+    check(inserted.contains(QStringLiteral("Second sentence stays.")), "rest of note preserved");
+
+    // Table rows are not sentences; fall back to the prose above.
+    editor.setMarkdownSource(QStringLiteral(
+        "# T\n\nA real prose sentence is here.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"));
+    QTextBlock tableBlock = editor.document()->firstBlock();
+    while (tableBlock.isValid() && !tableBlock.text().contains(QStringLiteral("1"))) {
+        tableBlock = tableBlock.next();
+    }
+    editor.setTextCursor(QTextCursor(tableBlock));
+    const QString fallback = editor.sentenceAtCursor();
+    check(fallback.startsWith(QStringLiteral("A real prose sentence")),
+          "table row falls back to prose");
+
+    // Content-addressed block IDs and N-way anchor migration.
+    const QByteArray docSha(32, '\x42');
+    const QRectF box(10, 20, 300, 80);
+    const QByteArray id1 = SourceBlockRules::makeTextId(docSha, 0, box,
+                                                        QStringLiteral("A block of text."), 1);
+    const QByteArray id1Again = SourceBlockRules::makeTextId(docSha, 0, box,
+                                                             QStringLiteral("A block of text."), 1);
+    const QByteArray id2 = SourceBlockRules::makeTextId(docSha, 0, box,
+                                                        QStringLiteral("A block of text."), 2);
+    check(id1 == id1Again, "block ID is deterministic");
+    check(id1 != id2, "recipe version participates in block ID");
+
+    Anchor old;
+    old.text = QStringLiteral("ABCDEFGHIJ");
+    old.page = 0;
+    old.start = 100;
+    old.end = 110;
+    old.sourceSha256 = docSha;
+    SourceBlock oldBlock;
+    oldBlock.box = box;
+    oldBlock.page = 0;
+    SourceBlock left;
+    left.id = QByteArray(32, '\x01');
+    left.recipe = QStringLiteral("text");
+    left.page = 0;
+    left.order = 0;
+    left.text = QStringLiteral("prefix ABCDE");
+    left.textStart = 90;
+    left.textEnd = 104;
+    left.box = box;
+    SourceBlock right;
+    right.id = QByteArray(32, '\x02');
+    right.recipe = QStringLiteral("text");
+    right.page = 0;
+    right.order = 1;
+    right.text = QStringLiteral("FGHIJ suffix");
+    right.textStart = 104;
+    right.textEnd = 116;
+    right.box = box;
+    const SourceBlockRules::AnchorMigration migration = SourceBlockRules::migrateAnchorToBlocks(
+        old, &oldBlock, {left, right});
+    check(migration.ok, "anchor migrates across blocks");
+    check(migration.children.size() == 2, "migration can produce N children");
+    if (migration.children.size() == 2) {
+        check(migration.children.at(0).text == QStringLiteral("ABCDE"), "first fragment exact");
+        check(migration.children.at(1).text == QStringLiteral("FGHIJ"), "second fragment exact");
+        check(migration.children.at(0).blockId == left.id, "first child points at left block");
+        check(migration.children.at(1).blockId == right.id, "second child points at right block");
+    }
+
+    // Block store: same version is INSERT OR IGNORE; a version bump keeps
+    // the old rows and switches the active set atomically.
+    {
+        QTemporaryDir dir;
+        SourceBlockStore store(dir.filePath(QStringLiteral("blocks.sqlite")));
+        QString storeError;
+        check(store.open(&storeError), "block store opens");
+        SourceBlock v3;
+        v3.id = SourceBlockRules::makeTextId(docSha, 0, box, QStringLiteral("v3 block"), 3);
+        v3.docSha256 = docSha;
+        v3.recipe = QStringLiteral("text");
+        v3.recipeVersion = 3;
+        v3.page = 0;
+        v3.box = box;
+        v3.text = QStringLiteral("v3 block");
+        v3.kind = QStringLiteral("paragraph");
+        check(store.ingest(docSha, QStringLiteral("text"), 3, {v3}, &storeError),
+              "ingest version 3");
+        check(store.ingest(docSha, QStringLiteral("text"), 3, {v3}, &storeError),
+              "re-ingest version 3");
+        check(store.activeBlocks(docSha, QStringLiteral("text")).size() == 1,
+              "same version does not duplicate");
+        SourceBlock v4;
+        v4.id = SourceBlockRules::makeTextId(docSha, 0, box, QStringLiteral("v4 block"), 4);
+        v4.docSha256 = docSha;
+        v4.recipe = QStringLiteral("text");
+        v4.recipeVersion = 4;
+        v4.page = 0;
+        v4.box = box;
+        v4.text = QStringLiteral("v4 block");
+        v4.kind = QStringLiteral("paragraph");
+        check(store.ingest(docSha, QStringLiteral("text"), 4, {v4}, &storeError),
+              "ingest version 4");
+        const auto active = store.activeBlocks(docSha, QStringLiteral("text"));
+        check(active.size() == 1 && active.first().id == v4.id, "version bump switches active set");
+        SourceBlock old;
+        check(store.blockById(v3.id, &old), "old block remains readable");
+    }
+
+    // PDF extraction, pdfplumber-style through pdfium: a two-column page with
+    // a heading, three paragraphs per column, an image and its caption.
+    {
+        QTemporaryDir dir;
+        const QString pdfPath = dir.filePath(QStringLiteral("columns.pdf"));
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter p(&writer);
+            p.setFont(QFont(QStringLiteral("DejaVu Sans"), 16, QFont::Bold));
+            p.drawText(QPointF(50, 60), QStringLiteral("1 Introduction"));
+            p.setFont(QFont(QStringLiteral("DejaVu Sans"), 9));
+            const QStringList words = QStringLiteral(
+                "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu").split(QLatin1Char(' '));
+            for (int column = 0; column < 2; ++column) {
+                qreal y = 100;
+                for (int para = 0; para < 3; ++para) {
+                    for (int line = 0; line < 4; ++line) {
+                        QString text = QStringLiteral("C%1P%2L%3").arg(column).arg(para).arg(line);
+                        for (int w = 0; w < 5; ++w) text += QLatin1Char(' ') + words.at((line + w + para) % words.size());
+                        if (line == 3) text += QLatin1Char('.');
+                        p.drawText(QPointF(50 + column * 260, y), text);
+                        y += 12;
+                    }
+                    y += 14; // paragraph spacing
+                }
+            }
+            QImage image(200, 120, QImage::Format_RGB32);
+            image.fill(Qt::darkCyan);
+            p.drawImage(QRectF(50, 420, 200, 120), image);
+            p.drawText(QPointF(50, 560), QStringLiteral("Figure 1: A test figure."));
+        }
+        check(Pdfium::api() != nullptr, "pdfium loads (third_party/pdfium)");
+        const QByteArray sha = AnchorResolver::fileSha256(pdfPath);
+        QString extractError;
+        const QVector<SourceBlock> first = SourceBlockExtractor::extract(pdfPath, sha, {}, &extractError);
+        const QVector<SourceBlock> second = SourceBlockExtractor::extract(pdfPath, sha, {}, &extractError);
+        check(!first.isEmpty(), "PDF extraction returns blocks");
+        bool sameIds = first.size() == second.size();
+        for (int i = 0; sameIds && i < first.size(); ++i) sameIds = first.at(i).id == second.at(i).id;
+        check(sameIds, "re-extraction mints the same block IDs");
+
+        QPdfDocument qt;
+        qt.load(pdfPath);
+        const QString pageText = qt.getAllText(0).text();
+        int paragraphs = 0;
+        bool slicesExact = true;
+        bool columnsSeparate = true;
+        bool heading = false;
+        int figureAt = -1;
+        int captionAt = -1;
+        for (int i = 0; i < first.size(); ++i) {
+            const SourceBlock &block = first.at(i);
+            if (block.recipe == QLatin1String("visual")) {
+                figureAt = i;
+                continue;
+            }
+            slicesExact = slicesExact && pageText.mid(block.textStart, block.textEnd - block.textStart) == block.text;
+            if (block.kind == QLatin1String("heading") && block.text.contains(QStringLiteral("Introduction"))) heading = true;
+            if (block.kind == QLatin1String("caption")) captionAt = i;
+            if (block.text.startsWith(QLatin1Char('C')) && block.text.contains(QStringLiteral("L3"))) {
+                ++paragraphs;
+                columnsSeparate = columnsSeparate && block.box.width() < 250
+                    && block.text.count(QStringLiteral("C0")) + block.text.count(QStringLiteral("C1")) == 4
+                    && !(block.text.contains(QStringLiteral("C0")) && block.text.contains(QStringLiteral("C1")));
+            }
+        }
+        check(slicesExact, "block text is the exact QtPdf page-text slice");
+        check(paragraphs == 6, "three paragraphs per column, each its own block");
+        check(columnsSeparate, "no paragraph spans both columns");
+        check(heading, "larger bold line is a heading");
+        check(figureAt >= 0, "image becomes a visual block");
+        check(captionAt > figureAt && figureAt >= 0, "figure is placed before its caption");
+
+        SourceBlockStore store(dir.filePath(QStringLiteral("blocks.sqlite")));
+        check(store.open(), "store opens for ingest");
+        const QVector<QPair<QString, quint32>> versions{
+            {QStringLiteral("text"), SourceBlockRules::kTextRecipeVersion},
+            {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion}};
+        check(store.ingestAll(sha, first, versions), "ingest both recipes");
+        check(store.ingestAll(sha, second, versions), "re-ingest is idempotent");
+        check(store.isCurrent(sha), "document is current after ingest");
+        check(store.activeAll(sha).size() == first.size(), "no duplicate rows after re-ingest");
+    }
+
+    std::printf("%s (%d failures)\n", failures ? "semantic tests FAILED" : "semantic tests ok",
+                failures);
+    return failures ? 1 : 0;
+}

@@ -36,6 +36,12 @@ struct Anchor
     // note's SourceInfo at export so the published anchor names the paper.
     QString sourceKind;
     QString sourceId;
+    // Deterministic source-block identity plus character offsets inside that
+    // block. Empty blockId means a legacy page-offset anchor; the page/start/
+    // end fields above remain the fallback and the drawing locator.
+    QByteArray blockId;       // 32 bytes
+    quint32 blockStart = 0;
+    quint32 blockEnd = 0;
 
     QJsonObject toJson() const;
     static Anchor fromJson(const QJsonObject &json);
@@ -106,6 +112,10 @@ class AnchorResolver
 {
 public:
     static QByteArray fileSha256(const QString &path);
+    // Same hash, but cached on disk keyed by size + mtime. Opening a note
+    // must never read a whole PDF just to learn its hash; the first caller
+    // in a session pays for the read, later sessions reuse the entry.
+    static QByteArray cachedFileSha256(const QString &path);
 
     // Resolve against page-local text. currentSha is the hash of the file as
     // it exists now; anchor.sourceSha256 is the hash it was authored against.

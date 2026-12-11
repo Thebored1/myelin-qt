@@ -8,4 +8,7 @@ class MarkdownRenderer
 {
 public:
     static QString toHtml(const QString &markdown);
+    // Same, adapted to what Qt's rich-text importer understands: <del> as
+    // <s>, images as their alt text (the editor doesn't load files).
+    static QString toQtHtml(const QString &markdown);
 };

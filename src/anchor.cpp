@@ -1,7 +1,13 @@
 #include "anchor.h"
 
 #include <QCryptographicHash>
+#include <QDateTime>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QPdfDocument>
 #include <QPdfSelection>
 #include <QJsonArray>
@@ -187,6 +193,11 @@ QJsonObject Anchor::toJson() const
     if (!sourceId.isEmpty()) {
         json.insert(QStringLiteral("source_id"), sourceId);
     }
+    if (blockId.size() == kShaLength) {
+        json.insert(QStringLiteral("block_id"), QString::fromLatin1(blockId.toHex()));
+        json.insert(QStringLiteral("block_start"), static_cast<qint64>(blockStart));
+        json.insert(QStringLiteral("block_end"), static_cast<qint64>(blockEnd));
+    }
     return json;
 }
 
@@ -206,8 +217,19 @@ Anchor Anchor::fromJson(const QJsonObject &json)
     anchor.sourceUri = json.value(QStringLiteral("source_uri")).toString();
     anchor.sourceKind = json.value(QStringLiteral("source_kind")).toString();
     anchor.sourceId = json.value(QStringLiteral("source_id")).toString();
+    anchor.blockId = QByteArray::fromHex(
+        json.value(QStringLiteral("block_id")).toString().toLatin1());
+    anchor.blockStart = static_cast<quint32>(
+        json.value(QStringLiteral("block_start")).toInteger(0));
+    anchor.blockEnd = static_cast<quint32>(
+        json.value(QStringLiteral("block_end")).toInteger(0));
     if (anchor.sourceSha256.size() != kShaLength) {
         anchor.sourceSha256.clear();
+    }
+    if (anchor.blockId.size() != kShaLength) {
+        anchor.blockId.clear();
+        anchor.blockStart = 0;
+        anchor.blockEnd = 0;
     }
     return anchor;
 }
@@ -223,6 +245,64 @@ QByteArray AnchorResolver::fileSha256(const QString &path)
         return {};
     }
     return hash.result();
+}
+
+QByteArray AnchorResolver::cachedFileSha256(const QString &path)
+{
+    struct Entry { qint64 size = 0; qint64 mtime = 0; QByteArray sha; };
+
+    static QHash<QString, Entry> entries;
+    static bool loaded = false;
+    static const QString cacheFile = QStandardPaths::writableLocation(
+                                         QStandardPaths::CacheLocation)
+        + QStringLiteral("/sha256.json");
+
+    const QFileInfo info(path);
+    if (!info.exists()) {
+        return {};
+    }
+
+    if (!loaded) {
+        loaded = true;
+        QFile file(cacheFile);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+            for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                const QJsonArray values = it.value().toArray();
+                if (values.size() == 3) {
+                    entries.insert(it.key(),
+                                   {values.at(0).toInteger(), values.at(1).toInteger(),
+                                    QByteArray::fromHex(values.at(2).toString().toLatin1())});
+                }
+            }
+        }
+    }
+
+    const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
+    const auto found = entries.constFind(path);
+    if (found != entries.constEnd() && found->size == info.size()
+        && found->mtime == mtime && !found->sha.isEmpty()) {
+        return found->sha;
+    }
+
+    const QByteArray sha = fileSha256(path);
+    if (sha.isEmpty()) {
+        return {};
+    }
+    entries.insert(path, {info.size(), mtime, sha});
+
+    QDir().mkpath(QFileInfo(cacheFile).absolutePath());
+    QSaveFile out(cacheFile);
+    if (out.open(QIODevice::WriteOnly)) {
+        QJsonObject object;
+        for (auto it = entries.constBegin(); it != entries.constEnd(); ++it) {
+            object.insert(it.key(), QJsonArray{it->size, it->mtime,
+                                               QString::fromLatin1(it->sha.toHex())});
+        }
+        out.write(QJsonDocument(object).toJson(QJsonDocument::Compact));
+        out.commit();
+    }
+    return sha;
 }
 
 Anchor AnchorResolver::make(const QString &pageText, int page, int start, int end,

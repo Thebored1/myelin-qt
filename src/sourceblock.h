@@ -1,0 +1,132 @@
+#pragma once
+
+#include <QByteArray>
+#include <QObject>
+#include <QPair>
+#include <QRectF>
+#include <QString>
+#include <QVector>
+
+#include <functional>
+
+#include "anchor.h"
+
+class QThread;
+class QPdfDocument;
+
+// A content-addressed unit of a source document. Text blocks carry an exact
+// page-local character range; visual blocks carry a crop fingerprint instead.
+struct SourceBlock
+{
+    QByteArray id;          // 32-byte SHA-256
+    QByteArray docSha256;
+    QString recipe;         // "text" | "visual"
+    quint32 recipeVersion = 1;
+    int page = 0;
+    QRectF box;             // PDF points; drawing/layout only
+    int textStart = 0;      // page-local; -1 for visual blocks
+    int textEnd = 0;
+    QString text;           // exact extracted text (text blocks)
+    int order = 0;
+    QString kind;           // heading | paragraph | list | caption | visual
+    QByteArray visualFingerprint;
+    // Block-relative offsets where a space is shown before the character
+    // although the page text has none (QtPdf drops the spaces between
+    // monospace glyphs that pdfium sees). Display only: offsets, anchors and
+    // the block ID use the exact text.
+    QVector<int> displaySpaces;
+
+    QString idHex() const { return QString::fromLatin1(id.toHex()); }
+};
+
+namespace SourceBlockRules {
+
+constexpr quint32 kTextRecipeVersion = 11;
+constexpr quint32 kVisualRecipeVersion = 6;
+
+QString normalizeForId(const QString &text);
+QByteArray makeTextId(const QByteArray &docSha, int page, const QRectF &box,
+                      const QString &text, quint32 version);
+QByteArray makeVisualId(const QByteArray &docSha, int page, const QRectF &box,
+                        const QByteArray &fingerprint, quint32 version);
+
+// Lazy anchor migration: cover the old anchor's exact span text with one or
+// more active text blocks (N-way splits are allowed). The old block's box is
+// the only geometry the anchor has; the anchor itself stores no box.
+struct AnchorMigration
+{
+    bool ok = false;
+    bool ambiguous = false;
+    QVector<Anchor> children;
+};
+
+AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const SourceBlock *oldBlock,
+                                      const QVector<SourceBlock> &activeBlocks);
+
+} // namespace SourceBlockRules
+
+class SourceBlockStore
+{
+public:
+    explicit SourceBlockStore(const QString &databasePath);
+    ~SourceBlockStore();
+
+    bool open(QString *error = nullptr);
+    bool ensureDocument(const QByteArray &docSha, int pageCount);
+    bool ingest(const QByteArray &docSha, const QString &recipe, quint32 version,
+                const QVector<SourceBlock> &blocks, QString *error = nullptr);
+    // Both recipes in one transaction (the normal ingest path).
+    bool ingestAll(const QByteArray &docSha, const QVector<SourceBlock> &blocks,
+                   const QVector<QPair<QString, quint32>> &versions, QString *error = nullptr);
+    bool hasActive(const QByteArray &docSha, const QString &recipe) const;
+    // Active versions equal the current recipes and blocks exist.
+    bool isCurrent(const QByteArray &docSha) const;
+    // Active text and visual blocks, in reading order.
+    QVector<SourceBlock> activeAll(const QByteArray &docSha) const;
+    QVector<SourceBlock> activeBlocks(const QByteArray &docSha, const QString &recipe) const;
+    QVector<SourceBlock> blocksForPage(const QByteArray &docSha, const QString &recipe,
+                                       int page) const;
+    bool blockById(const QByteArray &blockId, SourceBlock *block) const;
+
+private:
+    QString m_path;
+    struct sqlite3 *m_db = nullptr;
+};
+
+class SourceBlockExtractor
+{
+public:
+    // Parse a source once. Runs on a worker thread; QPdfDocument is created
+    // there and never touches the GUI.
+    static QVector<SourceBlock> extract(const QString &path, const QByteArray &docSha,
+                                        const std::function<void(int, int)> &progress,
+                                        QString *error);
+    // The text of a non-PDF source exactly as the source view shows it:
+    // HTML for .html/.epub (plain=false), CRLF-normalised text otherwise.
+    // Null when unreadable. Views, blocks and anchors all use this.
+    static QString sourceContent(const QString &path, bool *plain);
+};
+
+// Background parser/store: one worker thread, one SQLite connection. Requests
+// are serial; the GUI only receives finished blocks.
+class SourceBlockIndex : public QObject
+{
+    Q_OBJECT
+public:
+    explicit SourceBlockIndex(const QString &databasePath, QObject *parent = nullptr);
+    ~SourceBlockIndex() override;
+
+    void request(const QString &path, const QByteArray &docSha);
+    void flush();
+
+signals:
+    void blocksReady(const QString &path, const QByteArray &docSha,
+                     const QVector<SourceBlock> &blocks);
+    void failed(const QString &path, const QString &error);
+    void progress(const QString &path, int page, int pages);
+
+private:
+    class Worker;
+    QThread *m_thread = nullptr;
+    Worker *m_worker = nullptr;
+};
