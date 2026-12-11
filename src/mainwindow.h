@@ -49,7 +49,7 @@ private slots:
     void onDocumentsChanged(const QVector<QString> &paths);
     void onCursorAnchor();
     void onSourceChanged(int index);
-    void onQuotePinned(const Anchor &anchor);
+    void onQuotesPinned(const QVector<Anchor> &anchors);
     void exportWorkspace();
     void editSourceInfo(const QString &path);
     void addSourceByArxiv();

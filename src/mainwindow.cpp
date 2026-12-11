@@ -332,7 +332,7 @@ void MainWindow::connectSignals()
     connect(m_store, &NoteStore::notesChanged, this, &MainWindow::refreshList);
     connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
     connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
-    connect(m_sources, &SourcePane::quotePinned, this, &MainWindow::onQuotePinned);
+    connect(m_sources, &SourcePane::quotesPinned, this, &MainWindow::onQuotesPinned);
     connect(m_sources, &SourcePane::sourceInfoRequested, this, &MainWindow::editSourceInfo);
     connect(m_sources, &SourcePane::addArxivRequested, this, &MainWindow::addSourceByArxiv);
     connect(m_sources, &SourcePane::addDoiRequested, this, &MainWindow::addSourceByDoi);
@@ -1551,9 +1551,9 @@ void MainWindow::openSettings()
     }
 }
 
-void MainWindow::onQuotePinned(const Anchor &anchor)
+void MainWindow::onQuotesPinned(const QVector<Anchor> &anchors)
 {
-    if (m_currentId.isEmpty()) {
+    if (m_currentId.isEmpty() || anchors.isEmpty()) {
         return;
     }
     const Note *current = m_store->note(m_currentId);
@@ -1562,15 +1562,22 @@ void MainWindow::onQuotePinned(const Anchor &anchor)
     }
 
     Note note = *current;
-    note.anchors.append(anchor);
-    const int number = note.anchors.size();
-    note.body += QStringLiteral("\n%1\n").arg(Note::anchorLink(number, anchor.text));
+    const int first = int(note.anchors.size()) + 1;
+    for (const Anchor &anchor : anchors) {
+        note.anchors.append(anchor);
+        const int number = int(note.anchors.size());
+        note.body += QStringLiteral("\n%1\n").arg(Note::anchorLink(number, anchor.text));
+    }
     m_loading = true;
     m_store->save(note);
     m_body->setMarkdownSource(note.body);
     m_loading = false;
     m_sources->setKnownAnchors(note.anchors);
     m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
+    m_status->setText(anchors.size() == 1
+        ? tr("Anchor %1 inserted at the end of the note").arg(first)
+        : tr("Anchors %1–%2 inserted at the end of the note")
+              .arg(first).arg(first + int(anchors.size()) - 1));
 }
 
 void MainWindow::onCursorAnchor()

@@ -104,7 +104,9 @@ public slots:
 signals:
     void documentsChanged(const QVector<QString> &paths);
     void currentChanged(int index);
-    void quotePinned(const Anchor &anchor);
+    // A selection may cross blocks/pages: one signal, one note save, one
+    // editor reload (a Ctrl+A quote must not do this per paragraph).
+    void quotesPinned(const QVector<Anchor> &anchors);
     void sourceInfoRequested(const QString &path);
     void addArxivRequested();
     void addDoiRequested();

@@ -117,6 +117,10 @@ if(MYELIN_BUILD_BENCH)
     qt_add_executable(semantic-test tests/semantic_test.cpp)
     target_link_libraries(semantic-test PRIVATE myelin-core)
     add_test(NAME semantic COMMAND semantic-test)
+
+    qt_add_executable(selection-test tests/selection_test.cpp)
+    target_link_libraries(selection-test PRIVATE myelin-core)
+    add_test(NAME selection COMMAND selection-test)
     set_tests_properties(performance PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
         TIMEOUT 300)

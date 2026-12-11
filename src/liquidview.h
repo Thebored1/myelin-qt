@@ -66,8 +66,12 @@ public:
     void setAnchorHighlight(const QByteArray &blockId, int start, int end, const QColor &color);
     // Search-hit preview: cleared by the next click outside it.
     void setTransientHighlight(const QByteArray &blockId, int start, int end, const QColor &color);
+    // A span that crosses blocks (an old page-offset anchor, or a paragraph
+    // that spans two reflowed blocks) is drawn in every block it covers, like
+    // the PDF view's one-selection overlay.
+    void setHighlights(const QVector<Mark> &marks, bool transient = false);
     void clearAnchorHighlight();
-    bool hasTransientHighlight() const { return m_highlightTransient && !m_highlightBlock.isEmpty(); }
+    bool hasTransientHighlight() const { return m_highlightTransient && !m_highlights.isEmpty(); }
     // Permanent marks for every pinned quote on this source.
     void setMarks(const QVector<Mark> &marks);
     // Scroll so the span is in view (about a third from the top).
@@ -93,9 +97,15 @@ public:
     void clearSelection();
     // Select a known span (search hit) so Copy / Pin quote work without a drag.
     void selectSpan(const QByteArray &blockId, int start, int end);
+    // Select every span in order; used when a search hit or legacy anchor
+    // covers more than one block. Selection remains one continuous range,
+    // exactly as a drag across those blocks would produce it.
+    void selectSpans(const QVector<Mark> &spans);
 
     // Test/benchmark hooks.
     int exactCount() const;
+    int highlightCount() const { return int(m_highlights.size()); }
+    int markCount() const { return int(m_markList.size()); }
     qreal contentHeight() const { return m_tops.isEmpty() ? 0 : m_tops.last(); }
 
 signals:
@@ -141,6 +151,7 @@ private:
     int toDisplay(int index, int offset) const;
     int toSource(int index, int offset) const;
     void requestCrop(int index);
+    void selectAll();
     void setSelection(int anchorBlock, int anchorOffset, int focusBlock, int focusOffset);
 
     QVector<SourceBlock> m_blocks;
@@ -168,10 +179,7 @@ private:
     QString m_placeholder;
     QHash<int, QVector<Mark>> m_marks;     // block index -> marks
     QVector<Mark> m_markList;
-    QByteArray m_highlightBlock;
-    int m_highlightStart = -1;
-    int m_highlightEnd = -1;
-    QColor m_highlightColor;
+    QVector<Mark> m_highlights;            // active anchor / search highlight
     bool m_highlightTransient = false;
 
     int m_selAnchorBlock = -1;

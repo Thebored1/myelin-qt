@@ -220,6 +220,18 @@ SourcePane::SourcePane(QWidget *parent)
             m_pdfQuotePage = page;
         });
     m_pdfView->setPinCallback([this] { pinQuote(); });
+    m_pdfView->setParagraphCallback([this](int page, int offset, int *start, int *end) {
+        if (m_currentBlocks.isEmpty() || m_blockDocSha.isEmpty()) {
+            return false;
+        }
+        const SourceBlock *block = blockForSpan(page, offset, offset);
+        if (!block || block->recipe != QLatin1String("text")) {
+            return false;
+        }
+        *start = block->textStart;
+        *end = block->textEnd;
+        return true;
+    });
     m_pdfView->setTransientClearedCallback([this] {
         m_paragraphHighlightActive = false;
         m_pdfQuote.clear();
@@ -480,43 +492,40 @@ void SourcePane::applyLiquidTarget(bool scroll)
         m_liquidView->clearAnchorHighlight();
         return;
     }
-    QByteArray id;
-    int start = -1;
-    int end = -1;
+    QVector<LiquidView::Mark> marks;
+    // Active block ID: one exact span. A retired block ID falls through to
+    // the page offsets, which are recipe-independent.
     if (!t.blockId.isEmpty() && m_blockIndexById.contains(t.blockId)) {
-        id = t.blockId;
-        start = t.blockStart;
-        end = t.blockEnd;
-    } else if (const SourceBlock *block = blockForSpan(t.page, t.start, t.end)) {
-        id = block->id;
-        start = t.start - block->textStart;
-        end = t.end - block->textStart;
-    } else if (t.page >= 0) {
-        // The span crosses blocks: highlight its part in the first one.
+        const SourceBlock &block = m_currentBlocks.at(m_blockIndexById.value(t.blockId));
+        const int start = qBound(0, t.blockStart, int(block.text.size()));
+        const int end = qBound(start, t.blockEnd, int(block.text.size()));
+        if (block.recipe == QLatin1String("text") && end > start) {
+            marks.append({block.id, start, end, t.color});
+        }
+    }
+    // Page offsets: every active block the span covers. This is what makes
+    // an old anchor (or a paragraph that breaks across blocks) highlight
+    // exactly like the PDF view's one-selection overlay.
+    if (marks.isEmpty() && t.page >= 0 && t.start >= 0) {
         for (int index : m_blocksByPage.value(t.page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
-            if (block.textEnd > t.start && block.textStart < t.end) {
-                id = block.id;
-                start = qMax(t.start, block.textStart) - block.textStart;
-                end = qMin(t.end, block.textEnd) - block.textStart;
-                break;
+            const int start = qMax(t.start, block.textStart);
+            const int end = qMin(t.end, block.textEnd);
+            if (end > start) {
+                marks.append({block.id, start - block.textStart, end - block.textStart, t.color});
             }
         }
     }
-    if (id.isEmpty()) {
+    if (marks.isEmpty()) {
         m_liquidView->clearAnchorHighlight();
         return;
     }
-    if (t.transient) {
-        m_liquidView->setTransientHighlight(id, start, end, t.color);
-    } else {
-        m_liquidView->setAnchorHighlight(id, start, end, t.color);
-    }
+    m_liquidView->setHighlights(marks, t.transient);
     if (t.select) {
-        m_liquidView->selectSpan(id, start, end);
+        m_liquidView->selectSpans(marks);
     }
     if (scroll) {
-        m_liquidView->scrollToSpan(id, start);
+        m_liquidView->scrollToSpan(marks.first().blockId, marks.first().start);
     }
 }
 
@@ -647,7 +656,9 @@ void SourcePane::clearView()
     m_blocksByPage.clear();
     m_liquidTarget = {};
     m_pendingLiquidPage = m_pendingLiquidOffset = -1;
+    m_liquidView->setPdfDocument(nullptr);
     m_liquidView->setBlocks({});
+    m_pdfDocument = nullptr;
     m_pdfQuote.clear();
     m_statusLabel->clear();
     m_statusLabel->hide();
@@ -935,6 +946,9 @@ void SourcePane::select(int index)
         m_plainShown = false;
         m_stack->setCurrentWidget(m_pdfView);
     } else {
+        // Previous PDF must not leak into a text source's liquid crops.
+        m_liquidView->setPdfDocument(nullptr);
+        m_pdfDocument = nullptr;
         if (!sameDocument) {
             m_pageTexts.clear();
             // The same loader the block extractor uses: liquid blocks, this
@@ -984,9 +998,25 @@ void SourcePane::jumpToPage(int page)
         || QFileInfo(m_paths.at(m_index)).suffix().toLower() != QStringLiteral("pdf")) {
         return;
     }
-    QPdfPageNavigator *navigator = m_pdfView->pageNavigator();
-    if (navigator && m_pdfDocument && page >= 0 && page < m_pdfDocument->pageCount()) {
+    if (!m_pdfDocument || page < 0 || page >= m_pdfDocument->pageCount()) {
+        return;
+    }
+    // Keep the hidden PDF in step even when Liquid is showing, so toggling
+    // back lands on the same page.
+    if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
         navigator->jump(page, QPointF());
+    }
+    if (!m_liquidMode) {
+        return;
+    }
+    if (m_currentBlocks.isEmpty()) {
+        m_pendingLiquidPage = page;
+        m_pendingLiquidY = 0;
+        m_pendingLiquidOffset = -1;
+        requestBlocksForCurrent();
+    } else {
+        m_liquidView->scrollToPosition({page, 0});
+        m_liquidView->setFocus();
     }
 }
 
@@ -1249,9 +1279,7 @@ void SourcePane::pinQuote()
               .arg(QFileInfo(path).fileName()).arg(anchors.first().sourceVersion)
         : tr("Pinned %1 paragraphs from p.%2 of %3")
               .arg(anchors.size()).arg(page + 1).arg(QFileInfo(path).fileName()));
-    for (const Anchor &anchor : anchors) {
-        emit quotePinned(anchor);
-    }
+    emit quotesPinned(anchors);
 }
 
 void SourcePane::refreshLiquidMarks()
@@ -1267,7 +1295,26 @@ void SourcePane::refreshLiquidMarks()
             continue;
         }
         const Anchor &anchor = m_anchors.at(i);
-        if (anchor.sourceSha256 != m_blockDocSha && documentIndexFor(anchor) != m_index) {
+        if (documentIndexFor(anchor) != m_index) {
+            continue;
+        }
+        if (anchor.sourceSha256 != m_blockDocSha) {
+            // Source changed: place the exact text with the same resolver the
+            // PDF view uses, then split the relocated span over active
+            // blocks. Marking raw old offsets would paint the wrong words.
+            const ResolveResult result = resolveLoaded(anchor, m_blockDocSha);
+            if (result.status != AnchorStatus::Exact
+                && result.status != AnchorStatus::Relocated) {
+                continue;
+            }
+            for (int index : m_blocksByPage.value(result.anchor.page)) {
+                const SourceBlock &block = m_currentBlocks.at(index);
+                const int s = qMax(int(result.anchor.start), block.textStart);
+                const int e = qMin(int(result.anchor.end), block.textEnd);
+                if (e > s) {
+                    marks.append({block.id, s - block.textStart, e - block.textStart, color});
+                }
+            }
             continue;
         }
         // 1. Its own active block.
@@ -1276,11 +1323,10 @@ void SourcePane::refreshLiquidMarks()
             const SourceBlock &block = m_currentBlocks.at(own.value());
             const int start = qBound(0, int(anchor.blockStart), int(block.text.size()));
             const int end = qBound(start, int(anchor.blockEnd), int(block.text.size()));
-            marks.append({block.id, start, end, color});
+            if (block.recipe == QLatin1String("text") && end > start) {
+                marks.append({block.id, start, end, color});
+            }
             continue;
-        }
-        if (anchor.sourceSha256 != m_blockDocSha) {
-            continue; // other bytes: only the resolver may place it
         }
         // 2. Same bytes, no (or a retired) block: its page offsets, split
         // over whichever active blocks they cover.
@@ -1336,9 +1382,7 @@ void SourcePane::pinLiquidSelection()
               .arg(QFileInfo(path).fileName()).arg(anchors.first().sourceVersion)
         : tr("Pinned %1 paragraphs of %2").arg(anchors.size()).arg(QFileInfo(path).fileName()));
     m_liquidView->clearSelection();
-    for (const Anchor &anchor : anchors) {
-        emit quotePinned(anchor);
-    }
+    emit quotesPinned(anchors);
 }
 
 void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int matchCount)

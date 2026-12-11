@@ -103,17 +103,29 @@ Liquid text is real text, not an image:
 
 | | PDF / text view | Liquid view |
 |---|---|---|
-| Select (drag, double-click word, triple-click paragraph), Ctrl+A, Ctrl+C | yes | yes |
+| Drag, shift-click extend, double-click word, triple-click paragraph, Ctrl+C | yes | yes |
+| Ctrl+A | current page | every block |
 | Pin quote (context menu) | yes | yes |
 | Permanent marks for every referenced quote | yes | yes (same yellow) |
 | Anchor under the cursor, status colour (verified/relocated) | yes | yes |
 | Ctrl+K search preview: transient highlight, selected, cleared by a click elsewhere | yes | yes |
 | Figures and tables | rendered | page crops on white, full pane width; click to enlarge |
-| Zoom | Qt PDF zoom | Ctrl+scroll, Ctrl+= / Ctrl+- / Ctrl+0 (remembered) |
+| Zoom | Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 (fit to width) | Ctrl+scroll, Ctrl+= / Ctrl+- / Ctrl+0 (100%, remembered) |
+| Read/navigate | Home/End, PageUp/PageDown, Space / Shift+Space, arrows | same |
+| Reading place kept when toggling | yes | yes |
+| Page jump from a `[[doc:N#pP]]` link | yes | yes |
 
 A quote that crosses paragraphs becomes one anchor per block in **both**
-views, each carrying its block ID and offsets. Toggling Liquid keeps the
-reading place in both directions.
+views, each carrying its block ID and offsets. A search paragraph that spans
+two reflowed blocks highlights and selects both, just as the PDF view's one
+selection overlay covers the whole span. Toggling Liquid keeps the reading
+place in both directions.
+
+Pinning a multi-block selection is one batch: one note save and one editor
+update, not one per paragraph.
+
+The PDF view cannot select across pages (QPdfSelection is page-local); use
+Liquid when a quote crosses a page break.
 
 ## Embeddings
 
@@ -128,3 +140,8 @@ Liquid layout is virtualised: blocks near the viewport are laid out exactly,
 the rest are estimated and refined in idle slices with the reading position
 held. Benchmarked (1000 blocks): load 3 ms, resize 2 ms, scroll+paint 1.5 ms,
 drag selection 0.6 ms per frame; extraction ~10 ms per page.
+
+Pinned-quote marks in the PDF view store offsets only; QPdfSelection geometry
+is resolved lazily for visible pages. Setting 1000 marks costs 0.1 ms (budget
+2 ms), instead of reparsing a page per mark up front. The performance
+benchmark covers this, the cross-block marks, and drag selection.

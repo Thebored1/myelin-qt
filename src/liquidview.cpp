@@ -411,7 +411,8 @@ void LiquidView::setBlocks(const QVector<SourceBlock> &blocks)
     m_cropRequested.clear();
     m_marks.clear();
     m_markList.clear();
-    m_highlightBlock.clear();
+    m_highlights.clear();
+    m_highlightTransient = false;
     m_selAnchorBlock = m_selFocusBlock = -1;
     m_selecting = false;
     m_width = -1;
@@ -558,25 +559,25 @@ void LiquidView::scrollContentsBy(int, int)
 void LiquidView::setAnchorHighlight(const QByteArray &blockId, int start, int end,
                                     const QColor &color)
 {
-    m_highlightBlock = blockId;
-    m_highlightStart = start;
-    m_highlightEnd = end;
-    m_highlightColor = color;
-    m_highlightTransient = false;
-    viewport()->update();
+    setHighlights({Mark{blockId, start, end, color}}, false);
 }
 
 void LiquidView::setTransientHighlight(const QByteArray &blockId, int start, int end,
                                        const QColor &color)
 {
-    setAnchorHighlight(blockId, start, end, color);
-    m_highlightTransient = true;
+    setHighlights({Mark{blockId, start, end, color}}, true);
+}
+
+void LiquidView::setHighlights(const QVector<Mark> &marks, bool transient)
+{
+    m_highlights = marks;
+    m_highlightTransient = transient;
+    viewport()->update();
 }
 
 void LiquidView::clearAnchorHighlight()
 {
-    m_highlightBlock.clear();
-    m_highlightStart = m_highlightEnd = -1;
+    m_highlights.clear();
     m_highlightTransient = false;
     viewport()->update();
 }
@@ -671,10 +672,38 @@ void LiquidView::clearSelection()
 
 void LiquidView::selectSpan(const QByteArray &blockId, int start, int end)
 {
-    const int index = m_indexById.value(blockId, -1);
-    if (index < 0 || isVisual(index)) return;
-    const int size = int(m_blocks.at(index).text.size());
-    setSelection(index, qBound(0, start, size), index, qBound(0, end, size));
+    selectSpans({Mark{blockId, start, end, QColor()}});
+}
+
+void LiquidView::selectSpans(const QVector<Mark> &spans)
+{
+    int first = -1;
+    int last = -1;
+    int firstOffset = 0;
+    int lastOffset = 0;
+    for (const Mark &span : spans) {
+        const int index = m_indexById.value(span.blockId, -1);
+        if (index < 0 || isVisual(index)) continue;
+        const int size = int(m_blocks.at(index).text.size());
+        const int start = qBound(0, span.start, size);
+        const int end = qBound(start, span.end, size);
+        if (end <= start) continue;
+        if (first < 0 || index < first) {
+            first = index;
+            firstOffset = start;
+        }
+        if (last < 0 || index > last) {
+            last = index;
+            lastOffset = end;
+        }
+        if (index == first) firstOffset = qMin(firstOffset, start);
+        if (index == last) lastOffset = qMax(lastOffset, end);
+    }
+    if (first < 0) {
+        clearSelection();
+        return;
+    }
+    setSelection(first, firstOffset, last, lastOffset);
 }
 
 bool LiquidView::hasSelection() const
@@ -836,7 +865,11 @@ void LiquidView::paintEvent(QPaintEvent *)
     const bool hasSel = orderedSelection(&selFirst, &selFirstOffset, &selLast, &selLastOffset);
     QColor selection = palette().color(QPalette::Highlight);
     selection.setAlpha(90);
-    const int highlightIndex = m_highlightBlock.isEmpty() ? -1 : m_indexById.value(m_highlightBlock, -1);
+    QHash<int, QVector<Mark>> highlights; // block index -> spans
+    for (const Mark &mark : std::as_const(m_highlights)) {
+        const int index = m_indexById.value(mark.blockId, -1);
+        if (index >= 0) highlights[index].append(mark);
+    }
 
     for (int i = indexAtY(scroll); i < m_blocks.size(); ++i) {
         const qreal top = textTop(i) - scroll;
@@ -862,8 +895,9 @@ void LiquidView::paintEvent(QPaintEvent *)
             } else {
                 const_cast<LiquidView *>(this)->requestCrop(i);
             }
-            if (i == highlightIndex) {
-                QColor outline = m_highlightColor;
+            auto hit = highlights.constFind(i);
+            if (hit != highlights.cend() && !hit.value().isEmpty()) {
+                QColor outline = hit.value().constLast().color;
                 outline.setAlpha(220);
                 painter.setPen(QPen(outline, 2));
                 painter.setBrush(Qt::NoBrush);
@@ -883,8 +917,11 @@ void LiquidView::paintEvent(QPaintEvent *)
                 drawSpan(&painter, i, l, left, top, mark.start, mark.end, mark.color);
             }
         }
-        if (i == highlightIndex) {
-            drawSpan(&painter, i, l, left, top, m_highlightStart, m_highlightEnd, m_highlightColor);
+        auto hit = highlights.constFind(i);
+        if (hit != highlights.cend()) {
+            for (const Mark &mark : hit.value()) {
+                drawSpan(&painter, i, l, left, top, mark.start, mark.end, mark.color);
+            }
         }
         if (hasSel && i >= selFirst && i <= selLast) {
             const int start = i == selFirst ? selFirstOffset : 0;
@@ -909,6 +946,22 @@ void LiquidView::mousePressEvent(QMouseEvent *event)
     setFocus(Qt::MouseFocusReason);
     int block = -1, offset = 0;
     if (!positionAt(event->position(), &block, &offset)) return;
+    // A click outside a transient search-hit highlight clears it, figures
+    // included: the search result is text, not the crop.
+    if (hasTransientHighlight()) {
+        bool inside = false;
+        for (const Mark &mark : std::as_const(m_highlights)) {
+            if (m_indexById.value(mark.blockId, -1) == block
+                && offset >= mark.start && offset <= mark.end) {
+                inside = true;
+                break;
+            }
+        }
+        if (!inside) {
+            clearAnchorHighlight();
+            emit transientCleared();
+        }
+    }
     // A click on a figure opens it at a readable size.
     if (isVisual(block) && m_pdf) {
         const qreal scroll = verticalScrollBar()->value();
@@ -925,15 +978,6 @@ void LiquidView::mousePressEvent(QMouseEvent *event)
         m_lastDoubleClick = 0;
         event->accept();
         return;
-    }
-    // A click outside a transient search-hit highlight clears it.
-    if (hasTransientHighlight()) {
-        const bool inside = m_indexById.value(m_highlightBlock, -1) == block
-            && offset >= m_highlightStart && offset <= m_highlightEnd;
-        if (!inside) {
-            clearAnchorHighlight();
-            emit transientCleared();
-        }
     }
     if (event->modifiers() & Qt::ShiftModifier && m_selAnchorBlock >= 0) {
         setSelection(m_selAnchorBlock, m_selAnchorOffset, block, offset);
@@ -1028,13 +1072,7 @@ void LiquidView::keyPressEvent(QKeyEvent *event)
         return;
     }
     if (event->matches(QKeySequence::SelectAll)) {
-        int first = -1, last = -1;
-        for (int i = 0; i < m_blocks.size(); ++i) {
-            if (isVisual(i)) continue;
-            if (first < 0) first = i;
-            last = i;
-        }
-        if (first >= 0) setSelection(first, 0, last, int(m_blocks.at(last).text.size()));
+        selectAll();
         event->accept();
         return;
     }
@@ -1048,6 +1086,14 @@ void LiquidView::keyPressEvent(QKeyEvent *event)
         verticalScrollBar()->setValue(0);
     } else if (event->key() == Qt::Key_End) {
         verticalScrollBar()->setValue(verticalScrollBar()->maximum());
+    } else if (event->key() == Qt::Key_PageUp) {
+        verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepSub);
+    } else if (event->key() == Qt::Key_PageDown) {
+        verticalScrollBar()->triggerAction(QAbstractSlider::SliderPageStepAdd);
+    } else if (event->key() == Qt::Key_Up) {
+        verticalScrollBar()->triggerAction(QAbstractSlider::SliderSingleStepSub);
+    } else if (event->key() == Qt::Key_Down) {
+        verticalScrollBar()->triggerAction(QAbstractSlider::SliderSingleStepAdd);
     } else if (event->key() == Qt::Key_Space) {
         verticalScrollBar()->triggerAction(event->modifiers() & Qt::ShiftModifier
                                                ? QAbstractSlider::SliderPageStepSub
@@ -1059,16 +1105,36 @@ void LiquidView::keyPressEvent(QKeyEvent *event)
     event->accept();
 }
 
+void LiquidView::selectAll()
+{
+    int first = -1;
+    int last = -1;
+    for (int i = 0; i < m_blocks.size(); ++i) {
+        if (isVisual(i)) continue;
+        if (first < 0) first = i;
+        last = i;
+    }
+    if (first >= 0) {
+        setSelection(first, 0, last, int(m_blocks.at(last).text.size()));
+    }
+}
+
 void LiquidView::contextMenuEvent(QContextMenuEvent *event)
 {
     QMenu menu(this);
     QAction *copy = menu.addAction(tr("Copy"));
+    copy->setShortcut(QKeySequence::Copy);
     copy->setEnabled(hasSelection());
+    QAction *all = menu.addAction(tr("Select all"));
+    all->setShortcut(QKeySequence::SelectAll);
+    all->setEnabled(!m_blocks.isEmpty());
     QAction *pin = menu.addAction(tr("Pin quote as anchor"));
     pin->setEnabled(hasSelection());
     QAction *chosen = menu.exec(event->globalPos());
     if (chosen == copy && hasSelection()) {
         QApplication::clipboard()->setText(selectedText());
+    } else if (chosen == all) {
+        selectAll();
     } else if (chosen == pin && hasSelection()) {
         emit pinRequested();
     }

@@ -149,7 +149,7 @@ int main(int argc, char **argv)
         const QByteArray sha = AnchorResolver::fileSha256(copy);
         for (int k = 0; k < 5; ++k) {
             const QString text = doc.getAllText(k * 10).text();
-            emit pane->quotePinned(AnchorResolver::make(text, k * 10, 10, 40, sha, 1, copy));
+            emit pane->quotesPinned({AnchorResolver::make(text, k * 10, 10, 40, sha, 1, copy)});
         }
     }
     // A third note: a 1 MB plain-text source with one pinned quote. Text
@@ -175,8 +175,8 @@ int main(int argc, char **argv)
     bookFile.open(QIODevice::ReadOnly);
     bookText = QString::fromUtf8(bookFile.readAll());
     const QByteArray bookSha = AnchorResolver::fileSha256(bookCopy);
-    emit pane->quotePinned(
-        AnchorResolver::make(bookText, 5000, 40, 40, bookSha, 1, bookCopy));
+    emit pane->quotesPinned(
+        {AnchorResolver::make(bookText, 5000, 40, 40, bookSha, 1, bookCopy)});
     QApplication::processEvents();
 
     QVector<Result> results;
@@ -259,6 +259,20 @@ int main(int argc, char **argv)
         QApplication::processEvents();
     }), 10});
     QTest::mouseRelease(viewport, Qt::LeftButton, {}, start + QPoint(40, 10));
+
+    // 5a. Pinned-quote marks are rebuilt on every note keystroke that touches
+    //     an anchor token. Geometry is lazy (visible pages only), so setting
+    //     a large mark list must stay O(n) vector work, never 12 ms per span.
+    {
+        QVector<PdfSelectionView::Mark> marks;
+        for (int i = 0; i < 1000; ++i) {
+            marks.append({0, i * 3, 10, QColor(255, 214, 64, 150)});
+        }
+        results.append({"PDF marks, 1000 set", medianMs(20, [&] {
+            pdfView->setMarks(marks, QStringLiteral("bench"));
+        }), 2});
+        pdfView->setMarks({}, QString());
+    }
 
     // 5b. Live citation preview: each arrow key selects a paragraph, scrolls
     //     the PDF and redraws the spotlight.
@@ -361,6 +375,17 @@ int main(int argc, char **argv)
             liquid.setBlocks(blocks);
             liquid.viewport()->repaint();
         }), 16});
+        // Pinned-quote marks are painted on every scroll frame. A real note
+        // has a few dozen; 140 is a stress case for the same budget.
+        QVector<LiquidView::Mark> marks;
+        for (int i = 0; i < blocks.size(); i += 7) {
+            const SourceBlock &block = blocks.at(i);
+            if (block.recipe != QLatin1String("text") || block.text.isEmpty()) continue;
+            marks.append({block.id, 0, qMin(24, int(block.text.size())),
+                          QColor(255, 214, 64, 150)});
+        }
+        liquid.setMarks(marks);
+        liquid.setHighlights(marks.mid(0, qMin(3, int(marks.size()))), false);
         int width = 520;
         results.append({"liquid resize (1k blocks)", medianMs(20, [&] {
             width = width == 520 ? 527 : 520;

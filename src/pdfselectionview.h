@@ -14,9 +14,11 @@
 #include <optional>
 
 // QPdfView renders pages but has no text selection. This adds it: drag to
-// select (live highlight), double-click for a word, Ctrl+C / context menu to
-// copy. Selections are confined to one page because an anchor is one span on
-// one page; QPdfSelection indices are already page-local.
+// select (live highlight), double-click for a word, triple-click for the
+// block/paragraph, shift-click to extend, Ctrl+A for the page, Ctrl+C and
+// the context menu to copy. Selections are confined to one page because an
+// anchor is one span on one page; QPdfSelection indices are already
+// page-local. The same operations exist in LiquidView.
 class PdfSelectionView : public QPdfView
 {
 public:
@@ -28,6 +30,11 @@ public:
     // it, so the owner can drop its "Found paragraph" status too.
     void setTransientClearedCallback(std::function<void()> callback);
     void setPinCallback(std::function<void()> callback);
+    // Maps a page-local character offset to the containing source block's
+    // page span. Returns false when the block is visual or not loaded; the
+    // view then falls back to the text line under the click.
+    using ParagraphCallback = std::function<bool(int page, int offset, int *start, int *end)>;
+    void setParagraphCallback(ParagraphCallback callback);
 
     bool hasSelection() const { return m_selectionPage >= 0 && m_selection && m_selection->isValid(); }
     QString selectedText() const { return hasSelection() ? m_selection->text() : QString(); }
@@ -66,6 +73,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
@@ -82,6 +90,10 @@ private:
     QPointF toPagePoint(QPointF viewPoint, int page) const;
     bool pressInsideCurrentSpan(QPointF viewPoint) const;
     void updateSelection(QPointF to);
+    void selectSpanAtIndex(int page, int start, int end);
+    void selectAllOnPage();
+    void zoomBy(qreal factor);
+    int indexAt(int page, QPointF viewPoint) const;
     void paintSelection(QPainter &painter, int page, const QPdfSelection &selection,
                         const QColor &color) const;
     void copySelection() const;
@@ -106,9 +118,22 @@ private:
     QColor m_highlightColor;
     bool m_highlightTransient = false;
     bool m_pressedInsideSpan = false;
-    struct PlacedMark { int page; QPdfSelection selection; QColor color; };
+    // Geometry is resolved lazily for visible pages: QPdfDocument reparses
+    // the page's text on every getSelectionAtIndex(), so building marks for
+    // hundreds of pinned anchors up front used to block for seconds.
+    struct PlacedMark
+    {
+        int page = -1;
+        int start = 0;
+        int length = 0;
+        QColor color;
+        std::optional<QPdfSelection> selection;
+        bool resolved = false;
+    };
     QVector<PlacedMark> m_marks;
     SelectionCallback m_callback;
     std::function<void()> m_pin;
     std::function<void()> m_transientCleared;
+    ParagraphCallback m_paragraph;
+    qint64 m_lastDoubleClick = 0;
 };
