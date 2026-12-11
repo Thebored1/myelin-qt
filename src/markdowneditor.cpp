@@ -165,6 +165,12 @@ void MarkdownEditor::applySpacing(QTextBlockFormat &format, const LineDecor &dec
         static constexpr int kTop[] = {0, 18, 14, 10, 8, 6, 6};
         format.setTopMargin(kTop[qBound(0, int(decor.level), 6)]);
         format.setBottomMargin(4);
+    } else {
+        // Qt's HTML import gives <p> 12 px margins (only sometimes: the
+        // first block keeps them); the raw line has none. Zero them so a
+        // paragraph is the same height rendered and while editing.
+        format.setTopMargin(0);
+        format.setBottomMargin(0);
     }
     if (afterTable) {
         format.setTopMargin(qMax<qreal>(format.topMargin(), 12)); // gap below tables
@@ -675,33 +681,61 @@ void MarkdownEditor::rebuild()
         const bool constructHasText = !lines.at(construct.first).trimmed().isEmpty();
         const bool gapHere = tableGapPending && constructHasText;
 
-        if (raw) {
+        // Code fences look the same rendered and raw: every line, markers
+        // included, is one monospace, single-spaced band, so editing never
+        // changes a line's height or the text's font. Raw only reveals the
+        // fence markers' full text; nothing in a fence is parsed as Markdown.
+        const auto insertFenceLines = [&] {
             for (int line = construct.first; line <= construct.last; ++line) {
                 if (line != construct.first) {
                     cursor.insertBlock(defaultBlockFormat);
                 }
-                formatRawLine(cursor, lines.at(line));
-                QTextBlockFormat format = m_renderedBlockFormats.value(line);
-                format.setBackground(m_rawBackground);
-                applySpacing(format, m_decor.at(line), gapHere && line == construct.first);
+                const QString &text = lines.at(line);
+                const QString trimmed = text.trimmed();
+                const bool marker = trimmed.startsWith(QStringLiteral("```"))
+                    || trimmed.startsWith(QStringLiteral("~~~"));
+                QTextBlockFormat format = cursor.blockFormat();
+                format.setBackground(m_codeBackground);
+                format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+                if (!marker) {
+                    cursor.insertText(text, m_codeFormat);
+                } else {
+                    QTextCharFormat dim = m_codeFormat;
+                    dim.setForeground(m_markupFormat.foreground());
+                    // Rendered: the language label stands in for the fence.
+                    cursor.insertText(raw ? text : trimmed.mid(3).trimmed(), dim);
+                    if (cursor.block().text().isEmpty()) {
+                        // An empty block takes its height from the block's
+                        // char format: keep it the code font's height.
+                        cursor.setBlockCharFormat(m_codeFormat);
+                    }
+                }
                 cursor.setBlockFormat(format);
             }
-        } else if (construct.kind == Construct::Fence) {
+        };
+
+        if (construct.kind == Construct::Fence) {
+            insertFenceLines();
+        } else if (raw) {
             for (int line = construct.first; line <= construct.last; ++line) {
                 if (line != construct.first) {
                     cursor.insertBlock(defaultBlockFormat);
                 }
-                const QString trimmed = lines.at(line).trimmed();
-                QTextBlockFormat format = cursor.blockFormat();
-                if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
-                    format.setLineHeight(25, QTextBlockFormat::ProportionalHeight);
-                } else {
-                    format.setBackground(m_codeBackground);
-                    // Code stays at single spacing: no gaps between the
-                    // background bands, and it reads like an editor.
+                QTextBlockFormat format = m_renderedBlockFormats.value(line);
+                if (m_decor.at(line).kind == LineDecor::IndentedCode) {
+                    // Same font and spacing as rendered; the indentation is
+                    // hidden like list markers so the text stays put.
+                    const QString &text = lines.at(line);
+                    int indent = 0;
+                    while (indent < text.size() && indent < 4 && text.at(indent).isSpace()) ++indent;
+                    cursor.insertText(text.left(indent), m_hiddenFormat);
+                    cursor.insertText(text.mid(indent), m_codeFormat);
                     format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-                    cursor.insertText(lines.at(line), m_codeFormat);
+                } else {
+                    formatRawLine(cursor, lines.at(line));
                 }
+                format.setBackground(m_rawBackground);
+                applySpacing(format, m_decor.at(line), gapHere && line == construct.first);
                 cursor.setBlockFormat(format);
             }
         } else {
@@ -755,15 +789,32 @@ void MarkdownEditor::rebuild()
                     blockCursor.setBlockFormat(format);
                 }
                 if (m_decor.at(construct.first).kind == LineDecor::Heading) {
-                    // Override Qt's built-in <hN> sizes with the shared scale.
-                    QTextCharFormat size;
-                    size.setFontPointSize(document()->defaultFont().pointSizeF()
-                                          * kHeadingScale[qBound(0, int(m_decor.at(construct.first).level), 6)]);
-                    // This block's text only: selecting the block separator
-                    // too would leak the size into the following lines.
-                    blockCursor.movePosition(QTextCursor::StartOfBlock);
-                    blockCursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-                    blockCursor.mergeCharFormat(size);
+                    // Override Qt's <hN> size: it sets a size adjustment
+                    // that wins over any point size (also on the line-end
+                    // marker), so the rendered heading came out 25% larger
+                    // than the raw one. Clear it fragment by fragment and
+                    // set the shared scale: same size rendered and raw.
+                    const qreal headingSize = document()->defaultFont().pointSizeF()
+                        * kHeadingScale[qBound(0, int(m_decor.at(construct.first).level), 6)];
+                    const QTextBlock headingBlock = blockCursor.block();
+                    // Collect first: setCharFormat may merge fragments.
+                    QVector<QTextFragment> fragments;
+                    for (auto it = headingBlock.begin(); !it.atEnd(); ++it) {
+                        fragments.append(it.fragment());
+                    }
+                    for (const QTextFragment &fragment : std::as_const(fragments)) {
+                        QTextCharFormat format = fragment.charFormat();
+                        format.clearProperty(QTextFormat::FontSizeAdjustment);
+                        format.setFontPointSize(headingSize);
+                        QTextCursor fragmentCursor(document());
+                        fragmentCursor.setPosition(fragment.position());
+                        fragmentCursor.setPosition(fragment.position() + fragment.length(),
+                                                   QTextCursor::KeepAnchor);
+                        fragmentCursor.setCharFormat(format);
+                    }
+                    QTextCharFormat blockChars = headingBlock.charFormat();
+                    blockChars.clearProperty(QTextFormat::FontSizeAdjustment);
+                    blockCursor.setBlockCharFormat(blockChars);
                 }
             }
         }

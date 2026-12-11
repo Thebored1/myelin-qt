@@ -356,6 +356,55 @@ private:
         QMetaObject::invokeMethod(this, [this] { processOne(); }, Qt::QueuedConnection);
     }
 
+    // Drop vectors whose block is not active for any indexed source: old
+    // recipe versions and removed sources. Search never reads them. Runs
+    // when the queue drains (open() and every reindex arm it), so a block
+    // being embedded is never dropped mid-job.
+    void pruneVectors()
+    {
+        if (!m_db || !m_blocks || m_stop) return;
+        QElapsedTimer timer;
+        timer.start();
+        QSet<QByteArray> docs;
+        {
+            sqlite3_stmt *stmt = prepare(m_db, "SELECT DISTINCT doc_sha FROM indexed_sources");
+            while (stmt && sqlite3_step(stmt) == SQLITE_ROW) {
+                docs.insert(QByteArray(static_cast<const char *>(sqlite3_column_blob(stmt, 0)),
+                                       sqlite3_column_bytes(stmt, 0)));
+            }
+            if (stmt) sqlite3_finalize(stmt);
+        }
+        if (sqlite3_exec(m_db,
+                "CREATE TEMP TABLE IF NOT EXISTS keep_vectors(id BLOB PRIMARY KEY);"
+                "BEGIN IMMEDIATE; DELETE FROM keep_vectors;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+            return;
+        }
+        sqlite3_stmt *insert = prepare(m_db, "INSERT OR IGNORE INTO keep_vectors(id) VALUES (?1)");
+        for (const QByteArray &doc : std::as_const(docs)) {
+            for (const QByteArray &id : m_blocks->activeIds(doc)) {
+                sqlite3_bind_blob(insert, 1, id.constData(), int(id.size()), SQLITE_TRANSIENT);
+                sqlite3_step(insert);
+                sqlite3_reset(insert);
+            }
+        }
+        if (insert) sqlite3_finalize(insert);
+        int deleted = 0;
+        if (sqlite3_exec(m_db, "DELETE FROM block_vectors WHERE block_id NOT IN "
+                               "(SELECT id FROM keep_vectors)", nullptr, nullptr, nullptr) == SQLITE_OK) {
+            deleted = sqlite3_changes(m_db);
+            sqlite3_exec(m_db, "COMMIT; DELETE FROM keep_vectors;", nullptr, nullptr, nullptr);
+        } else {
+            sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+            return;
+        }
+        if (deleted > 0) {
+            m_cacheDirty = true;
+            SourceBlockStore::compact(m_db);
+            qInfo("paragraph index: pruned %d stale vectors in %lld ms", deleted,
+                  static_cast<long long>(timer.elapsed()));
+        }
+    }
+
     void finishCurrent()
     {
         m_current = Job();
@@ -384,6 +433,10 @@ private:
         if (!m_haveCurrent) {
             if (m_jobs.isEmpty()) {
                 m_processing = false;
+                if (m_pruneDue) {
+                    m_pruneDue = false;
+                    pruneVectors();
+                }
                 if (m_indexedSomething) {
                     m_indexedSomething = false;
                     publish(ParagraphStatus::Ready,
@@ -448,6 +501,7 @@ private:
                 upsertFile(job, size, mtime);
                 m_cacheDirty = true;
                 m_indexedSomething = true;
+                m_pruneDue = true;
                 finishCurrent();
                 continueProcessing();
                 return;
@@ -468,6 +522,7 @@ private:
             upsertFile(job, info.size(), info.lastModified().toMSecsSinceEpoch());
             m_cacheDirty = true;
             m_indexedSomething = true;
+            m_pruneDue = true;
             finishCurrent();
             continueProcessing();
             return;
@@ -942,6 +997,7 @@ private:
     Job m_current;
     bool m_haveCurrent = false;
     bool m_processing = false;
+    bool m_pruneDue = true; // once per session, and after each reindex
     bool m_indexedSomething = false;
     bool m_idlePublished = false;
     QSet<QString> m_cancelled;

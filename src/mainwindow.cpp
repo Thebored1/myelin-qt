@@ -113,6 +113,16 @@ MainWindow::MainWindow(QWidget *parent)
     }
     m_currentSource = m_sources->currentIndex();
 
+    // Superseded blocks no anchor points at are dead weight; the worker
+    // queues this behind the open note's request, so it never delays it.
+    QSet<QByteArray> referencedBlocks;
+    for (const Note &note : m_store->notes()) {
+        for (const Anchor &anchor : note.anchors) {
+            if (!anchor.blockId.isEmpty()) referencedBlocks.insert(anchor.blockId);
+        }
+    }
+    m_sources->pruneBlocks(referencedBlocks);
+
     statusBar()->hide();
 }
 

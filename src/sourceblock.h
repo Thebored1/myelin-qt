@@ -5,6 +5,7 @@
 #include <QPair>
 #include <QRectF>
 #include <QString>
+#include <QSet>
 #include <QVector>
 
 #include <functional>
@@ -87,6 +88,16 @@ public:
     QVector<SourceBlock> blocksForPage(const QByteArray &docSha, const QString &recipe,
                                        int page) const;
     bool blockById(const QByteArray &blockId, SourceBlock *block) const;
+    // IDs of the active text and visual blocks (no text read).
+    QVector<QByteArray> activeIds(const QByteArray &docSha) const;
+    // Delete superseded blocks (not in their document's active versions)
+    // that no anchor references. Old blocks an anchor still points at stay,
+    // so lazy migration keeps working. Returns rows deleted, -1 on error.
+    int pruneSuperseded(const QSet<QByteArray> &referenced, QString *error = nullptr);
+    // VACUUM when over a quarter of the file is free pages, then truncate
+    // the WAL. Takes an exclusive lock: call only from a background thread.
+    static void compact(struct sqlite3 *db);
+    struct sqlite3 *handle() const { return m_db; }
 
 private:
     QString m_path;
@@ -117,6 +128,8 @@ public:
     ~SourceBlockIndex() override;
 
     void request(const QString &path, const QByteArray &docSha);
+    // Queue SourceBlockStore::pruneSuperseded + compact on the worker.
+    void prune(const QSet<QByteArray> &referencedBlockIds);
     void flush();
 
 signals:

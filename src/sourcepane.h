@@ -70,6 +70,8 @@ public:
     void setSourcesExpanded(bool expanded);
     // Seed the per-document version counters from the note's anchors.
     void setKnownAnchors(const QVector<Anchor> &anchors);
+    // Background: delete superseded blocks no anchor in `referenced` uses.
+    void pruneBlocks(const QSet<QByteArray> &referenced);
     // Short labels ("arXiv 2301.01234") shown in tab tooltips.
     void setSourceLabels(const QHash<QString, QString> &labels);
     // Paper titles (from OpenAlex / the identifier dialog) shown on the tabs

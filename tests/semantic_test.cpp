@@ -222,6 +222,20 @@ int main(int argc, char **argv)
         check(active.size() == 1 && active.first().id == v4.id, "version bump switches active set");
         SourceBlock old;
         check(store.blockById(v3.id, &old), "old block remains readable");
+
+        // Prune: superseded and unreferenced goes; referenced or active stays.
+        SourceBlock v5 = v4;
+        v5.id = SourceBlockRules::makeTextId(docSha, 0, box, QStringLiteral("v5 block"), 5);
+        v5.recipeVersion = 5;
+        v5.text = QStringLiteral("v5 block");
+        check(store.ingest(docSha, QStringLiteral("text"), 5, {v5}, &storeError),
+              "ingest version 5");
+        check(store.pruneSuperseded({v4.id}, &storeError) == 1, "prune deletes one block");
+        check(!store.blockById(v3.id, &old), "unreferenced superseded block is pruned");
+        check(store.blockById(v4.id, &old), "anchored superseded block is kept");
+        check(store.blockById(v5.id, &old), "active block is kept");
+        check(store.activeIds(docSha) == QVector<QByteArray>{v5.id}, "activeIds lists the active set");
+        check(store.pruneSuperseded({}, &storeError) == 1, "dropping the anchor frees its block");
     }
 
     // PDF extraction, pdfplumber-style through pdfium: a two-column page with

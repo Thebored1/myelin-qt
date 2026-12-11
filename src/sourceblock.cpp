@@ -6,6 +6,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QHash>
 #include <QMutexLocker>
@@ -1481,6 +1482,83 @@ QVector<SourceBlock> SourceBlockStore::blocksForPage(const QByteArray &docSha,
     return blocks;
 }
 
+QVector<QByteArray> SourceBlockStore::activeIds(const QByteArray &docSha) const
+{
+    QVector<QByteArray> ids;
+    if (!m_db) return ids;
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(m_db,
+        "SELECT b.block_id FROM blocks b JOIN documents d ON d.doc_sha = b.doc_sha "
+        "WHERE b.doc_sha = ?1 AND ((b.recipe = 'text' AND b.recipe_version = d.text_recipe_version)"
+        " OR (b.recipe = 'visual' AND b.recipe_version = d.visual_recipe_version))",
+        -1, &stmt, nullptr);
+    if (!stmt) return ids;
+    bindSha(stmt, 1, docSha);
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        ids.append(QByteArray(static_cast<const char *>(sqlite3_column_blob(stmt, 0)),
+                              sqlite3_column_bytes(stmt, 0)));
+    }
+    sqlite3_finalize(stmt);
+    return ids;
+}
+
+int SourceBlockStore::pruneSuperseded(const QSet<QByteArray> &referenced, QString *error)
+{
+    if (!m_db) return -1;
+    const auto fail = [&] {
+        if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
+        sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+        return -1;
+    };
+    // One transaction: the keep-set and the delete see the same versions.
+    if (sqlite3_exec(m_db,
+            "CREATE TEMP TABLE IF NOT EXISTS keep_blocks(id BLOB PRIMARY KEY);"
+            "BEGIN IMMEDIATE; DELETE FROM keep_blocks;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    sqlite3_stmt *insert = nullptr;
+    sqlite3_prepare_v2(m_db, "INSERT OR IGNORE INTO keep_blocks(id) VALUES (?1)", -1, &insert, nullptr);
+    if (!insert) return fail();
+    for (const QByteArray &id : referenced) {
+        sqlite3_bind_blob(insert, 1, id.constData(), int(id.size()), SQLITE_STATIC);
+        sqlite3_step(insert);
+        sqlite3_reset(insert);
+    }
+    sqlite3_finalize(insert);
+    if (sqlite3_exec(m_db,
+            "DELETE FROM blocks WHERE block_id NOT IN (SELECT id FROM keep_blocks)"
+            " AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.doc_sha = blocks.doc_sha"
+            " AND ((blocks.recipe = 'text' AND blocks.recipe_version = d.text_recipe_version)"
+            " OR (blocks.recipe = 'visual' AND blocks.recipe_version = d.visual_recipe_version)))",
+            nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    const int deleted = sqlite3_changes(m_db);
+    if (sqlite3_exec(m_db, "COMMIT; DELETE FROM keep_blocks;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    return deleted;
+}
+
+void SourceBlockStore::compact(sqlite3 *db)
+{
+    if (!db) return;
+    const auto pragmaInt = [db](const char *sql) {
+        sqlite3_stmt *stmt = nullptr;
+        sqlite3_prepare_v2(db, sql, -1, &stmt, nullptr);
+        qint64 value = 0;
+        if (stmt && sqlite3_step(stmt) == SQLITE_ROW) value = sqlite3_column_int64(stmt, 0);
+        if (stmt) sqlite3_finalize(stmt);
+        return value;
+    };
+    const qint64 pages = pragmaInt("PRAGMA page_count");
+    const qint64 free = pragmaInt("PRAGMA freelist_count");
+    if (pages > 0 && free * 4 > pages) {
+        sqlite3_exec(db, "VACUUM", nullptr, nullptr, nullptr);
+    }
+    sqlite3_exec(db, "PRAGMA wal_checkpoint(TRUNCATE)", nullptr, nullptr, nullptr);
+}
+
 bool SourceBlockStore::blockById(const QByteArray &blockId, SourceBlock *block) const
 {
     if (!m_db || !block) return false;
@@ -1631,6 +1709,22 @@ public:
         emitReady(path, docSha, m_store.activeAll(docSha));
     }
 
+    void prune(const QSet<QByteArray> &referenced)
+    {
+        if (m_stop || !m_openError.isEmpty()) return;
+        QElapsedTimer timer;
+        timer.start();
+        QString error;
+        const int deleted = m_store.pruneSuperseded(referenced, &error);
+        if (deleted > 0) SourceBlockStore::compact(m_store.handle());
+        if (deleted < 0) {
+            qWarning("source blocks: prune failed: %s", qPrintable(error));
+        } else if (deleted > 0) {
+            qInfo("source blocks: pruned %d superseded blocks in %lld ms", deleted,
+                  static_cast<long long>(timer.elapsed()));
+        }
+    }
+
     std::atomic<bool> m_stop{false};
 
 private:
@@ -1683,6 +1777,13 @@ void SourceBlockIndex::request(const QString &path, const QByteArray &docSha)
 {
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, path, docSha] {
         worker->request(path, docSha);
+    }, Qt::QueuedConnection);
+}
+
+void SourceBlockIndex::prune(const QSet<QByteArray> &referencedBlockIds)
+{
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, referencedBlockIds] {
+        worker->prune(referencedBlockIds);
     }, Qt::QueuedConnection);
 }
 

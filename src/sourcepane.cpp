@@ -1153,6 +1153,11 @@ void SourcePane::setReferencedAnchors(const QVector<bool> &referenced)
     refreshLiquidMarks();
 }
 
+void SourcePane::pruneBlocks(const QSet<QByteArray> &referenced)
+{
+    m_blockIndex->prune(referenced);
+}
+
 void SourcePane::setKnownAnchors(const QVector<Anchor> &anchors)
 {
     m_anchors = anchors;
