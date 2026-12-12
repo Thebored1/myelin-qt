@@ -58,6 +58,10 @@ qt_add_library(myelin-core STATIC
     src/theme.h
     src/theme.cpp
     src/activitybar.h
+    src/sourcedock.h
+    src/sourcedock.cpp
+    src/windowchrome.h
+    src/windowchrome.cpp
     src/activitybar.cpp
     src/exporter.h
     src/exporter.cpp
@@ -87,6 +91,12 @@ target_include_directories(myelin-core PUBLIC ${PDFIUM_DIR}/include)
 target_compile_definitions(myelin-core PRIVATE
     MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_DIR}/lib/libpdfium.so")
 configure_file(${PDFIUM_DIR}/lib/libpdfium.so ${CMAKE_CURRENT_BINARY_DIR}/libpdfium.so COPYONLY)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(myelin-core PRIVATE src/windowchrome_mac.mm)
+    target_link_libraries(myelin-core PUBLIC "-framework AppKit")
+endif()
+
 target_link_libraries(myelin-core PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Pdf Qt6::PdfWidgets Qt6::Network
     ${MD4C_LIBRARY} ${MD4C_HTML_LIBRARY}
@@ -121,7 +131,7 @@ if(MYELIN_BUILD_BENCH)
     add_test(NAME semantic COMMAND semantic-test)
 
     qt_add_executable(selection-test tests/selection_test.cpp)
-    target_link_libraries(selection-test PRIVATE myelin-core)
+    target_link_libraries(selection-test PRIVATE myelin-core Qt6::Test)
     add_test(NAME selection COMMAND selection-test)
     set_tests_properties(performance PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen"

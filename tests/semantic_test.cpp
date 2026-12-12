@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QPageSize>
 #include <QPainter>
+#include <QHashSeed>
 #include <QPdfDocument>
 #include <QPdfSelection>
 #include <QPdfWriter>
@@ -300,6 +301,61 @@ int main(int argc, char **argv)
         check(store.pruneSuperseded({}, &storeError) == 1, "dropping the anchor frees its block");
     }
 
+    // Tables that fill a page: three booktabs rules spanning most of the
+    // page with rows of numbers between them come out as one visual block
+    // (a crop), not dozens of number "paragraphs". Prose boxed by header and
+    // footer rules stays text.
+    {
+        QTemporaryDir dir;
+        auto ruledPage = [&](const QString &name, bool numbers) {
+            const QString path = dir.filePath(name);
+            QPdfWriter writer(path);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter p(&writer);
+            p.setFont(QFont(QStringLiteral("DejaVu Sans"), 8));
+            p.fillRect(QRectF(60, 60, 470, 0.8), Qt::black);  // top rule
+            p.fillRect(QRectF(60, 90, 470, 0.5), Qt::black);  // mid rule
+            p.fillRect(QRectF(60, 700, 470, 0.8), Qt::black); // bottom rule
+            p.drawText(QPointF(64, 80), numbers ? QStringLiteral("Model Fluency Correct. Rec. Prec.")
+                                                : QStringLiteral("Chapter Three"));
+            for (int row = 0; row < 40; ++row) {
+                const qreal y = 106 + row * 14;
+                if (numbers) {
+                    // One tight line per row, as LaTeX sets them: cells are
+                    // not separate fragments.
+                    QString line = QStringLiteral("Model-%1").arg(row);
+                    for (int c = 0; c < 5; ++c) {
+                        line += QStringLiteral("  %1.%2 (%3.%4)").arg(40 + row).arg(c).arg(row % 7).arg(c + 1);
+                    }
+                    p.drawText(QPointF(64, y), line);
+                } else {
+                    p.drawText(QPointF(64, y), QStringLiteral("The quick brown fox jumps over the lazy dog while the "
+                                                              "river runs on past line %1 of this page.").arg(row));
+                }
+            }
+            return path;
+        };
+        QString tableError;
+        const QString tablePdf = ruledPage(QStringLiteral("table.pdf"), true);
+        const QVector<SourceBlock> table = SourceBlockExtractor::extract(
+            tablePdf, AnchorResolver::fileSha256(tablePdf), {}, &tableError);
+        int visuals = 0, numberRows = 0;
+        for (const SourceBlock &block : table) {
+            if (block.recipe == QLatin1String("visual")) ++visuals;
+            else if (block.text.contains(QStringLiteral(" ("))) ++numberRows;
+        }
+        check(visuals == 1 && numberRows == 0, "a full-page ruled table is one visual block");
+        const QString prosePdf = ruledPage(QStringLiteral("prose.pdf"), false);
+        const QVector<SourceBlock> prose = SourceBlockExtractor::extract(
+            prosePdf, AnchorResolver::fileSha256(prosePdf), {}, &tableError);
+        int proseVisuals = 0;
+        for (const SourceBlock &block : prose) {
+            if (block.recipe == QLatin1String("visual")) ++proseVisuals;
+        }
+        check(proseVisuals == 0, "prose boxed by rules stays text");
+    }
+
     // PDF extraction, pdfplumber-style through pdfium: a two-column page with
     // a heading, three paragraphs per column, an image and its caption.
     {
@@ -336,7 +392,11 @@ int main(int argc, char **argv)
         check(Pdfium::api() != nullptr, "pdfium loads (third_party/pdfium)");
         const QByteArray sha = AnchorResolver::fileSha256(pdfPath);
         QString extractError;
+        // Different hash seeds, as in two app runs: hash iteration order must
+        // never leak into what is extracted.
+        QHashSeed::setDeterministicGlobalSeed();
         const QVector<SourceBlock> first = SourceBlockExtractor::extract(pdfPath, sha, {}, &extractError);
+        QHashSeed::resetRandomGlobalSeed();
         const QVector<SourceBlock> second = SourceBlockExtractor::extract(pdfPath, sha, {}, &extractError);
         check(!first.isEmpty(), "PDF extraction returns blocks");
         bool sameIds = first.size() == second.size();

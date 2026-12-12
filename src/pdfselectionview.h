@@ -23,6 +23,12 @@ class PdfSelectionView : public QPdfView
 {
 public:
     explicit PdfSelectionView(QWidget *parent = nullptr);
+    ~PdfSelectionView() override;
+    // The file behind document(): clicks are hit-tested with pdfium on it
+    // (QtPdf's own hit-test misses most points between glyph strokes).
+    void setSourcePath(const QString &path);
+    // Test hook: the character a click at `pagePoint` (page points) lands on.
+    int hitTest(int page, QPointF pagePoint) const { return charAt(page, pagePoint); }
 
     using SelectionCallback = std::function<void(const QString &text, int start, int end, int page)>;
     void setSelectionCallback(SelectionCallback callback);
@@ -94,6 +100,15 @@ private:
     void selectAllOnPage();
     void zoomBy(qreal factor);
     int indexAt(int page, QPointF viewPoint) const;
+    // pdfium character boxes for a page, in page points, mapped to QtPdf
+    // indices. Built once per page on the first click there.
+    struct PageChars
+    {
+        QVector<QRectF> boxes;
+        QVector<int> index; // QtPdf character index per box
+    };
+    const PageChars *pageChars(int page) const;
+    int charAt(int page, QPointF pagePoint) const; // -1 = nothing near
     void paintSelection(QPainter &painter, int page, const QPdfSelection &selection,
                         const QColor &color) const;
     void copySelection() const;
@@ -136,4 +151,17 @@ private:
     std::function<void()> m_transientCleared;
     ParagraphCallback m_paragraph;
     qint64 m_lastDoubleClick = 0;
+    QString m_sourcePath;
+    mutable void *m_pdfiumDoc = nullptr; // FPDF_DOCUMENT, opened on first click
+    mutable QHash<int, PageChars> m_pageChars;
+    // Dragging after a double-click extends the selection a word at a time.
+    // The page text is read once per double-click; the selection geometry is
+    // re-resolved only when the snapped range changes, not per mouse move.
+    bool m_wordDrag = false;
+    QString m_wordText;
+    int m_wordStart = 0;
+    int m_wordEnd = 0;
+    int m_wordSelStart = -1;
+    int m_wordSelEnd = -1;
+    void updateWordSelection(QPointF to);
 };

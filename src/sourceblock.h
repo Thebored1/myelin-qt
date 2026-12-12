@@ -40,10 +40,15 @@ struct SourceBlock
     QString idHex() const { return QString::fromLatin1(id.toHex()); }
 };
 
+// pdfium character index -> QtPdf character index for one page (identity
+// when both read the page alike). Empty when they disagree on visible
+// characters, in which case pdfium geometry must not be used for the page.
+QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText);
+
 namespace SourceBlockRules {
 
-constexpr quint32 kTextRecipeVersion = 11;
-constexpr quint32 kVisualRecipeVersion = 6;
+constexpr quint32 kTextRecipeVersion = 12;
+constexpr quint32 kVisualRecipeVersion = 7;
 
 QString normalizeForId(const QString &text);
 QByteArray makeTextId(const QByteArray &docSha, int page, const QRectF &box,

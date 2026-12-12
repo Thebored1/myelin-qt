@@ -11,6 +11,7 @@
 #include "sourceblock.h"
 
 class LiquidView;
+class SourceDock;
 class QLabel;
 class PdfSelectionView;
 class QPdfDocument;
@@ -19,35 +20,6 @@ class QStackedWidget;
 class QPlainTextEdit;
 class QTextBrowser;
 class QTextDocument;
-
-class DotBar : public QWidget
-{
-    Q_OBJECT
-public:
-    explicit DotBar(QWidget *parent = nullptr);
-    void setCount(int count);
-    void setCurrent(int index);
-    void setLabels(const QVector<QString> &labels);
-    void setExpanded(bool expanded);
-
-signals:
-    void clicked(int index);
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void leaveEvent(QEvent *event) override;
-
-private:
-    int indexAt(int x) const;
-
-    int m_count = 0;
-    int m_current = -1;
-    int m_hovered = -1;
-    bool m_expanded = false;
-    QVector<QString> m_labels;
-};
 
 class SourcePane : public QWidget
 {
@@ -127,6 +99,9 @@ private slots:
     void addDocument();
     void removeCurrent();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
 private:
     QVector<QString> m_paths;
     int m_index = -1;
@@ -159,7 +134,7 @@ private:
     QString m_loadedStamp;
     QTextDocument *textDocument() const;
     QString loadedText();
-    DotBar *m_dots = nullptr;
+    SourceDock *m_dock = nullptr;
     QPushButton *m_addButton = nullptr;
     QPushButton *m_removeButton = nullptr;
     QPushButton *m_pinButton = nullptr;
@@ -218,6 +193,8 @@ private:
     const SourceBlock *blockForSpan(int page, int start, int end) const;
 
     void rebuildTabs();
+    void updateDock();
+    void placeDock();
     void refreshMarks();
     QVector<Anchor> m_anchors;
     QVector<bool> m_referenced;

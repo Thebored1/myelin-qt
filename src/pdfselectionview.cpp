@@ -1,7 +1,10 @@
 #include "pdfselectionview.h"
 #include "theme.h"
+#include "pdfiumlib.h"
+#include "sourceblock.h"
 
 #include <QApplication>
+#include <QFile>
 #include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDateTime>
@@ -324,14 +327,106 @@ void PdfSelectionView::updateSelection(QPointF to)
     viewport()->update();
 }
 
+PdfSelectionView::~PdfSelectionView()
+{
+    setSourcePath(QString());
+}
+
+void PdfSelectionView::setSourcePath(const QString &path)
+{
+    if (path == m_sourcePath) {
+        return;
+    }
+    m_sourcePath = path;
+    m_pageChars.clear();
+    if (m_pdfiumDoc) {
+        if (const Pdfium::Api *pdf = Pdfium::api()) {
+            QMutexLocker lock(&Pdfium::mutex());
+            pdf->CloseDocument(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc));
+        }
+        m_pdfiumDoc = nullptr;
+    }
+}
+
+const PdfSelectionView::PageChars *PdfSelectionView::pageChars(int page) const
+{
+    const auto cached = m_pageChars.constFind(page);
+    if (cached != m_pageChars.cend()) {
+        return cached->boxes.isEmpty() ? nullptr : &cached.value();
+    }
+    PageChars &chars = m_pageChars[page]; // empty = "pdfium cannot help here"
+    const Pdfium::Api *pdf = Pdfium::api();
+    if (!pdf || m_sourcePath.isEmpty() || !document()) {
+        return nullptr;
+    }
+    const QString qtText = document()->getAllText(page).text();
+    QMutexLocker lock(&Pdfium::mutex());
+    if (!m_pdfiumDoc) {
+        m_pdfiumDoc = pdf->LoadDocument(QFile::encodeName(m_sourcePath).constData(), nullptr);
+        if (!m_pdfiumDoc) return nullptr;
+    }
+    FPDF_PAGE pdfPage = pdf->LoadPage(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc), page);
+    if (!pdfPage) return nullptr;
+    const double height = pdf->GetPageHeightF(pdfPage);
+    FPDF_TEXTPAGE textPage = pdf->TextLoadPage(pdfPage);
+    const int count = textPage ? pdf->TextCountChars(textPage) : 0;
+    QString mine;
+    if (count > 0) {
+        QVector<unsigned short> buffer(count + 1, 0);
+        const int written = pdf->TextGetText(textPage, 0, count, buffer.data());
+        mine = QString::fromUtf16(reinterpret_cast<const char16_t *>(buffer.constData()),
+                                  qBound(0, written - 1, count));
+    }
+    const QVector<int> map = alignPdfText(mine, qtText);
+    if (!map.isEmpty()) {
+        chars.boxes.reserve(count);
+        chars.index.reserve(count);
+        for (int i = 0; i < count && i < mine.size(); ++i) {
+            if (mine.at(i).isSpace() || pdf->TextIsGenerated(textPage, i) == 1) continue;
+            FS_RECTF r {};
+            if (!pdf->TextGetLooseCharBox(textPage, i, &r)) continue;
+            const QRectF box(r.left, height - r.top, r.right - r.left, r.top - r.bottom);
+            if (box.width() <= 0 || box.height() <= 0) continue;
+            chars.boxes.append(box);
+            chars.index.append(map.at(i));
+        }
+    }
+    if (textPage) pdf->TextClosePage(textPage);
+    pdf->ClosePage(pdfPage);
+    return chars.boxes.isEmpty() ? nullptr : &chars;
+}
+
+int PdfSelectionView::charAt(int page, QPointF point) const
+{
+    const PageChars *chars = pageChars(page);
+    if (!chars) {
+        // No pdfium geometry: QtPdf's hit-test (strict, but correct).
+        const QPdfSelection hit = document()->getSelection(page, point, point + QPointF(1, 1));
+        return hit.isValid() ? hit.startIndex() : -1;
+    }
+    // The box under the point, else the nearest box on the same line within
+    // a few points (gaps between letters and words still hit).
+    int best = -1;
+    qreal bestDistance = 6;
+    for (int i = 0; i < chars->boxes.size(); ++i) {
+        const QRectF &box = chars->boxes.at(i);
+        if (point.y() < box.top() - 1 || point.y() > box.bottom() + 1) continue;
+        if (point.x() >= box.left() && point.x() <= box.right()) return chars->index.at(i);
+        const qreal distance = point.x() < box.left() ? box.left() - point.x() : point.x() - box.right();
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = i;
+        }
+    }
+    return best < 0 ? -1 : chars->index.at(best);
+}
+
 int PdfSelectionView::indexAt(int page, QPointF viewPoint) const
 {
     if (!document() || page < 0 || page >= document()->pageCount()) {
         return -1;
     }
-    const QPointF point = toPagePoint(viewPoint, page);
-    const QPdfSelection hit = document()->getSelection(page, point, point + QPointF(1, 1));
-    return hit.isValid() ? hit.startIndex() : -1;
+    return charAt(page, toPagePoint(viewPoint, page));
 }
 
 void PdfSelectionView::selectSpanAtIndex(int page, int start, int end)
@@ -442,6 +537,7 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
         QPdfView::mousePressEvent(event);
         return;
     }
+    m_wordDrag = false;
     setFocus(Qt::MouseFocusReason);
 
     const int page = pageAt(event->position());
@@ -450,18 +546,17 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
     if (page >= 0
         && QDateTime::currentMSecsSinceEpoch() - m_lastDoubleClick
                < QApplication::doubleClickInterval()) {
-        const QPointF point = toPagePoint(event->position(), page);
-        const QPdfSelection hit = document()->getSelection(page, point, point + QPointF(1, 1));
-        if (hit.isValid()) {
+        const int hitIndex = indexAt(page, event->position());
+        if (hitIndex >= 0) {
             const QString text = document()->getAllText(page).text();
             int start = -1;
             int end = -1;
-            const bool haveBlock = m_paragraph && m_paragraph(page, hit.startIndex(), &start, &end);
+            const bool haveBlock = m_paragraph && m_paragraph(page, hitIndex, &start, &end);
             if (!haveBlock) {
                 // Line fallback while blocks are still being extracted.
-                start = text.lastIndexOf(QLatin1Char('\n'), hit.startIndex());
+                start = text.lastIndexOf(QLatin1Char('\n'), hitIndex);
                 start = start < 0 ? 0 : start + 1;
-                end = text.indexOf(QLatin1Char('\n'), hit.startIndex());
+                end = text.indexOf(QLatin1Char('\n'), hitIndex);
                 if (end < 0) end = int(text.size());
             }
             if (end > start) {
@@ -502,6 +597,19 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
 
 void PdfSelectionView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_wordDrag && (event->buttons() & Qt::LeftButton)) {
+        m_queuedPoint = event->position();
+        if (!m_selectionQueued) {
+            m_selectionQueued = true;
+            QMetaObject::invokeMethod(this, [this] {
+                m_selectionQueued = false;
+                if (m_wordDrag) {
+                    updateWordSelection(m_queuedPoint);
+                }
+            }, Qt::QueuedConnection);
+        }
+        return;
+    }
     if (m_dragging) {
         m_queuedPoint = event->position();
         if (!m_selectionQueued) {
@@ -518,8 +626,44 @@ void PdfSelectionView::mouseMoveEvent(QMouseEvent *event)
     QPdfView::mouseMoveEvent(event);
 }
 
+void PdfSelectionView::updateWordSelection(QPointF to)
+{
+    if (m_selectionPage < 0 || pageAt(to) != m_selectionPage) {
+        return; // word drags stay on the page they started on
+    }
+    const int at = indexAt(m_selectionPage, to);
+    const int size = int(m_wordText.size());
+    if (at < 0 || at >= size) {
+        return; // between words or off the text: keep the last range
+    }
+    int start = m_wordStart;
+    int end = m_wordEnd;
+    if (at >= m_wordStart) {
+        end = at + 1;
+        while (end < size && wordChar(m_wordText.at(end))) ++end;
+        end = qMax(end, m_wordEnd);
+    } else {
+        start = at;
+        while (start > 0 && wordChar(m_wordText.at(start - 1))) --start;
+    }
+    if (start == m_wordSelStart && end == m_wordSelEnd) {
+        return; // same words: no geometry lookup
+    }
+    m_wordSelStart = start;
+    m_wordSelEnd = end;
+    m_selection = document()->getSelectionAtIndex(m_selectionPage, start, end - start);
+    viewport()->update();
+}
+
 void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && m_wordDrag) {
+        m_wordDrag = false;
+        if (hasSelection()) {
+            notify();
+        }
+        return;
+    }
     if (event->button() != Qt::LeftButton || !m_dragging) {
         QPdfView::mouseReleaseEvent(event);
         return;
@@ -548,12 +692,11 @@ void PdfSelectionView::mouseDoubleClickEvent(QMouseEvent *event)
     }
     // Expand the character under the pointer to a whitespace-delimited word.
     const QString text = document()->getAllText(page).text();
-    const QPointF point = toPagePoint(event->position(), page);
-    const QPdfSelection hit = document()->getSelection(page, point, point + QPointF(1, 1));
-    if (!hit.isValid() || text.isEmpty()) {
+    const int at = indexAt(page, event->position());
+    if (at < 0 || text.isEmpty()) {
         return;
     }
-    int start = qBound(0, hit.startIndex(), static_cast<int>(text.size()) - 1);
+    int start = qBound(0, at, static_cast<int>(text.size()) - 1);
     int end = start;
     while (start > 0 && wordChar(text.at(start - 1))) {
         --start;
@@ -568,6 +711,11 @@ void PdfSelectionView::mouseDoubleClickEvent(QMouseEvent *event)
     m_selection = document()->getSelectionAtIndex(page, start, end - start);
     m_dragging = false;
     m_lastDoubleClick = QDateTime::currentMSecsSinceEpoch();
+    // Keep the button held and drag: the selection grows word by word.
+    m_wordDrag = (event->buttons() & Qt::LeftButton) != 0;
+    m_wordText = text;
+    m_wordStart = m_wordSelStart = start;
+    m_wordEnd = m_wordSelEnd = end;
     viewport()->update();
     notify();
 }

@@ -193,4 +193,9 @@ private:
     int m_selFocusOffset = 0;
     bool m_selecting = false;
     qint64 m_lastDoubleClick = 0;
+    // Dragging after a double-click extends the selection a word at a time.
+    bool m_wordMode = false;
+    int m_wordBlock = -1;
+    int m_wordStart = 0;
+    int m_wordEnd = 0;
 };

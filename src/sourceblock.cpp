@@ -346,6 +346,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     // Figures first: image objects, and clusters of vector paths.
     QVector<QRectF> regions;
     QVector<QRectF> panels;
+    QVector<QRectF> tallTables; // rule runs taller than 60% of the page
     {
         QVector<QRectF> clusters;
         QVector<int> clusterPaths;
@@ -431,6 +432,31 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
                                       rules.at(i).width(), bottom - top + 2));
             }
         }
+        // Tall candidates: three or more rules of one extent spanning most of
+        // the page, however far apart (a full-page table may have only a top,
+        // a mid and a bottom rule). Decided once its lines are known (see
+        // tallTables below); the rules stay free for shorter tables.
+        {
+            QVector<char> seen(rules.size(), 0);
+            for (int i = 0; i < rules.size(); ++i) {
+                if (seen.at(i)) continue;
+                qreal top = rules.at(i).top(), bottom = rules.at(i).bottom();
+                int members = 0;
+                for (int j = i; j < rules.size(); ++j) {
+                    if (qAbs(rules.at(j).left() - rules.at(i).left()) < 8
+                        && qAbs(rules.at(j).right() - rules.at(i).right()) < 8) {
+                        seen[j] = 1;
+                        ++members;
+                        top = qMin(top, rules.at(j).top());
+                        bottom = qMax(bottom, rules.at(j).bottom());
+                    }
+                }
+                const qreal span = bottom - top;
+                if (members >= 3 && span >= pageHeightPoints * 0.6 && span < pageHeightPoints * 0.95) {
+                    tallTables.append(QRectF(rules.at(i).left(), top - 1, rules.at(i).width(), span + 2));
+                }
+            }
+        }
         // Merge overlapping regions until stable (few regions per page).
         for (bool changed = true; changed;) {
             changed = false;
@@ -461,7 +487,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     // Visual lines from character boxes, in reading (character) order.
     QVector<PLine> lines;
     if (!map.isEmpty()) {
-        QHash<int, int> sizes; // dominant size of the open line
+        QMap<int, int> sizes; // dominant size of the open line (ordered: ties resolve the same way every run)
         QRectF prev;
         bool wordBreak = false;
         auto closeLine = [&] {
@@ -539,6 +565,35 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
         return textOnly();
     }
 
+    // A tall rule run is a table only if the lines it encloses are table
+    // rows: mostly numbers ("66.8 (2.0) 40.4 (0.6) ..."). Prose boxed by a
+    // header and a footer rule stays text.
+    const int tableRegionStart = int(regions.size());
+    for (const QRectF &candidate : std::as_const(tallTables)) {
+        static const QRegularExpression number(
+            QStringLiteral("^[(\\[]?[-+\u2212]?(\\d[\\d.,%]*|\u2212|-)[)\\]]?[,;]?$"));
+        int inside = 0, rows = 0, prose = 0;
+        for (const PLine &line : std::as_const(lines)) {
+            if (!candidate.contains(line.box.center())) continue;
+            ++inside;
+            const int s0 = map.at(line.c0);
+            const int s1 = map.at(line.c1 - 1) + 1;
+            const QStringList tokens = qtText.mid(s0, s1 - s0).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            int numeric = 0;
+            for (const QString &token : tokens) {
+                if (number.match(token).hasMatch()) ++numeric;
+            }
+            if (tokens.size() >= 3 && numeric * 2 >= int(tokens.size())) ++rows;
+            // A sentence-length line with hardly any numbers is running text:
+            // two tables sharing rule widths must not swallow the prose
+            // between them.
+            if (tokens.size() >= 8 && numeric * 5 < int(tokens.size())) ++prose;
+        }
+        // Row labels sit on their own lines, so ~40% numeric lines is a full
+        // table; prose almost never reaches 30%.
+        if (inside >= 8 && rows * 10 >= inside * 3 && prose <= 3) regions.append(candidate);
+    }
+
     // Labels inside artwork belong to the artwork.
     QVector<int> regionOf(lines.size(), -1);
     QVector<QString> regionLabels(regions.size());
@@ -561,6 +616,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
             if (regionOf.at(i) >= 0) inside[regionOf.at(i)] += lines.at(i).visible;
         }
         for (int r = 0; r < regions.size(); ++r) {
+            if (r >= tableRegionStart) continue; // validated tables hold most of their page by design
             if (inside.at(r) > total / 2 && inside.at(r) > 400) {
                 for (int &owner : regionOf) {
                     if (owner == r) owner = -1;
@@ -582,7 +638,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     // Page statistics for paragraph segmentation.
     qreal bodySize = 10;
     {
-        QHash<int, int> weight;
+        QMap<int, int> weight; // ordered (QHash order changes per process)
         for (int i = 0; i < lines.size(); ++i) {
             // Weighted by width: hundreds of one-glyph plot markers must not
             // outvote the running text.
@@ -619,7 +675,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     // wider neighbour such as an e-mail line must not stretch the column).
     QVector<qreal> columnRight(lines.size());
     for (int i = 0; i < lines.size(); ++i) {
-        QHash<int, int> bins;
+        QMap<int, int> bins;
         qreal widest = lines.at(i).box.right();
         for (const PLine &other : lines) {
             if (qAbs(other.size - lines.at(i).size) <= lines.at(i).size * 0.05
@@ -791,7 +847,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
                 if (a.intersects(placed.at(frags.at(j)).block.box)) parent[find(i)] = find(j);
             }
         }
-        QHash<int, QVector<int>> groups;
+        QMap<int, QVector<int>> groups; // ordered: region order must not vary per run
         for (int i = 0; i < frags.size(); ++i) groups[find(i)].append(frags.at(i));
         for (const QVector<int> &members : std::as_const(groups)) {
             int lines = 0;
@@ -1046,6 +1102,11 @@ QString readEpubEntry(const QString &path, const QString &spec)
 }
 
 } // namespace
+
+QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText)
+{
+    return alignText(pdfiumText, qtPdfText);
+}
 
 QString SourceBlockRules::normalizeForId(const QString &text)
 {

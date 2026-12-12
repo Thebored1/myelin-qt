@@ -20,6 +20,7 @@
 #include "searchindex.h"
 #include "searchpalette.h"
 #include "sourcepane.h"
+#include "sourcedock.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -310,6 +311,30 @@ int main(int argc, char **argv)
     }), 10});
     QTest::mouseRelease(viewport, Qt::LeftButton, {}, start + QPoint(40, 10));
 
+    // 4b. Double-click a word and drag: the selection grows by whole words.
+    //     Hit-testing uses the page's cached pdfium character map, and the
+    //     geometry is re-resolved only when the word range changes.
+    {
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const QPoint word = start + QPoint(60, 40);
+        QTest::mousePress(viewport, Qt::LeftButton, {}, word);
+        QMouseEvent dbl(QEvent::MouseButtonDblClick, word, viewport->mapToGlobal(word),
+                        Qt::LeftButton, Qt::LeftButton, {});
+        QApplication::sendEvent(viewport, &dbl);
+        int wstep = 0;
+        results.append({"PDF word drag, 8 moves/frame", medianMs(30, [&] {
+            for (int m = 0; m < 8; ++m) {
+                const QPoint at = word + QPoint(4 * (wstep % 60), 0);
+                ++wstep;
+                QMouseEvent move(QEvent::MouseMove, at, viewport->mapToGlobal(at),
+                                 Qt::LeftButton, Qt::LeftButton, {});
+                QApplication::sendEvent(viewport, &move);
+            }
+            QApplication::processEvents();
+        }), 10});
+        QTest::mouseRelease(viewport, Qt::LeftButton, {}, word);
+    }
+
     // 5a. Pinned-quote marks are rebuilt on every note keystroke that touches
     //     an anchor token. Geometry is lazy (visible pages only), so setting
     //     a large mark list must stay O(n) vector work, never 12 ms per span.
@@ -535,6 +560,41 @@ int main(int argc, char **argv)
             extracted = SourceBlockExtractor::extract(pdf, QByteArray(32, 'e'), {}, &error);
         });
         results.append({"block extraction per page", total / pages, 25});
+
+        // Source dock: a mouse move across the dots (hover widens one and
+        // the dock is re-placed) plus its repaint; and Ctrl numbering.
+        {
+            QWidget host; // as in the app: a child of the pane, painted over it
+            host.resize(900, 200);
+            SourceDock &dock = *new SourceDock(&host);
+            QVector<QString> names;
+            for (int i = 0; i < 8; ++i) names.append(QStringLiteral("Source document number %1").arg(i));
+            dock.setNames(names);
+            dock.setCurrent(2);
+            dock.resize(dock.preferredWidth(900), SourceDock::kHeight);
+            QObject::connect(&dock, &SourceDock::geometryWanted, &dock,
+                             [&] { dock.resize(dock.preferredWidth(900), SourceDock::kHeight); });
+            host.show();
+            dock.show();
+            QTest::qWait(50);
+            int step = 0;
+            results.append({"source dock hover + paint", medianMs(60, [&] {
+                const QPointF at(16 + (step++ % 8) * 28 + 12, SourceDock::kHeight / 2.0 + 2);
+                QMouseEvent move(QEvent::MouseMove, at, dock.mapToGlobal(at), Qt::NoButton,
+                                 Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(&dock, &move);
+                dock.repaint();
+            }), 1});
+            if (dock.hovered() < 0) {
+                std::fprintf(stderr, "perf-bench: source dock does not track hover\n");
+                return 1;
+            }
+            bool expanded = false;
+            results.append({"source dock Ctrl numbers + paint", medianMs(30, [&] {
+                dock.setExpanded(expanded = !expanded);
+                dock.repaint();
+            }), 2});
+        }
 
         // Activity bar: one progress report per parsed page plus its repaint
         // (and the 25 fps indeterminate frame) must stay far below a frame.

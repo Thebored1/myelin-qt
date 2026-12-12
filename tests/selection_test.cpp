@@ -13,6 +13,7 @@
 #include <QPdfWriter>
 #include <QScrollBar>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QThread>
 #include <QWheelEvent>
 
@@ -34,6 +35,7 @@ public:
     using PdfSelectionView::mouseDoubleClickEvent;
     using PdfSelectionView::mousePressEvent;
     using PdfSelectionView::mouseReleaseEvent;
+    using PdfSelectionView::mouseMoveEvent;
 };
 
 static QPointF viewportPoint(const PdfSelectionView &view, int page, const QPointF &pagePoint)
@@ -53,6 +55,7 @@ static void mouse(TestPdfView &view, QEvent::Type type, const QPointF &at,
                       modifiers);
     if (type == QEvent::MouseButtonPress) view.mousePressEvent(&event);
     else if (type == QEvent::MouseButtonDblClick) view.mouseDoubleClickEvent(&event);
+    else if (type == QEvent::MouseMove) view.mouseMoveEvent(&event);
     else view.mouseReleaseEvent(&event);
 }
 
@@ -90,6 +93,7 @@ int main(int argc, char **argv)
     TestPdfView view;
     view.resize(900, 1000);
     view.setDocument(&document);
+    view.setSourcePath(pdfPath); // pdfium hit-testing, as in the app
     view.setPageMode(QPdfView::PageMode::MultiPage);
     view.setZoomMode(QPdfView::ZoomMode::FitToWidth);
     view.show();
@@ -174,6 +178,57 @@ int main(int argc, char **argv)
     check(view.selectedText() == pageText.left(qMin(20, int(pageText.size()))),
           "triple-click selects the paragraph span");
 
+    // A click anywhere inside a word lands on it (QtPdf's own hit-test
+    // missed about 4 clicks in 5, between glyph strokes).
+    {
+        int probes = 0, hits = 0;
+        for (int i = 0; i < pageText.size(); ++i) {
+            if (!pageText.at(i).isLetter() || (i > 0 && pageText.at(i - 1).isLetter())) continue;
+            int e = i;
+            while (e < pageText.size() && pageText.at(e).isLetter()) ++e;
+            const QPdfSelection word = document.getSelectionAtIndex(0, i, e - i);
+            if (word.bounds().isEmpty()) continue;
+            const QRectF box = word.bounds().first().boundingRect();
+            for (int k = 1; k < 8; ++k) {
+                const int at = view.hitTest(0, QPointF(box.left() + box.width() * k / 8.0, box.center().y()));
+                ++probes;
+                if (at >= i && at < e) ++hits;
+            }
+        }
+        check(probes > 0 && hits * 100 >= probes * 95, "clicks inside words hit them");
+    }
+
+    // Double-click a word, keep the button down and drag: the selection
+    // grows a whole word at a time, forwards and backwards.
+    {
+        view.setParagraphCallback({});
+        const QPointF first = viewportPoint(view, 0, QPointF(60, 80));
+        const QPointF inParagraph = viewportPoint(view, 0, QPointF(185, 80));
+        mouse(view, QEvent::MouseButtonPress, first);
+        mouse(view, QEvent::MouseButtonRelease, first);
+        QTest::qWait(QApplication::doubleClickInterval() + 50); // not a triple-click
+        mouse(view, QEvent::MouseButtonPress, first);
+        mouse(view, QEvent::MouseButtonDblClick, first);
+        mouse(view, QEvent::MouseMove, inParagraph);
+        QApplication::processEvents(); // moves are resolved once per pass
+        mouse(view, QEvent::MouseButtonRelease, inParagraph);
+        const QString forward = view.selectedText();
+        check(forward.startsWith(QStringLiteral("First")) && forward.contains(QStringLiteral("paragraph")),
+              "PDF double-click drag extends forwards by whole words");
+
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const QPointF follows = viewportPoint(view, 0, QPointF(140, 100));
+        const QPointF second = viewportPoint(view, 0, QPointF(56, 100));
+        mouse(view, QEvent::MouseButtonPress, follows);
+        mouse(view, QEvent::MouseButtonDblClick, follows);
+        mouse(view, QEvent::MouseMove, second);
+        QApplication::processEvents();
+        mouse(view, QEvent::MouseButtonRelease, second);
+        const QString backward = view.selectedText();
+        check(backward.startsWith(QStringLiteral("Second")) && backward.contains(QStringLiteral("follows")),
+              "PDF double-click drag extends backwards by whole words");
+    }
+
     // Liquid: one highlight across two blocks paints and selects both, and
     // select-all is available from the same key sequence as the PDF view.
     QVector<SourceBlock> blocks;
@@ -235,6 +290,42 @@ int main(int argc, char **argv)
     }
     check(liquid.hasSelection() && liquid.selectionSpans().size() == 3,
           "liquid Ctrl+A selects every block");
+
+    // Liquid: double-click a word and drag, the selection grows by words.
+    {
+        QWidget *vp = liquid.viewport();
+        auto send = [&](QEvent::Type type, const QPointF &at) {
+            QMouseEvent event(type, at, vp->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, {});
+            QApplication::sendEvent(vp, &event);
+        };
+        // Find a row where both "Alpha" and "gamma" can be double-clicked.
+        QPointF alpha, gamma;
+        for (int y = 0; y < 120 && gamma.isNull(); y += 3) {
+            QPointF a, g;
+            for (int x = 0; x < 600; x += 4) {
+                send(QEvent::MouseButtonDblClick, QPointF(x, y));
+                send(QEvent::MouseButtonRelease, QPointF(x, y));
+                const QString word = liquid.selectedText();
+                if (word == QStringLiteral("Alpha") && a.isNull()) a = QPointF(x, y);
+                if (word == QStringLiteral("gamma") && g.isNull()) g = QPointF(x, y);
+            }
+            if (!a.isNull() && !g.isNull()) { alpha = a; gamma = g; }
+        }
+        check(!alpha.isNull() && !gamma.isNull(), "liquid words can be double-clicked");
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        send(QEvent::MouseButtonDblClick, alpha);
+        send(QEvent::MouseMove, gamma);
+        send(QEvent::MouseButtonRelease, gamma);
+        check(liquid.selectedText() == QStringLiteral("Alpha beta gamma"),
+              "liquid double-click drag selects whole words");
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        send(QEvent::MouseButtonDblClick, gamma);
+        send(QEvent::MouseMove, alpha + QPointF(4, 0));
+        send(QEvent::MouseButtonRelease, alpha + QPointF(4, 0));
+        check(liquid.selectedText() == QStringLiteral("Alpha beta gamma"),
+              "liquid double-click drag backwards selects whole words");
+    }
 
     liquid.resize(600, 60);
     QApplication::processEvents();

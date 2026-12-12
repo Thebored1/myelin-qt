@@ -1,4 +1,5 @@
 #include "sourcepane.h"
+#include "sourcedock.h"
 
 #include <QPdfDocument>
 #include <QPdfPageNavigator>
@@ -42,152 +43,6 @@ namespace {
 
 } // namespace
 
-DotBar::DotBar(QWidget *parent)
-    : QWidget(parent)
-{
-    setFixedHeight(22);
-    setMouseTracking(true);
-}
-
-void DotBar::setCount(int count)
-{
-    m_count = qMax(0, count);
-    if (m_current >= m_count) {
-        m_current = m_count - 1;
-    }
-    update();
-}
-
-void DotBar::setCurrent(int index)
-{
-    m_current = index;
-    update();
-}
-
-void DotBar::setLabels(const QVector<QString> &labels)
-{
-    m_labels = labels;
-    update();
-}
-
-void DotBar::setExpanded(bool expanded)
-{
-    if (m_expanded == expanded) {
-        return;
-    }
-    m_expanded = expanded;
-    update();
-}
-
-// Horizontal extent of each dot; the hovered one widens into a labelled pill
-// and the dots after it move right instead of being drawn over.
-static QVector<QPair<int, int>> dotSpans(const DotBar *bar, int count, int hovered,
-                                          const QVector<QString> &labels)
-{
-    QVector<QPair<int, int>> spans;
-    const QFontMetrics metrics(bar->font());
-    int x = 4;
-    for (int i = 0; i < count; ++i) {
-        int width = 12;
-        if (i == hovered && i < labels.size() && !labels.at(i).isEmpty()) {
-            width = metrics.horizontalAdvance(QStringLiteral("%1  %2").arg(i + 1).arg(labels.at(i))) + 20;
-        }
-        spans.append({x, width});
-        x += width + 4;
-    }
-    return spans;
-}
-
-int DotBar::indexAt(int x) const
-{
-    if (m_expanded && m_count > 0) {
-        const int segment = (width() - 8) / m_count;
-        const int index = segment > 0 ? (x - 4) / segment : -1;
-        return (index >= 0 && index < m_count) ? index : -1;
-    }
-    const auto spans = dotSpans(this, m_count, m_hovered, m_labels);
-    for (int i = 0; i < spans.size(); ++i) {
-        if (x >= spans[i].first - 2 && x < spans[i].first + spans[i].second + 2) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-void DotBar::paintEvent(QPaintEvent *)
-{
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-
-    if (m_expanded && m_count > 0) {
-        const int segment = qMax(24, (width() - 8) / m_count);
-        const QFontMetrics metrics(font());
-        for (int i = 0; i < m_count; ++i) {
-            const QRect rect(4 + i * segment, 2, segment - 3, height() - 4);
-            const bool active = (i == m_current);
-            painter.setPen(QPen(active ? palette().color(QPalette::Highlight)
-                                       : palette().color(QPalette::Mid), 1));
-            painter.setBrush(active ? palette().color(QPalette::Highlight)
-                                     : palette().color(QPalette::Window));
-            painter.drawRoundedRect(rect, 6, 6);
-            const QString name = i < m_labels.size() ? m_labels.at(i) : QString();
-            painter.setPen(active ? palette().color(QPalette::HighlightedText)
-                                   : palette().color(QPalette::Text));
-            painter.drawText(rect.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                             metrics.elidedText(QStringLiteral("%1  %2").arg(i + 1).arg(name),
-                                                Qt::ElideRight, rect.width() - 8));
-        }
-        return;
-    }
-
-    const auto spans = dotSpans(this, m_count, m_hovered, m_labels);
-    const int y = height() / 2;
-    for (int i = 0; i < m_count; ++i) {
-        const auto [x, w] = spans.at(i);
-        const bool active = (i == m_current);
-        if (w > 12) {
-            const QRect pill(x, 2, w, height() - 4);
-            painter.setPen(QPen(palette().color(QPalette::Highlight), 1));
-            painter.setBrush(palette().color(QPalette::Window));
-            painter.drawRoundedRect(pill, pill.height() / 2.0, pill.height() / 2.0);
-            painter.setPen(palette().color(QPalette::Text));
-            painter.drawText(pill.adjusted(10, 0, -6, 0), Qt::AlignVCenter | Qt::AlignLeft,
-                             QStringLiteral("%1  %2").arg(i + 1).arg(m_labels.at(i)));
-        } else {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(active ? palette().color(QPalette::Highlight)
-                                     : palette().color(QPalette::Mid));
-            const int radius = active ? 5 : 4;
-            painter.drawEllipse(QPoint(x + 6, y), radius, radius);
-        }
-    }
-}
-
-void DotBar::mousePressEvent(QMouseEvent *event)
-{
-    const int index = indexAt(static_cast<int>(event->position().x()));
-    if (index >= 0) {
-        emit clicked(index);
-    }
-}
-
-void DotBar::mouseMoveEvent(QMouseEvent *event)
-{
-    const int index = indexAt(static_cast<int>(event->position().x()));
-    if (index != m_hovered) {
-        m_hovered = index;
-        update();
-    }
-}
-
-void DotBar::leaveEvent(QEvent *)
-{
-    if (m_hovered >= 0) {
-        m_hovered = -1;
-        update();
-    }
-}
-
 SourcePane::SourcePane(QWidget *parent)
     : QWidget(parent)
     , m_pdfView(new PdfSelectionView(this))
@@ -195,7 +50,7 @@ SourcePane::SourcePane(QWidget *parent)
     , m_plainView(new QPlainTextEdit(this))
     , m_liquidView(new LiquidView(this))
     , m_stack(new QStackedWidget(this))
-    , m_dots(new DotBar(this))
+    , m_dock(new SourceDock(this))
     , m_addButton(new QPushButton(QStringLiteral("+ Source"), this))
     , m_removeButton(new QPushButton(QStringLiteral("Remove"), this))
     , m_pinButton(new QPushButton(QStringLiteral("Pin quote"), this))
@@ -300,12 +155,11 @@ SourcePane::SourcePane(QWidget *parent)
     auto *buttons = new QHBoxLayout(header);
     buttons->setContentsMargins(8, 6, 8, 6);
     buttons->setSpacing(4);
-    // One tab per attached document, like the reference's chat tabs.
+    // The open source's name (switching is done from the dock below).
     m_tabs = new QHBoxLayout;
     m_tabs->setContentsMargins(0, 0, 0, 0);
     m_tabs->setSpacing(2);
-    buttons->addLayout(m_tabs);
-    buttons->addStretch(1);
+    buttons->addLayout(m_tabs, 1); // the name takes the room the buttons leave
     m_liquidButton = new QPushButton(tr("Liquid"), this);
     m_liquidButton->setObjectName(QStringLiteral("Ghost"));
     m_liquidButton->setCheckable(true);
@@ -316,7 +170,7 @@ SourcePane::SourcePane(QWidget *parent)
     buttons->addWidget(m_removeButton);
 
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 8);
+    layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(6);
     layout->addWidget(header);
     auto *statusRow = new QHBoxLayout;
@@ -324,8 +178,13 @@ SourcePane::SourcePane(QWidget *parent)
     statusRow->addWidget(m_statusLabel);
     layout->addLayout(statusRow);
     layout->addWidget(m_stack, 1);
-    m_dots->setContentsMargins(8, 0, 8, 0);
-    layout->addWidget(m_dots);
+    // The dock floats over the bottom edge of the view (not in the layout),
+    // so the source keeps its full height.
+    m_dock->hide();
+    connect(m_dock, &SourceDock::geometryWanted, this, &SourcePane::placeDock);
+    connect(m_dock, &SourceDock::infoRequested, this, [this](int i) {
+        if (i >= 0 && i < m_paths.size()) emit sourceInfoRequested(m_paths.at(i));
+    });
 
     auto *addMenu = new QMenu(this);
     m_addMenu = addMenu;
@@ -337,7 +196,7 @@ SourcePane::SourcePane(QWidget *parent)
     });
     connect(m_removeButton, &QPushButton::clicked, this, &SourcePane::removeCurrent);
     connect(m_pinButton, &QPushButton::clicked, this, &SourcePane::pinQuote);
-    connect(m_dots, &DotBar::clicked, this, &SourcePane::select);
+    connect(m_dock, &SourceDock::clicked, this, &SourcePane::select);
     connect(m_liquidButton, &QPushButton::toggled, this, &SourcePane::setLiquidMode);
     connect(m_liquidView, &LiquidView::pinRequested, this, &SourcePane::pinQuote);
     connect(m_liquidView, &LiquidView::transientCleared, this, [this] {
@@ -686,14 +545,16 @@ class ElidedTab : public QPushButton
 public:
     ElidedTab(const QString &label, QWidget *parent) : QPushButton(parent), m_label(label)
     {
-        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        // Up to its full name, shrinking (with an ellipsis) only when the
+        // header runs out of room.
+        setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
         setText(m_label);
     }
     QSize sizeHint() const override
     {
         const QSize base = QPushButton::sizeHint();
         const int full = fontMetrics().horizontalAdvance(m_label) + 24;
-        return QSize(qMin(full, 240), base.height());
+        return QSize(full, base.height());
     }
     QSize minimumSizeHint() const override { return QSize(48, QPushButton::sizeHint().height()); }
 
@@ -724,13 +585,16 @@ void SourcePane::rebuildTabs()
         delete item->widget();
         delete item;
     }
+    updateDock();
     if (m_paths.isEmpty()) {
         auto *empty = new QLabel(m_hasNote ? tr("No sources") : tr("Sources"), this);
         empty->setObjectName(QStringLiteral("TabChipIdle"));
         m_tabs->addWidget(empty);
         return;
     }
-    for (int i = 0; i < m_paths.size(); ++i) {
+    // Only the open source is named here.
+    {
+        const int i = qBound(0, m_index, int(m_paths.size()) - 1);
         const QString title = m_sourceTitles.value(m_paths.at(i));
         const QString name = title.isEmpty() ? QFileInfo(m_paths.at(i)).completeBaseName() : title;
         auto *tab = new ElidedTab(name, this);
@@ -750,19 +614,53 @@ void SourcePane::rebuildTabs()
         tab->setCursor(Qt::PointingHandCursor);
         connect(tab, &QPushButton::clicked, this, [this, i] { select(i); });
         m_tabs->addWidget(tab);
+        m_tabs->addStretch(1);
     }
+}
+
+void SourcePane::updateDock()
+{
+    QVector<QString> names;
+    QVector<QString> details;
+    QVector<QString> kinds;
+    names.reserve(m_paths.size());
+    for (const QString &path : std::as_const(m_paths)) {
+        const QFileInfo info(path);
+        const QString title = m_sourceTitles.value(path);
+        names.append(title.isEmpty() ? info.completeBaseName() : title);
+        details.append(m_sourceLabels.value(path, tr("Local file")));
+        const QString suffix = info.suffix().toLower();
+        kinds.append(suffix == QLatin1String("htm") ? QStringLiteral("html")
+                     : suffix == QLatin1String("markdown") ? QStringLiteral("md")
+                                                           : suffix);
+    }
+    m_dock->setDetails(details);
+    m_dock->setKinds(kinds);
+    m_dock->setNames(names);
+    m_dock->setCurrent(m_index);
+    m_dock->setVisible(!m_paths.isEmpty());
+    placeDock();
+}
+
+void SourcePane::placeDock()
+{
+    // Anchored at the left: a hovered dot widens to the right, so it never
+    // slides out from under the pointer.
+    const int left = 10;
+    const int w = m_dock->preferredWidth(width() - 2 * left);
+    m_dock->setGeometry(left, height() - SourceDock::kHeight, w, SourceDock::kHeight);
+    m_dock->raise();
+}
+
+void SourcePane::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    placeDock();
 }
 
 void SourcePane::setDocuments(const QVector<QString> &paths)
 {
     m_paths = paths;
-    m_dots->setCount(paths.size());
-
-    QVector<QString> labels;
-    for (const QString &path : paths) {
-        labels.append(QFileInfo(path).fileName());
-    }
-    m_dots->setLabels(labels);
 
     if (m_index >= paths.size()) {
         m_index = paths.size() - 1;
@@ -781,7 +679,6 @@ void SourcePane::setDocuments(const QVector<QString> &paths)
     m_addButton->setVisible(true);
     m_removeButton->setVisible(hasDocuments);
     m_pinButton->hide(); // pinning lives in the PDF's right-click menu
-    m_dots->setVisible(hasDocuments);
     m_statusLabel->setVisible(hasDocuments && !m_statusLabel->text().isEmpty());
     if (!hasDocuments) {
         m_statusLabel->clear();
@@ -913,7 +810,7 @@ void SourcePane::select(int index)
     }
     const bool changed = (index != m_index);
     m_index = index;
-    m_dots->setCurrent(index);
+    m_dock->setCurrent(index);
     if (changed) {
         rebuildTabs();
     }
@@ -933,6 +830,7 @@ void SourcePane::select(int index)
             m_pageTexts.clear();
             m_pdfDocument = pdfDocumentFor(path, stamp);
             m_pdfView->setDocument(m_pdfDocument);
+            m_pdfView->setSourcePath(path);
         }
         m_liquidView->setPdfDocument(m_pdfDocument);
         if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
@@ -1017,7 +915,7 @@ void SourcePane::jumpToPage(int page)
 
 void SourcePane::setSourcesExpanded(bool expanded)
 {
-    m_dots->setExpanded(expanded && !m_paths.isEmpty());
+    m_dock->setExpanded(expanded && !m_paths.isEmpty());
 }
 QByteArray SourcePane::shaFor(const QString &path)
 {
@@ -1423,8 +1321,9 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
     QColor color;
     switch (status) {
     case AnchorStatus::Exact:
-        m_statusLabel->show(), m_statusLabel->setText(tr("Verified — byte-identical source, characters match at p.%1")
-                                   .arg(anchor.page + 1));
+        // All is well: say nothing (the green mark on the page is enough).
+        m_statusLabel->clear();
+        m_statusLabel->hide();
         color = Theme::Success; color.setAlpha(120);
         break;
     case AnchorStatus::Relocated:

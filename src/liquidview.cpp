@@ -986,6 +986,7 @@ void LiquidView::mousePressEvent(QMouseEvent *event)
         event->accept();
         return;
     }
+    m_wordMode = false;
     if (event->modifiers() & Qt::ShiftModifier && m_selAnchorBlock >= 0) {
         setSelection(m_selAnchorBlock, m_selAnchorOffset, block, offset);
     } else {
@@ -1008,9 +1009,14 @@ void LiquidView::mouseDoubleClickEvent(QMouseEvent *event)
     int end = start;
     while (start > 0 && wordChar(text.at(start - 1))) --start;
     while (end < text.size() && wordChar(text.at(end))) ++end;
-    m_selecting = false;
     m_lastDoubleClick = QDateTime::currentMSecsSinceEpoch();
     setSelection(block, start, block, end);
+    // Keep the button held and drag: the selection grows word by word.
+    m_selecting = true;
+    m_wordMode = true;
+    m_wordBlock = block;
+    m_wordStart = start;
+    m_wordEnd = end;
     event->accept();
 }
 
@@ -1026,8 +1032,26 @@ void LiquidView::mouseMoveEvent(QMouseEvent *event)
         verticalScrollBar()->setValue(verticalScrollBar()->value() + 20);
     }
     int block = -1, offset = 0;
-    if (positionAt(event->position(), &block, &offset)
-        && (block != m_selFocusBlock || offset != m_selFocusOffset)) {
+    if (!positionAt(event->position(), &block, &offset)) {
+        event->accept();
+        return;
+    }
+    if (m_wordMode && !isVisual(block)) {
+        // Snap to whole words, keeping the double-clicked word selected.
+        const QString &text = m_blocks.at(block).text;
+        const bool forward = block > m_wordBlock || (block == m_wordBlock && offset >= m_wordStart);
+        int anchor = forward ? m_wordStart : m_wordEnd;
+        int focus = qBound(0, offset, int(text.size()));
+        if (forward) {
+            while (focus < text.size() && wordChar(text.at(focus))) ++focus;
+            if (block == m_wordBlock) focus = qMax(focus, m_wordEnd);
+        } else {
+            while (focus > 0 && wordChar(text.at(focus - 1))) --focus;
+        }
+        if (block != m_selFocusBlock || focus != m_selFocusOffset || anchor != m_selAnchorOffset) {
+            setSelection(m_wordBlock, anchor, block, focus);
+        }
+    } else if (block != m_selFocusBlock || offset != m_selFocusOffset) {
         setSelection(m_selAnchorBlock, m_selAnchorOffset, block, offset);
     }
     event->accept();
@@ -1037,6 +1061,7 @@ void LiquidView::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton && m_selecting) {
         m_selecting = false;
+        m_wordMode = false;
         event->accept();
         return;
     }

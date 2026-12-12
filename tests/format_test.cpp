@@ -1,5 +1,6 @@
 #include "markdowneditor.h"
 #include "theme.h"
+#include "windowchrome.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QFontMetricsF>
@@ -209,4 +210,18 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
        ++bad; } }
    if(bad) fails++;
    printf("%s partial re-render matches a full rebuild (%d of %d checks differ)%s%s\n", bad?"FAIL":"ok  ", bad, int(2*probes.size()*probes.size()), bad?"\n      ":"", bad?qPrintable(detail):""); }
+ { // Window buttons follow the desktop's own order.
+   using WindowChrome::Button; using L=QVector<Button>;
+   const Button m=Button::Minimize, x=Button::Maximize, c=Button::Close;
+   auto same=[](const WindowChrome::ButtonLayout&a,const L&l,const L&r){ return a.left==l && a.right==r; };
+   const bool ok = same(WindowChrome::parseXfce("O|SHMC"),{},{m,x,c})
+       && same(WindowChrome::parseXfce("CHM|O"),{c,m,x},{})
+       && same(WindowChrome::parseXfce("HMC"),{},{m,x,c})
+       && same(WindowChrome::parseGnome("appmenu:minimize,maximize,close"),{},{m,x,c})
+       && same(WindowChrome::parseGnome("close,minimize,maximize:"),{c,m,x},{})
+       && same(WindowChrome::parseGnome("appmenu:close"),{},{c})
+       && same(WindowChrome::parseKde("MS","HIAX"),{},{m,x,c})
+       && same(WindowChrome::parseKde("XIA",""),{c,m,x},{});
+   if(!ok) fails++;
+   printf("%s window buttons follow XFCE / GNOME / KDE order\n", ok?"ok  ":"FAIL"); }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

@@ -12,6 +12,7 @@
 #include "notestore.h"
 #include "sourcepane.h"
 #include "theme.h"
+#include "windowchrome.h"
 
 #include <QAction>
 #include <QFrame>
@@ -186,7 +187,7 @@ void MainWindow::buildUi()
     auto *topBar = new QWidget(canvas);
     topBar->setObjectName(QStringLiteral("TopBar"));
     topBar->setAttribute(Qt::WA_StyledBackground, true);
-    topBar->setFixedHeight(44);
+    topBar->setFixedHeight(40);
     auto *top = new QHBoxLayout(topBar);
     top->setContentsMargins(14, 0, 10, 0);
     top->setSpacing(6);
@@ -204,10 +205,9 @@ void MainWindow::buildUi()
     top->addWidget(settingsButton);
     top->addWidget(helpButton);
     top->addStretch(1);
-    m_newButton = new QPushButton(tr("+  New note"), topBar);
-    m_newButton->setObjectName(QStringLiteral("Primary"));
-    m_newButton->setCursor(Qt::PointingHandCursor);
-    top->addWidget(m_newButton);
+    // The top bar is the window's title bar (VS Code style): window buttons
+    // where the OS puts them, native traffic lights on macOS.
+    WindowChrome::install(this, topBar, top);
     canvasLayout->addWidget(topBar);
 
     auto *splitter = new QSplitter(Qt::Horizontal, canvas);
@@ -235,6 +235,11 @@ void MainWindow::buildUi()
     notesChip->setObjectName(QStringLiteral("TabChip"));
     sideHeader->addWidget(notesChip);
     sideHeader->addStretch(1);
+    m_newButton = new QPushButton(tr("+ New"), sidebar);
+    m_newButton->setObjectName(QStringLiteral("Primary"));
+    m_newButton->setCursor(Qt::PointingHandCursor);
+    m_newButton->setToolTip(tr("New note (Ctrl+N)"));
+    sideHeader->addWidget(m_newButton);
     m_deleteButton = ghost(tr("Delete"), sidebar, tr("Delete the selected note"));
     m_deleteButton->setObjectName(QStringLiteral("Ghost"));
     sideHeader->addWidget(m_deleteButton);
