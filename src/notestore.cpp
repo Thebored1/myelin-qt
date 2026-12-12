@@ -49,14 +49,16 @@ Note NoteStore::createNote()
     return note;
 }
 
-bool NoteStore::save(Note note)
+bool NoteStore::save(Note note, bool touch)
 {
     const int index = indexOf(note.id);
     if (index < 0) {
         return false;
     }
 
-    note.modified = QDateTime::currentDateTime();
+    if (touch) {
+        note.modified = QDateTime::currentDateTime();
+    }
 
     QSaveFile file(filePath(note.id));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {

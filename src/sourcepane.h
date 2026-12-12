@@ -72,12 +72,14 @@ public:
     void setKnownAnchors(const QVector<Anchor> &anchors);
     // Background: delete superseded blocks no anchor in `referenced` uses.
     void pruneBlocks(const QSet<QByteArray> &referenced);
+    // Background: find the block of anchors pinned before blocks existed.
+    void assignBlocks(const QVector<BlockAssignment> &assignments);
     // Short labels ("arXiv 2301.01234") shown in tab tooltips.
     void setSourceLabels(const QHash<QString, QString> &labels);
     // Paper titles (from OpenAlex / the identifier dialog) shown on the tabs
     // instead of file names when known.
     void setSourceTitles(const QHash<QString, QString> &titles);
-    // Anchors whose [[anchor:N]] token is still in the note (0-based). Only
+    // Anchors whose anchor:ID link is still in the note (by position). Only
     // these are highlighted; deleting the token removes the highlight.
     void setReferencedAnchors(const QVector<bool> &referenced);
     // Turns a picked file into the note's private copy (empty = failed).
@@ -105,6 +107,12 @@ public slots:
 
 signals:
     void documentsChanged(const QVector<QString> &paths);
+    void blocksAssigned(const QVector<BlockAssignment> &assigned);
+    // A document's active blocks are in the store (after extraction).
+    void documentBlocksReady(const QByteArray &docSha);
+    // Block extraction progress for any source (pages done / total) and its end.
+    void blockProgress(const QString &path, int done, int total);
+    void blockWorkFinished(const QString &path);
     void currentChanged(int index);
     // A selection may cross blocks/pages: one signal, one note save, one
     // editor reload (a Ctrl+A quote must not do this per paragraph).
@@ -162,7 +170,6 @@ private:
     bool m_paragraphHighlightActive = false;
     LiquidView *m_liquidView = nullptr;
     SourceBlockIndex *m_blockIndex = nullptr;
-    SourceBlockStore *m_blockStore = nullptr;
     QPushButton *m_liquidButton = nullptr;
     bool m_liquidMode = false;
     QString m_blockPath;
@@ -173,9 +180,6 @@ private:
     // per query): id -> index, page -> indices sorted by textStart.
     QHash<QByteArray, int> m_blockIndexById;
     QHash<int, QVector<int>> m_blocksByPage;
-    // Retired blocks read for lazy migration, cached (anchor taps re-read).
-    mutable QHash<QByteArray, SourceBlock> m_legacyBlocks;
-    const SourceBlock *legacyBlock(const QByteArray &id) const;
     // What the liquid view should highlight once its blocks are loaded.
     struct LiquidTarget
     {
@@ -185,6 +189,9 @@ private:
         QByteArray blockId;
         int blockStart = -1;
         int blockEnd = -1;
+        // The pinned characters. A block span is used only if its slice is
+        // exactly this: a position without its quote is a guess.
+        QString quote;
         QColor color;
         bool transient = false;
         bool select = false;
@@ -198,7 +205,7 @@ private:
     // One anchor per text block the span covers ("one anchor = one span");
     // a single legacy anchor when the blocks are not known.
     QVector<Anchor> anchorsForSpan(const QString &pageText, int page, int start, int end,
-                                   const QByteArray &sha, quint32 version, const QString &path) const;
+                                   const QByteArray &sha, const QString &path) const;
     void requestBlocksForCurrent();
     void prefetchBlocksForCurrent();
     void pinLiquidSelection();

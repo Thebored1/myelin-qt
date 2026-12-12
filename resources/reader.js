@@ -106,10 +106,23 @@
     span.className = cls;
     span.textContent = sentence;
     $('v-status').appendChild(span);
-    $('v-status').title = `Author's copy sha256 ${a.source_sha256} · version ${a.source_version}`;
+    $('v-status').title = `Author's copy sha256 ${a.source_sha256}`;
 
     const body = $('v-body');
     body.innerHTML = '';
+    // The quote on its page, rendered from the bundled author's copy at
+    // export, only after its characters were found at their offsets.
+    if (a.crop) {
+      const fig = document.createElement('figure');
+      fig.className = 'crop';
+      const img = document.createElement('img');
+      img.src = a.crop;
+      img.alt = `The quote highlighted on page ${a.page + 1} of the author's copy`;
+      const cap = document.createElement('figcaption');
+      cap.textContent = `Highlighted on p. ${a.page + 1} of the bundled copy.`;
+      fig.append(img, cap);
+      body.appendChild(fig);
+    }
     const page = `#page=${a.page + 1}`;
     const embed = entry.viewUrl || a.source_uri || pdfUrl(s);
     if (embed) {

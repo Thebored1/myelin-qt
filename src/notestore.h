@@ -17,7 +17,8 @@ public:
     const Note *note(const QString &id) const;
 
     Note createNote();
-    bool save(Note note);
+    // touch=false keeps `modified` (bookkeeping, not an edit by the user).
+    bool save(Note note, bool touch = true);
     bool remove(const QString &id);
 
     // Each note owns private copies of its sources in <notes>/<id>/sources.

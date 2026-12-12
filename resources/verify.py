@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Run the Myelin anchor resolution ladder against the bundled sources.
 
-Same struct, same ladder as the desktop app:
-  1. hash matches and the characters at the offsets match -> verified
+Same struct, same ladder as the desktop app. A position is never trusted
+on its own: every rung checks the quote's characters.
+  0. hash matches and the block span (block row + intra-block offsets)
+     holds the quote -> verified
+  1. hash matches and the characters at the page offsets match -> verified
   2. hash differs, exact text found once (or once in context) -> relocated
   3. several matches, no disambiguating context -> ambiguous
   4. text absent -> broken
@@ -39,42 +42,77 @@ def pages_of(path):
             return [f.read()]
     return None  # HTML/EPUB text depends on the desktop renderer
 
+# Characters PDF text engines disagree on (pdfium builds differ: QtPdf's
+# own, pypdfium2's): soft-hyphen markers and control codes. Dropped only for
+# the tolerant search, never for the exact rungs.
+_NOISE = {'\ufffe', '\x01', '\x02', '\x03'}
+
+def _norm(t):
+    keep = [i for i, ch in enumerate(t) if ch not in _NOISE]
+    return ''.join(t[i] for i in keep), keep
+
 def resolve(a, pages, current_sha):
+    """Returns (status, anchor, how). Every rung checks the quote itself."""
     text, page = a['text'], a['page']
     if not text:
-        return 'broken', a
+        return 'broken', a, 'empty quote'
     hash_ok = current_sha == a['source_sha256']
     if pages is None:
-        return ('verified' if hash_ok else 'unchecked'), a
+        # No text engine: an identical file is not a checked quote.
+        return ('identical' if hash_ok else 'unchecked'), a, 'quote not checked'
+    block = a.get('block')
+    if hash_ok and block and block['page'] < len(pages):
+        at = block['text_start'] + a['block_start']
+        if pages[block['page']][at:block['text_start'] + a['block_end']] == text:
+            return 'verified', dict(a, page=block['page'], start=at, end=at + len(text)), 'block'
     if hash_ok and page < len(pages) and pages[page][a['start']:a['end']] == text:
-        return 'verified', a
-    def find(p):
-        t, at, out = pages[p], t_find(pages[p], text, 0), []
-        while at >= 0:
-            out.append((p, at)); at = t_find(t, text, at + 1)
-        return out
-    cands = find(page) if page < len(pages) else []
-    if not cands:
-        for p in range(len(pages)):
-            if p != page:
-                cands += find(p)
-    if not cands:
-        return 'broken', a
-    if len(cands) > 1:
-        ctx = [(p, at) for p, at in cands
-               if pages[p][:at].endswith(a['prefix'])
-               and pages[p][at + len(text):].startswith(a['suffix'])]
-        if len(ctx) != 1:
-            return 'ambiguous', a
-        cands = ctx
-    p, at = cands[0]
-    moved = dict(a, page=p, start=at, end=at + len(text))
-    if hash_ok and p == page and at == a['start']:
-        return 'verified', moved
-    return 'relocated', moved
+        return 'verified', a, 'offsets'
 
-def t_find(t, s, start):
-    return t.find(s, start)
+    def find(t, s):
+        out, at = [], t.find(s)
+        while at >= 0:
+            out.append(at); at = t.find(s, at + 1)
+        return out
+
+    def locate(normalized):
+        """Candidates as (page, start, end) in raw page coordinates."""
+        q = _norm(text)[0] if normalized else text
+        if not q:
+            return []
+        order = ([page] if page < len(pages) else []) + [p for p in range(len(pages)) if p != page]
+        for p in order:  # the anchor's own page first
+            t, keep = _norm(pages[p]) if normalized else (pages[p], None)
+            hits = []
+            for at in find(t, q):
+                if keep is None:
+                    hits.append((p, at, at + len(q)))
+                else:
+                    hits.append((p, keep[at], keep[at + len(q) - 1] + 1))
+            if hits:
+                return hits
+        return []
+
+    for normalized in (False, True):
+        cands = locate(normalized)
+        if not cands:
+            continue
+        if len(cands) > 1:
+            ctx = [c for c in cands
+                   if pages[c[0]][:c[1]].endswith(a['prefix'])
+                   and pages[c[0]][c[2]:].startswith(a['suffix'])]
+            if len(ctx) != 1:
+                return 'ambiguous', a, f'{len(cands)} matches'
+            cands = ctx
+        p, s0, e0 = cands[0]
+        moved = dict(a, page=p, start=s0, end=e0)
+        how = 'text engine differs' if normalized else (
+            'offsets shifted by the text engine' if (p == page and s0 != a['start']) else 'search')
+        if hash_ok and p == page:
+            # Identical file and the quote is on its page: the offset
+            # difference is the text engine's, not the document's.
+            return 'verified', moved, how
+        return 'relocated', moved, how
+    return 'broken', a, 'quote not found'
 
 def main():
     anchors = json.load(open(os.path.join(HERE, 'anchors.json'), encoding='utf-8'))
@@ -84,7 +122,7 @@ def main():
         if os.path.isfile(arg):
             supplied[sha256(arg)] = arg
     worst = 0
-    rank = {'verified': 0, 'relocated': 1, 'unchecked': 1, 'unverified': 1,
+    rank = {'verified': 0, 'relocated': 1, 'identical': 1, 'unchecked': 1, 'unverified': 1,
             'ambiguous': 2, 'broken': 3}
     for i, a in enumerate(anchors, 1):
         if a is None:
@@ -100,10 +138,12 @@ def main():
             status, note = 'unverified', (f"no file here; hash is of the author's copy. "
                                           f"Get {where} and pass it as an argument")
         else:
-            status, a = resolve(a, pages_of(path), sha256(path))
-            note = origin
+            status, a, how = resolve(a, pages_of(path), sha256(path))
+            note = f"{origin}; {how}"
+            if status == 'identical':
+                note += " (pip install pypdfium2)"
         worst = max(worst, rank[status])
-        print(f"{i:3}: {status.upper():10} p.{a['page'] + 1} [{a['start']}-{a['end']}] "
+        print(f"{a.get('id', i):>6}: {status.upper():10} p.{a['page'] + 1} [{a['start']}-{a['end']}] "
               f"{where}  {a['text'][:50]!r}\n       {note}")
     sys.exit(worst if worst >= 2 else 0)
 

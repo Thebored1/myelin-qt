@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "markdowneditor.h"
+#include "activitybar.h"
 #include "exporter.h"
 #include "paperfetch.h"
 #include "paragraphindex.h"
@@ -97,6 +98,15 @@ MainWindow::MainWindow(QWidget *parent)
                                           m_useGpuModel, this);
     }
 
+    // One-time upgrade of older notes: numbered anchor links (anchor:N)
+    // become stable IDs (anchor:ID). Bookkeeping, so `modified` is kept.
+    {
+        const QVector<Note> notes = m_store->notes();
+        for (Note note : notes) {
+            if (Note::migrateToAnchorIds(note)) m_store->save(note, false);
+        }
+    }
+
     buildUi();
     connectSignals();
     refreshList();
@@ -122,6 +132,7 @@ MainWindow::MainWindow(QWidget *parent)
         }
     }
     m_sources->pruneBlocks(referencedBlocks);
+    requestBlockAssignments();
 
     statusBar()->hide();
 }
@@ -294,6 +305,9 @@ void MainWindow::buildUi()
     m_status->setObjectName(QStringLiteral("StatusMono"));
     footer->addWidget(m_status);
     footer->addStretch(1);
+    m_activity = new ActivityBar(editor);
+    footer->addWidget(m_activity);
+    footer->addSpacing(10);
     auto *autosave = new QLabel(tr("AUTOSAVE"), editor);
     autosave->setObjectName(QStringLiteral("Pill"));
     footer->addWidget(autosave);
@@ -343,6 +357,41 @@ void MainWindow::connectSignals()
     connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
     connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
     connect(m_sources, &SourcePane::quotesPinned, this, &MainWindow::onQuotesPinned);
+    connect(m_sources, &SourcePane::blocksAssigned, this, &MainWindow::onBlocksAssigned);
+    // Background work shows in the footer so slow (CPU-only) runs never
+    // look stuck. Keys are per source so parallel files show separately.
+    connect(m_sources, &SourcePane::blockProgress, this,
+            [this](const QString &path, int done, int total) {
+                m_activity->setJob(QStringLiteral("blocks:") + path,
+                                   tr("Parsing %1").arg(QFileInfo(path).fileName()), done, total);
+            });
+    connect(m_sources, &SourcePane::blockWorkFinished, this, [this](const QString &path) {
+        m_activity->finishJob(QStringLiteral("blocks:") + path);
+    });
+    connect(m_index, &SearchIndex::sourceProgress, this,
+            [this](const QString &path, int done, int total) {
+                m_activity->setJob(QStringLiteral("fts:") + path,
+                                   tr("Indexing %1").arg(QFileInfo(path).fileName()), done, total);
+            });
+    connect(m_index, &SearchIndex::sourceFinished, this, [this](const QString &path) {
+        m_activity->finishJob(QStringLiteral("fts:") + path);
+    });
+    if (m_paragraphs) {
+        connect(m_paragraphs, &ParagraphIndex::statusChanged, this,
+                [this](ParagraphStatus status, const QString &message, int done, int total) {
+                    const QString key = QStringLiteral("semantic");
+                    if (status == ParagraphStatus::Starting || status == ParagraphStatus::Indexing) {
+                        QString label = message;
+                        if (label.endsWith(QStringLiteral("…"))) label.chop(1);
+                        m_activity->setJob(key, label, done, total);
+                    } else {
+                        m_activity->finishJob(key);
+                    }
+                });
+    }
+    connect(m_sources, &SourcePane::documentBlocksReady, this, [this](const QByteArray &sha) {
+        if (m_unassignedShas.contains(sha)) requestBlockAssignments(sha);
+    });
     connect(m_sources, &SourcePane::sourceInfoRequested, this, &MainWindow::editSourceInfo);
     connect(m_sources, &SourcePane::addArxivRequested, this, &MainWindow::addSourceByArxiv);
     connect(m_sources, &SourcePane::addDoiRequested, this, &MainWindow::addSourceByDoi);
@@ -545,7 +594,7 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
             path = imported;
             migrated = true;
         }
-        if (Note::migrateAnchorTokens(copy.body, copy.anchors)) {
+        if (Note::migrateToAnchorIds(copy)) {
             migrated = true;
         }
         if (migrated) {
@@ -555,7 +604,7 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         m_title->setText(note->title);
         m_title->setCursorPosition(0); // show the start of long titles
         m_sources->setKnownAnchors(note->anchors);
-        m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors.size()));
+        m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
         pushSourceLabels(*note);
         m_sources->loadNoteDocuments(note->documents, true);
         m_body->setMarkdownSource(note->body);
@@ -596,7 +645,7 @@ void MainWindow::onEditorChanged()
     m_saveTimer->start();
     if (const Note *note = m_store->note(m_currentId)) {
         m_sources->setReferencedAnchors(
-            Note::referencedAnchors(m_body->markdownSource(), note->anchors.size()));
+            Note::referencedAnchors(m_body->markdownSource(), note->anchors));
     }
 }
 
@@ -1213,18 +1262,19 @@ void MainWindow::insertCitation(const ParagraphHit &hit)
 
     Note note = *m_store->note(m_currentId);
     note.title = m_title->text();
-    note.anchors.append(anchor);
-    const int number = int(note.anchors.size());
+    Anchor cited = anchor;
+    cited.id = Note::newAnchorId(note.anchors);
+    note.anchors.append(cited);
     // The palette never moved the editor cursor, so this lands at the spot
     // Ctrl+K was pressed on.
-    m_body->insertMarkdownAtCursor(Note::anchorLink(number, anchor.text));
+    m_body->insertMarkdownAtCursor(Note::anchorLink(cited.id, cited.text));
     note.body = m_body->markdownSource();
     note.modified = QDateTime::currentDateTime();
     m_store->save(note);
     m_body->setFocus();
     m_sources->setKnownAnchors(note.anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
-    m_status->setText(tr("Anchor %1 inserted at the cursor").arg(number));
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+    m_status->setText(tr("Quote inserted at the cursor"));
 }
 
 QWidget *MainWindow::buildFormatBar(QWidget *parent)
@@ -1465,55 +1515,89 @@ void MainWindow::refreshFormatBar()
     }
 }
 
+void MainWindow::requestBlockAssignments(const QByteArray &onlySha)
+{
+    QVector<BlockAssignment> requests;
+    if (onlySha.isEmpty()) m_unassignedShas.clear();
+    for (const Note &note : m_store->notes()) {
+        for (int i = 0; i < note.anchors.size(); ++i) {
+            const Anchor &anchor = note.anchors.at(i);
+            if (!anchor.blockId.isEmpty() || anchor.sourceSha256.size() != 32) continue;
+            if (!onlySha.isEmpty() && anchor.sourceSha256 != onlySha) continue;
+            m_unassignedShas.insert(anchor.sourceSha256);
+            BlockAssignment request;
+            request.noteId = note.id;
+            request.index = i;
+            request.docSha = anchor.sourceSha256;
+            request.page = anchor.page;
+            request.start = int(anchor.start);
+            request.end = int(anchor.end);
+            request.text = anchor.text;
+            requests.append(request);
+        }
+    }
+    if (!requests.isEmpty()) m_sources->assignBlocks(requests);
+}
+
+void MainWindow::onBlocksAssigned(const QVector<BlockAssignment> &assigned)
+{
+    QHash<QString, QVector<BlockAssignment>> byNote;
+    for (const BlockAssignment &a : assigned) byNote[a.noteId].append(a);
+    int linked = 0;
+    for (auto it = byNote.cbegin(); it != byNote.cend(); ++it) {
+        if (it.key() == m_currentId) flushPendingSave(); // keep typed edits
+        const Note *stored = m_store->note(it.key());
+        if (!stored) continue;
+        Note note = *stored;
+        int changed = 0;
+        for (const BlockAssignment &a : it.value()) {
+            if (a.index < 0 || a.index >= note.anchors.size()) continue;
+            Anchor &anchor = note.anchors[a.index];
+            // Only the anchor the request was made for, still unassigned.
+            if (!anchor.blockId.isEmpty() || anchor.sourceSha256 != a.docSha
+                || int(anchor.page) != a.page || int(anchor.start) != a.start
+                || int(anchor.end) != a.end || anchor.text != a.text) {
+                continue;
+            }
+            anchor.blockId = a.blockId;
+            anchor.blockStart = quint32(a.blockStart);
+            anchor.blockEnd = quint32(a.blockEnd);
+            ++changed;
+        }
+        if (changed == 0 || !m_store->save(note, false)) continue;
+        linked += changed;
+        if (note.id == m_currentId) m_sources->setKnownAnchors(note.anchors);
+    }
+    if (linked > 0) {
+        m_status->setText(tr("Linked %n older quote(s) to their source blocks", nullptr, linked));
+    }
+}
+
 bool MainWindow::migrateAnchorInNote(const QString &noteId, int index,
                                          const QVector<Anchor> &children)
 {
+    if (noteId == m_currentId) flushPendingSave(); // keep typed edits
     const Note *current = m_store->note(noteId);
     if (!current || children.isEmpty() || index < 0 || index >= current->anchors.size()) {
         return false;
     }
+    // The pieces keep the anchor's ID, so the link in the body (anchor:ID)
+    // still names the whole quote: the note's text never changes here.
     Note note = *current;
-    note.title = m_title->text();
-    const int oldNumber = index + 1;
-    const int added = int(children.size()) - 1;
+    const QString id = note.anchors.at(index).id;
     note.anchors.removeAt(index);
     for (int i = 0; i < children.size(); ++i) {
-        note.anchors.insert(index + i, children.at(i));
+        Anchor child = children.at(i);
+        child.id = id;
+        note.anchors.insert(index + i, child);
     }
-
-    static const QRegularExpression link(
-        QStringLiteral(R"(\[“[^”]*”\]\(anchor:(\d+)\))"));
-    QString body;
-    qsizetype last = 0;
-    for (auto it = link.globalMatch(note.body); it.hasNext();) {
-        const QRegularExpressionMatch match = it.next();
-        body += QStringView(note.body).mid(last, match.capturedStart() - last);
-        const int number = match.captured(1).toInt();
-        if (number == oldNumber) {
-            for (int i = 0; i < children.size(); ++i) {
-                if (i) body += QLatin1Char(' ');
-                body += Note::anchorLink(oldNumber + i, children.at(i).text);
-            }
-        } else if (number > oldNumber) {
-            QString replacement = match.captured(0);
-            replacement.replace(QStringLiteral("anchor:%1").arg(number),
-                                QStringLiteral("anchor:%1").arg(number + added));
-            body += replacement;
-        } else {
-            body += match.captured(0);
-        }
-        last = match.capturedEnd();
+    if (!m_store->save(note, false)) {
+        return false;
     }
-    body += QStringView(note.body).mid(last);
-    note.body = body;
-    note.modified = QDateTime::currentDateTime();
-    m_store->save(note);
-    m_loading = true;
-    m_body->setMarkdownSource(note.body);
-    m_loading = false;
-    m_sources->setKnownAnchors(note.anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
-    m_status->setText(tr("Migrated anchor into %1 blocks").arg(children.size()));
+    if (noteId == m_currentId) {
+        m_sources->setKnownAnchors(note.anchors);
+        m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+    }
     return true;
 }
 
@@ -1571,69 +1655,61 @@ void MainWindow::onQuotesPinned(const QVector<Anchor> &anchors)
         return;
     }
 
+    // One pin is one quote: its pieces (one per source block) share one ID
+    // and one link.
     Note note = *current;
-    const int first = int(note.anchors.size()) + 1;
-    for (const Anchor &anchor : anchors) {
+    const QString id = Note::newAnchorId(note.anchors);
+    QStringList quote;
+    for (Anchor anchor : anchors) {
+        anchor.id = id;
         note.anchors.append(anchor);
-        const int number = int(note.anchors.size());
-        note.body += QStringLiteral("\n%1\n").arg(Note::anchorLink(number, anchor.text));
+        quote.append(anchor.text);
     }
+    note.body += QStringLiteral("\n%1\n").arg(Note::anchorLink(id, quote.join(QLatin1Char(' '))));
     m_loading = true;
     m_store->save(note);
     m_body->setMarkdownSource(note.body);
     m_loading = false;
     m_sources->setKnownAnchors(note.anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors.size()));
-    m_status->setText(anchors.size() == 1
-        ? tr("Anchor %1 inserted at the end of the note").arg(first)
-        : tr("Anchors %1–%2 inserted at the end of the note")
-              .arg(first).arg(first + int(anchors.size()) - 1));
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+    m_status->setText(tr("Quote pinned at the end of the note"));
 }
 
 void MainWindow::onCursorAnchor()
 {
     const QString line = m_body->currentLineSource();
 
-    static const QRegularExpression anchorToken(
-        QStringLiteral("\\]\\(anchor:(\\d+)\\)|\\[\\[anchor:(\\d+)\\]\\]"));
+    static const QRegularExpression anchorToken(QStringLiteral("\\]\\(anchor:([a-z][a-z0-9]*)\\)"));
     const QRegularExpressionMatch anchorMatch = anchorToken.match(line);
     if (!anchorMatch.hasMatch()) {
         m_lastCursorAnchor.clear();
     }
     if (anchorMatch.hasMatch() && !m_currentId.isEmpty()) {
         // Resolve once per anchor line, not on every cursor move within it.
-        const QString number = anchorMatch.captured(1).isEmpty() ? anchorMatch.captured(2)
-                                                                 : anchorMatch.captured(1);
-        const QString key = m_currentId + QLatin1Char('#') + number;
+        const QString id = anchorMatch.captured(1);
+        const QString key = m_currentId + QLatin1Char('#') + id;
         if (key == m_lastCursorAnchor) {
             return;
         }
         m_lastCursorAnchor = key;
+        // Lazily move pieces whose block retired onto the active blocks.
+        // Children keep the ID, so nothing in the body changes.
         const Note *note = m_store->note(m_currentId);
-        const int index = number.toInt() - 1;
-        if (note && index >= 0 && index < note->anchors.size()) {
-            Anchor anchor = note->anchors.at(index);
+        if (!note) return;
+        QVector<int> pieces = Note::anchorIndices(note->anchors, id);
+        for (int k = int(pieces.size()) - 1; k >= 0; --k) {
             const SourceBlockRules::AnchorMigration migration =
-                m_sources->migrateAnchorToActive(anchor);
+                m_sources->migrateAnchorToActive(note->anchors.at(pieces.at(k)));
             if (migration.ok && !migration.children.isEmpty()) {
-                if (migration.children.size() == 1) {
-                    Note updated = *note;
-                    updated.anchors[index] = migration.children.first();
-                    m_store->save(updated);
-                    anchor = migration.children.first();
-                    m_sources->setKnownAnchors(updated.anchors);
-                    m_sources->setReferencedAnchors(
-                        Note::referencedAnchors(updated.body, updated.anchors.size()));
-                } else {
-                    if (migrateAnchorInNote(m_currentId, index, migration.children)) {
-                        m_lastCursorAnchor.clear();
-                        return;
-                    }
-                }
+                migrateAnchorInNote(m_currentId, pieces.at(k), migration.children);
+                note = m_store->note(m_currentId);
+                if (!note) return;
             }
-            const ResolveResult result = m_sources->resolveAnchor(anchor);
-            m_sources->showAnchor(result.anchor, result.status, result.matchCount);
         }
+        pieces = Note::anchorIndices(note->anchors, id);
+        if (pieces.isEmpty()) return;
+        const ResolveResult result = m_sources->resolveAnchor(note->anchors.at(pieces.first()));
+        m_sources->showAnchor(result.anchor, result.status, result.matchCount);
         return;
     }
     static const QRegularExpression anchor(
@@ -1726,7 +1802,9 @@ void MainWindow::exportWorkspace()
     }
 
     QString error;
-    if (!exportNote(*note, directory, &error)) {
+    const QString blockStore = QFileInfo(m_store->notesDirectory()).dir()
+                                   .filePath(QStringLiteral("sourceblocks.sqlite"));
+    if (!exportNote(*note, directory, blockStore, &error)) {
         QMessageBox::warning(this, tr("Export"), error);
         return;
     }

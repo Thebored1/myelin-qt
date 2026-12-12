@@ -4,14 +4,22 @@
 
 #include "markdownrenderer.h"
 #include "note.h"
+#include "sourceblock.h"
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QPdfSelection>
 #include <QRegularExpression>
 #include <QUrl>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
 
 static void ensurePublishResources()
 {
@@ -26,6 +34,78 @@ QByteArray resource(const QString &name)
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
+QJsonArray rectJson(const QRectF &r)
+{
+    const auto round2 = [](qreal v) { return std::round(v * 100.0) / 100.0; };
+    return {round2(r.x()), round2(r.y()), round2(r.width()), round2(r.height())};
+}
+
+// One loaded copy per source, opened once per export.
+struct ExportSource
+{
+    std::unique_ptr<QPdfDocument> pdf;
+    QString text;      // non-PDF sources: the text the app anchors into
+    bool pdfOk = false;
+    bool textOk = false;
+};
+
+// The quote highlighted on its page: the block (context) plus a margin,
+// rendered at 2x. Only for bundled files, so nothing is republished that
+// the source itself is not.
+bool writeCrop(QPdfDocument &pdf, int page, const QRectF &context,
+               const QVector<QRectF> &quoteRects, const QString &path)
+{
+    const QSizeF pageSize = pdf.pagePointSize(page);
+    const qreal scale = 2.0;
+    QRectF area = context;
+    for (const QRectF &r : quoteRects) area = area.united(r);
+    area = area.adjusted(-10, -8, 10, 8).intersected(QRectF(QPointF(0, 0), pageSize));
+    if (area.isEmpty()) return false;
+    const QImage pageImage = pdf.render(page, (pageSize * scale).toSize());
+    if (pageImage.isNull()) return false;
+    QImage crop(QRectF(area.topLeft() * scale, area.size() * scale).toAlignedRect().size(),
+                QImage::Format_RGB32);
+    crop.fill(Qt::white);
+    QPainter painter(&crop);
+    painter.drawImage(QPointF(0, 0), pageImage,
+                      QRectF(area.topLeft() * scale, area.size() * scale));
+    painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+    for (const QRectF &r : quoteRects) {
+        painter.fillRect(QRectF((r.topLeft() - area.topLeft()) * scale, r.size() * scale),
+                         QColor(255, 214, 64));
+    }
+    painter.end();
+    return crop.save(path, "PNG");
+}
+
+// QtPdf returns one box per glyph. Readers want one per line: join boxes
+// that share a line (vertical overlap) and sit close together, at the
+// line's full height.
+QVector<QRectF> mergeLineRects(QVector<QRectF> rects)
+{
+    std::sort(rects.begin(), rects.end(), [](const QRectF &a, const QRectF &b) {
+        return a.center().y() < b.center().y()
+            || (a.center().y() == b.center().y() && a.left() < b.left());
+    });
+    QVector<QRectF> lines;
+    for (const QRectF &r : std::as_const(rects)) {
+        bool joined = false;
+        for (QRectF &line : lines) {
+            const qreal overlap = std::min(line.bottom(), r.bottom()) - std::max(line.top(), r.top());
+            const qreal height = std::max(line.height(), r.height());
+            const qreal gap = std::max(line.left(), r.left()) - std::min(line.right(), r.right());
+            if (overlap > 0.4 * std::min(line.height(), r.height()) && gap < 2.0 * height) {
+                line = line.united(r);
+                joined = true;
+                break;
+            }
+        }
+        if (!joined) lines.append(r);
+    }
+    for (QRectF &line : lines) line.adjust(-0.5, -1.0, 0.5, 1.0);
+    return lines;
+}
+
 QString jsonForScript(const QJsonDocument &doc)
 {
     // Safe inside <script type="application/json">.
@@ -34,7 +114,8 @@ QString jsonForScript(const QJsonDocument &doc)
 }
 } // namespace
 
-bool exportNote(const Note &note, const QString &directory, QString *error)
+bool exportNote(const Note &note, const QString &directory, const QString &blockStorePath,
+                QString *error)
 {
     QDir dir(directory);
 
@@ -111,33 +192,155 @@ bool exportNote(const Note &note, const QString &directory, QString *error)
     }
     attribution += QStringLiteral("</ol></section>");
 
-    // Anchors: identical struct, plus how to reach the source.
+    // Anchors: identical struct, plus how to reach the source, plus the
+    // geometry the reader needs to show the quote - only once the quote has
+    // been found at its offsets. Export is a one-off, so QtPdf's own text
+    // and selection (the offset authority) are used directly here.
+    SourceBlockStore blockStore(blockStorePath);
+    const bool haveBlocks = !blockStorePath.isEmpty() && QFileInfo::exists(blockStorePath)
+        && blockStore.open();
+    QHash<QString, std::shared_ptr<ExportSource>> loaded;
+    auto sourceFor = [&loaded](const QString &path) -> ExportSource & {
+        auto it = loaded.find(path);
+        if (it != loaded.end()) return *it.value();
+        auto shared = std::make_shared<ExportSource>();
+        ExportSource &source = *shared;
+        if (QFileInfo(path).suffix().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0) {
+            source.pdf = std::make_unique<QPdfDocument>();
+            source.pdfOk = source.pdf->load(path) == QPdfDocument::Error::None;
+        } else {
+            bool plain = true;
+            source.text = SourceBlockExtractor::sourceContent(path, &plain);
+            source.textOk = !source.text.isNull() && plain;
+        }
+        loaded.insert(path, shared);
+        return source;
+    };
+    QHash<QString, QByteArray> shas;
     QJsonArray anchors;
-    const QVector<bool> referenced = Note::referencedAnchors(note.body, note.anchors.size());
+    const QVector<bool> referenced = Note::referencedAnchors(note.body, note.anchors);
     for (qsizetype i = 0; i < note.anchors.size(); ++i) {
         if (!referenced.at(i)) {
             anchors.append(QJsonValue::Null); // removed from the note: not published
             continue;
         }
         Anchor anchor = note.anchors.at(i);
+        const QString localPath = anchor.sourceUri;
         const SourceInfo info = note.sourceInfo.value(anchor.sourceUri);
         anchor.sourceKind = info.kind;
         anchor.sourceId = info.id;
         // Locator: the bundled copy if there is one, otherwise nothing local.
         anchor.sourceUri = bundled.value(anchor.sourceUri);
-        anchors.append(anchor.toJson());
+        QJsonObject json = anchor.toJson();
+
+        // 1. Is the quote at its offsets in the author's copy?
+        bool verified = false;
+        ExportSource *source = nullptr;
+        if (!localPath.isEmpty() && QFileInfo::exists(localPath) && !anchor.text.isEmpty()) {
+            if (!shas.contains(localPath)) shas.insert(localPath, AnchorResolver::cachedFileSha256(localPath));
+            if (shas.value(localPath) == anchor.sourceSha256) {
+                source = &sourceFor(localPath);
+                if (source->pdfOk && anchor.page < source->pdf->pageCount()) {
+                    verified = source->pdf->getAllText(anchor.page).text()
+                                   .mid(anchor.start, anchor.end - anchor.start) == anchor.text;
+                } else if (source->textOk) {
+                    verified = QStringView(source->text).mid(anchor.start, anchor.end - anchor.start)
+                               == anchor.text;
+                }
+            }
+        }
+        json.insert(QStringLiteral("verified_at_export"), verified);
+
+        // 2. Its block row, only if the block holds exactly the quote at
+        // the same page offsets. Text is not exported: readers slice it.
+        QRectF blockBox;
+        if (verified && haveBlocks) {
+            SourceBlock block;
+            bool found = !anchor.blockId.isEmpty() && blockStore.blockById(anchor.blockId, &block)
+                && block.page == anchor.page
+                && block.textStart + int(anchor.blockStart) == int(anchor.start)
+                && block.textStart + int(anchor.blockEnd) == int(anchor.end);
+            if (!found) {
+                // Pinned before blocks existed (or on a retired block): the
+                // active block that holds the verified span, if one does.
+                const QVector<SourceBlock> onPage = blockStore.blocksForPage(
+                    anchor.sourceSha256, QStringLiteral("text"), anchor.page);
+                for (const SourceBlock &candidate : onPage) {
+                    if (candidate.textStart <= int(anchor.start) && int(anchor.end) <= candidate.textEnd) {
+                        block = candidate;
+                        found = true;
+                        json.insert(QStringLiteral("block_id"), QString::fromLatin1(block.id.toHex()));
+                        json.insert(QStringLiteral("block_start"), qint64(anchor.start) - block.textStart);
+                        json.insert(QStringLiteral("block_end"), qint64(anchor.end) - block.textStart);
+                        anchor.blockStart = quint32(int(anchor.start) - block.textStart);
+                        anchor.blockEnd = quint32(int(anchor.end) - block.textStart);
+                        break;
+                    }
+                }
+            }
+            if (found
+                && QStringView(block.text).mid(anchor.blockStart, anchor.blockEnd - anchor.blockStart)
+                       == anchor.text) {
+                QJsonObject row;
+                row.insert(QStringLiteral("page"), block.page);
+                row.insert(QStringLiteral("text_start"), block.textStart);
+                row.insert(QStringLiteral("text_end"), block.textEnd);
+                row.insert(QStringLiteral("kind"), block.kind);
+                row.insert(QStringLiteral("recipe"), block.recipe);
+                row.insert(QStringLiteral("recipe_version"), qint64(block.recipeVersion));
+                if (source && source->pdfOk) {
+                    row.insert(QStringLiteral("box"), rectJson(block.box));
+                    blockBox = block.box;
+                }
+                json.insert(QStringLiteral("block"), row);
+            }
+        }
+
+        // 3. Where the quote's characters are on the page (PDF points, top-
+        // left origin), and a highlighted crop for bundled copies.
+        if (verified && source && source->pdfOk) {
+            const QPdfSelection selection = source->pdf->getSelectionAtIndex(
+                anchor.page, int(anchor.start), int(anchor.end - anchor.start));
+            QVector<QRectF> glyphs;
+            for (const QPolygonF &polygon : selection.bounds()) {
+                const QRectF r = polygon.boundingRect();
+                if (!r.isEmpty()) glyphs.append(r);
+            }
+            const QVector<QRectF> rects = mergeLineRects(glyphs);
+            QJsonArray rectArray;
+            for (const QRectF &r : rects) rectArray.append(rectJson(r));
+            if (!rects.isEmpty()) {
+                const QSizeF size = source->pdf->pagePointSize(anchor.page);
+                json.insert(QStringLiteral("page_size"), QJsonArray{size.width(), size.height()});
+                json.insert(QStringLiteral("quote_rects"), rectArray);
+                if (bundled.contains(localPath)) {
+                    dir.mkpath(QStringLiteral("quotes"));
+                    const QString relative = QStringLiteral("quotes/%1.png").arg(i + 1);
+                    QRectF context = blockBox;
+                    if (context.isEmpty()) {
+                        for (const QRectF &r : std::as_const(rects)) context = context.united(r);
+                    }
+                    if (writeCrop(*source->pdf, anchor.page, context, rects, dir.filePath(relative))) {
+                        json.insert(QStringLiteral("crop"), relative);
+                    }
+                }
+            }
+        }
+        anchors.append(json);
     }
     const QJsonDocument anchorsDoc(anchors);
 
     QString body = MarkdownRenderer::toHtml(note.body);
-    static const QRegularExpression link(QStringLiteral("<a href=\"anchor:(\\d+)\">(.*?)</a>"));
+    static const QRegularExpression link(QStringLiteral("<a href=\"anchor:([a-z][a-z0-9]*)\">(.*?)</a>"));
     QString out;
     qsizetype last = 0;
     for (auto it = link.globalMatch(body); it.hasNext();) {
         const QRegularExpressionMatch m = it.next();
         out += QStringView(body).mid(last, m.capturedStart() - last);
-        out += QStringLiteral("<span class=\"anchor\" tabindex=\"0\" data-index=\"%1\">%2</span>")
-                   .arg(m.captured(1).toInt() - 1).arg(m.captured(2));
+        // The link names the quote by ID; the viewer opens its first piece.
+        const QVector<int> pieces = Note::anchorIndices(note.anchors, m.captured(1));
+        out += QStringLiteral("<span class=\"anchor\" tabindex=\"0\" data-index=\"%1\" data-id=\"%2\">%3</span>")
+                   .arg(pieces.isEmpty() ? -1 : pieces.first()).arg(m.captured(1), m.captured(2));
         last = m.capturedEnd();
     }
     out += QStringView(body).mid(last);

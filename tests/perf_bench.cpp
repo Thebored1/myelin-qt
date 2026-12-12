@@ -8,6 +8,7 @@
 //   ./perf-bench            check budgets (exit 1 on regression)
 //   MYELIN_PERF_SCALE=2     loosen every budget 2x (slow CI machines)
 
+#include "activitybar.h"
 #include "anchor.h"
 #include "mainwindow.h"
 #include "markdowneditor.h"
@@ -149,7 +150,7 @@ int main(int argc, char **argv)
         const QByteArray sha = AnchorResolver::fileSha256(copy);
         for (int k = 0; k < 5; ++k) {
             const QString text = doc.getAllText(k * 10).text();
-            emit pane->quotesPinned({AnchorResolver::make(text, k * 10, 10, 40, sha, 1, copy)});
+            emit pane->quotesPinned({AnchorResolver::make(text, k * 10, 10, 40, sha, copy)});
         }
     }
     // A third note: a 1 MB plain-text source with one pinned quote. Text
@@ -176,7 +177,7 @@ int main(int argc, char **argv)
     bookText = QString::fromUtf8(bookFile.readAll());
     const QByteArray bookSha = AnchorResolver::fileSha256(bookCopy);
     emit pane->quotesPinned(
-        {AnchorResolver::make(bookText, 5000, 40, 40, bookSha, 1, bookCopy)});
+        {AnchorResolver::make(bookText, 5000, 40, 40, bookSha, bookCopy)});
     QApplication::processEvents();
 
     QVector<Result> results;
@@ -433,6 +434,32 @@ int main(int argc, char **argv)
             extracted = SourceBlockExtractor::extract(pdf, QByteArray(32, 'e'), {}, &error);
         });
         results.append({"block extraction per page", total / pages, 25});
+
+        // Activity bar: one progress report per parsed page plus its repaint
+        // (and the 25 fps indeterminate frame) must stay far below a frame.
+        {
+            ActivityBar bar;
+            bar.resize(320, 20);
+            bar.setJob(QStringLiteral("a"), QStringLiteral("Parsing paper.pdf"), 0, 100);
+            bar.setJob(QStringLiteral("b"), QStringLiteral("Indexing paper.pdf"));
+            bar.show();
+            QTest::qWait(400); // past the show delay
+            int page = 0;
+            results.append({"activity bar update + paint", medianMs(60, [&] {
+                bar.setJob(QStringLiteral("a"), QStringLiteral("Parsing paper.pdf"), ++page % 100, 100);
+                bar.repaint();
+            }), 1});
+            if (!bar.isVisible() || !bar.currentText().contains(QStringLiteral("+1 more"))) {
+                std::fprintf(stderr, "perf-bench: activity bar not showing jobs\n");
+                return 1;
+            }
+            bar.finishJob(QStringLiteral("a"));
+            bar.finishJob(QStringLiteral("b"));
+            if (bar.isVisible()) {
+                std::fprintf(stderr, "perf-bench: activity bar stays after its jobs finished\n");
+                return 1;
+            }
+        }
         int lines = 0;
         for (const SourceBlock &block : extracted) lines += int(block.text.count(QLatin1Char('\n'))) + 1;
         if (extracted.isEmpty() || !Pdfium::api()) {

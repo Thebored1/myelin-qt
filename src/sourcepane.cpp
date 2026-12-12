@@ -276,11 +276,18 @@ SourcePane::SourcePane(QWidget *parent)
     const QString blockDb = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
         + QStringLiteral("/sourceblocks.sqlite");
     m_blockIndex = new SourceBlockIndex(blockDb, this);
-    m_blockStore = new SourceBlockStore(blockDb);
-    m_blockStore->open();
     connect(m_blockIndex, &SourceBlockIndex::blocksReady, this, &SourcePane::onBlocksReady);
     connect(m_blockIndex, &SourceBlockIndex::failed, this, &SourcePane::onBlocksFailed);
     connect(m_blockIndex, &SourceBlockIndex::progress, this, &SourcePane::onBlocksProgress);
+    connect(m_blockIndex, &SourceBlockIndex::blocksAssigned, this, &SourcePane::blocksAssigned);
+    connect(m_blockIndex, &SourceBlockIndex::blocksReady, this,
+            [this](const QString &path, const QByteArray &docSha, const QVector<SourceBlock> &) {
+                emit blockWorkFinished(path);
+                emit documentBlocksReady(docSha);
+            });
+    connect(m_blockIndex, &SourceBlockIndex::progress, this, &SourcePane::blockProgress);
+    connect(m_blockIndex, &SourceBlockIndex::failed, this,
+            [this](const QString &path, const QString &) { emit blockWorkFinished(path); });
 
     m_removeButton->setToolTip(QStringLiteral("Remove the current source"));
     m_pinButton->setToolTip(QStringLiteral("Create an anchor from the exact quote"));
@@ -345,10 +352,7 @@ SourcePane::SourcePane(QWidget *parent)
     m_removeButton->hide();
 }
 
-SourcePane::~SourcePane()
-{
-    delete m_blockStore;
-}
+SourcePane::~SourcePane() = default;
 
 void SourcePane::setLiquidMode(bool enabled)
 {
@@ -499,7 +503,8 @@ void SourcePane::applyLiquidTarget(bool scroll)
         const SourceBlock &block = m_currentBlocks.at(m_blockIndexById.value(t.blockId));
         const int start = qBound(0, t.blockStart, int(block.text.size()));
         const int end = qBound(start, t.blockEnd, int(block.text.size()));
-        if (block.recipe == QLatin1String("text") && end > start) {
+        if (block.recipe == QLatin1String("text") && end > start
+            && QStringView(block.text).mid(start, end - start) == t.quote) {
             marks.append({block.id, start, end, t.color});
         }
     }
@@ -588,18 +593,8 @@ const SourceBlock *SourcePane::blockForSpan(int page, int start, int end) const
     return block.textStart <= start && block.textEnd >= end ? &block : nullptr;
 }
 
-const SourceBlock *SourcePane::legacyBlock(const QByteArray &id) const
-{
-    auto it = m_legacyBlocks.constFind(id);
-    if (it != m_legacyBlocks.cend()) return &it.value();
-    SourceBlock block;
-    if (id.size() != 32 || !m_blockStore || !m_blockStore->blockById(id, &block)) return nullptr;
-    return &m_legacyBlocks.insert(id, block).value();
-}
-
 QVector<Anchor> SourcePane::anchorsForSpan(const QString &pageText, int page, int start, int end,
-                                           const QByteArray &sha, quint32 version,
-                                           const QString &path) const
+                                           const QByteArray &sha, const QString &path) const
 {
     QVector<Anchor> anchors;
     if (sha == m_blockDocSha) {
@@ -610,7 +605,7 @@ QVector<Anchor> SourcePane::anchorsForSpan(const QString &pageText, int page, in
             while (s < e && pageText.at(s).isSpace()) ++s;
             while (e > s && pageText.at(e - 1).isSpace()) --e;
             if (e <= s) continue;
-            Anchor anchor = AnchorResolver::make(pageText, page, s, e, sha, version, path);
+            Anchor anchor = AnchorResolver::make(pageText, page, s, e, sha, path);
             anchor.blockId = block.id;
             anchor.blockStart = quint32(s - block.textStart);
             anchor.blockEnd = quint32(e - block.textStart);
@@ -618,7 +613,7 @@ QVector<Anchor> SourcePane::anchorsForSpan(const QString &pageText, int page, in
         }
     }
     if (anchors.isEmpty()) {
-        anchors.append(AnchorResolver::make(pageText, page, start, end, sha, version, path));
+        anchors.append(AnchorResolver::make(pageText, page, start, end, sha, path));
     }
     return anchors;
 }
@@ -1158,12 +1153,19 @@ void SourcePane::pruneBlocks(const QSet<QByteArray> &referenced)
     m_blockIndex->prune(referenced);
 }
 
+void SourcePane::assignBlocks(const QVector<BlockAssignment> &assignments)
+{
+    m_blockIndex->assignBlocks(assignments);
+}
+
 void SourcePane::setKnownAnchors(const QVector<Anchor> &anchors)
 {
     m_anchors = anchors;
+    // Version labels are derived, not stored: per source, each new hash
+    // in anchor order is the next version.
     m_versions.clear();
     for (const Anchor &anchor : anchors) {
-        m_versions[anchor.sourceUri][anchor.sourceSha256] = anchor.sourceVersion;
+        versionFor(anchor.sourceUri, anchor.sourceSha256);
     }
     refreshMarks();
     refreshLiquidMarks();
@@ -1271,8 +1273,7 @@ void SourcePane::pinQuote()
     // A quote that crosses paragraphs becomes one anchor per block, each
     // pointing at its block ID, exactly as a liquid selection does.
     if (m_blockPath != path) prefetchBlocksForCurrent();
-    const QVector<Anchor> anchors = anchorsForSpan(pageText, page, start, end, sha,
-                                                   versionFor(path, sha), path);
+    const QVector<Anchor> anchors = anchorsForSpan(pageText, page, start, end, sha, path);
     if (anchors.size() == 1 && anchors.first().text.trimmed().isEmpty()) {
         QMessageBox::warning(this, tr("Pin quote"), tr("The selection is empty."));
         return;
@@ -1281,7 +1282,7 @@ void SourcePane::pinQuote()
     m_statusLabel->setText(anchors.size() == 1
         ? tr("Pinned p.%1 [%2–%3] of %4 v%5")
               .arg(page + 1).arg(anchors.first().start).arg(anchors.first().end)
-              .arg(QFileInfo(path).fileName()).arg(anchors.first().sourceVersion)
+              .arg(QFileInfo(path).fileName()).arg(versionFor(path, sha))
         : tr("Pinned %1 paragraphs from p.%2 of %3")
               .arg(anchors.size()).arg(page + 1).arg(QFileInfo(path).fileName()));
     emit quotesPinned(anchors);
@@ -1328,17 +1329,41 @@ void SourcePane::refreshLiquidMarks()
             const SourceBlock &block = m_currentBlocks.at(own.value());
             const int start = qBound(0, int(anchor.blockStart), int(block.text.size()));
             const int end = qBound(start, int(anchor.blockEnd), int(block.text.size()));
-            if (block.recipe == QLatin1String("text") && end > start) {
+            // The block span counts only if it still holds the quote.
+            if (block.recipe == QLatin1String("text") && end > start
+                && QStringView(block.text).mid(start, end - start) == anchor.text) {
                 marks.append({block.id, start, end, color});
+                continue;
             }
-            continue;
         }
-        // 2. Same bytes, no (or a retired) block: its page offsets, split
-        // over whichever active blocks they cover.
+        // 2. Same bytes, no own block (pinned before blocks): an active block
+        // that holds the page span is checked against the quote for free.
+        bool placed = false;
         for (int index : m_blocksByPage.value(anchor.page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
-            const int s = qMax(int(anchor.start), block.textStart);
-            const int e = qMin(int(anchor.end), block.textEnd);
+            if (block.recipe != QLatin1String("text") || int(anchor.start) < block.textStart
+                || int(anchor.end) > block.textEnd) {
+                continue;
+            }
+            const int s = int(anchor.start) - block.textStart;
+            const int e = int(anchor.end) - block.textStart;
+            if (e > s && QStringView(block.text).mid(s, e - s) == anchor.text) {
+                marks.append({block.id, s, e, color});
+                placed = true;
+            }
+            break;
+        }
+        if (placed) continue;
+        // 3. Otherwise the resolver checks the quote against the page text,
+        // then the span is split over whichever active blocks it covers.
+        const ResolveResult result = resolveLoaded(anchor, m_blockDocSha);
+        if (result.status != AnchorStatus::Exact && result.status != AnchorStatus::Relocated) {
+            continue;
+        }
+        for (int index : m_blocksByPage.value(result.anchor.page)) {
+            const SourceBlock &block = m_currentBlocks.at(index);
+            const int s = qMax(int(result.anchor.start), block.textStart);
+            const int e = qMin(int(result.anchor.end), block.textEnd);
             if (e > s) marks.append({block.id, s - block.textStart, e - block.textStart, color});
         }
     }
@@ -1357,7 +1382,6 @@ void SourcePane::pinLiquidSelection()
         return;
     }
     const bool isPdf = QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0;
-    const quint32 version = versionFor(path, sha);
     QVector<Anchor> anchors;
     for (const LiquidView::SelectionSpan &span : spans) {
         QString pageText;
@@ -1369,7 +1393,7 @@ void SourcePane::pinLiquidSelection()
             pageText = loadedText();
         }
         Anchor anchor = AnchorResolver::make(pageText, span.page, span.pageStart, span.pageEnd,
-                                             sha, version, path);
+                                             sha, path);
         // The block holds the same characters; refuse anything else.
         if (anchor.text != span.text || anchor.text.trimmed().isEmpty()) continue;
         anchor.blockId = span.blockId;
@@ -1384,7 +1408,7 @@ void SourcePane::pinLiquidSelection()
     m_statusLabel->setText(anchors.size() == 1
         ? tr("Pinned p.%1 [%2–%3] of %4 v%5")
               .arg(anchors.first().page + 1).arg(anchors.first().start).arg(anchors.first().end)
-              .arg(QFileInfo(path).fileName()).arg(anchors.first().sourceVersion)
+              .arg(QFileInfo(path).fileName()).arg(versionFor(path, sha))
         : tr("Pinned %1 paragraphs of %2").arg(anchors.size()).arg(QFileInfo(path).fileName()));
     m_liquidView->clearSelection();
     emit quotesPinned(anchors);
@@ -1448,6 +1472,7 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
                 m_liquidTarget.blockId = anchor.blockId;
                 m_liquidTarget.blockStart = int(anchor.blockStart);
                 m_liquidTarget.blockEnd = int(anchor.blockEnd);
+                m_liquidTarget.quote = anchor.text;
             }
             m_liquidTarget.color = color;
         }
@@ -1579,9 +1604,7 @@ SourceBlockRules::AnchorMigration SourcePane::migrateAnchorToActive(const Anchor
     if (m_blockIndexById.contains(anchor.blockId)) {
         return {}; // already on an active block
     }
-    // The retired block's box is the candidate window (the anchor has none).
-    return SourceBlockRules::migrateAnchorToBlocks(anchor, legacyBlock(anchor.blockId),
-                                                   m_currentBlocks);
+    return SourceBlockRules::migrateAnchorToBlocks(anchor, m_currentBlocks);
 }
 
 Anchor SourcePane::anchorForSpan(const QString &path, int page, int start, int end)
@@ -1607,8 +1630,7 @@ Anchor SourcePane::anchorForSpan(const QString &path, int page, int start, int e
     if (pageText.isEmpty()) {
         return {};
     }
-    Anchor anchor = AnchorResolver::make(pageText, page, start, end, sha,
-                                         versionFor(path, sha), path);
+    Anchor anchor = AnchorResolver::make(pageText, page, start, end, sha, path);
     if (sha == m_blockDocSha) {
         if (const SourceBlock *block = blockForSpan(page, start, end)) {
             anchor.blockId = block->id;

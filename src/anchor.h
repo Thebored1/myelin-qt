@@ -18,6 +18,11 @@ enum class AnchorStatus
 
 struct Anchor
 {
+    // Stable identity within the note: the body links to it as
+    // [“quote”](anchor:ID). Pieces of one quote (a selection or a migration
+    // across blocks) share the ID, so the note's text never changes when the
+    // source's blocks do. Never reused within a note.
+    QString id;
     // The exact characters, sliced from the stored source bytes by offsets.
     // Never generated.
     QString text;
@@ -27,7 +32,8 @@ struct Anchor
     QString prefix;
     QString suffix;
     QByteArray sourceSha256;   // 32 bytes: identity of the source bytes
-    quint32 sourceVersion = 0; // monotonic per document, bumped when its hash changes
+    // (No stored version number: "v2" is derived from the order in which a
+    // note's anchors first meet each hash of the same source.)
     // Where to look for the source. A locator hint only, never identity:
     // the hash decides whether the anchor still verifies.
     QString sourceUri;
@@ -45,21 +51,6 @@ struct Anchor
 
     QJsonObject toJson() const;
     static Anchor fromJson(const QJsonObject &json);
-};
-
-// Image variant: coordinates are the only locator an image has. This is
-// deliberately weak - a re-export or crop will break it. We do not pretend
-// crop_phash rescues that case; an immutable copy (new version on re-export)
-// is the only reliable story.
-struct RegionAnchor
-{
-    QByteArray sourceSha256;
-    quint32 sourceVersion = 0;
-    float x = 0.0f;
-    float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
-    quint64 cropPhash = 0;
 };
 
 // What a note knows about one attached source document.
@@ -134,7 +125,7 @@ public:
     // Build a fresh anchor from page-local offsets. Text is sliced from the
     // page text, never supplied by the caller.
     static Anchor make(const QString &pageText, int page, int start, int end,
-                       const QByteArray &sha, quint32 version, const QString &uri);
+                       const QByteArray &sha, const QString &uri);
 
     // Convenience for PDF pages: text comes straight from QPdfDocument.
     static ResolveResult resolvePdf(const Anchor &anchor,

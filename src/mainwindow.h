@@ -2,11 +2,14 @@
 
 #include <QMainWindow>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QUrl>
 #include <QVector>
 
 #include <functional>
+
+#include "sourceblock.h"
 
 class MarkdownEditor;
 struct Anchor;
@@ -63,10 +66,16 @@ private slots:
     void openSearchForCursor();
     void previewParagraph(const ParagraphHit &hit);
     void insertCitation(const ParagraphHit &hit);
+    // Anchors pinned before blocks existed get their block ID written once,
+    // when the block worker finds a block whose text at the span is the quote.
+    void requestBlockAssignments(const QByteArray &onlySha = {});
+    void onBlocksAssigned(const QVector<BlockAssignment> &assigned);
     bool migrateAnchorInNote(const QString &noteId, int index,
                              const QVector<Anchor> &children);
 
 private:
+    class ActivityBar *m_activity = nullptr;
+    QSet<QByteArray> m_unassignedShas; // docs with anchors lacking a block ID
     void buildUi();
     void connectSignals();
     void switchToNote(const QString &id);

@@ -1,4 +1,6 @@
 #include "anchor.h"
+#include "exporter.h"
+#include "note.h"
 #include "markdowneditor.h"
 #include "modelmanifest.h"
 #include "paragraphrank.h"
@@ -6,7 +8,12 @@
 #include "pdfiumlib.h"
 #include "sourceblock.h"
 
+#include <QDir>
+#include <QFile>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfDocument>
@@ -135,6 +142,42 @@ int main(int argc, char **argv)
     check(fallback.startsWith(QStringLiteral("A real prose sentence")),
           "table row falls back to prose");
 
+    // Stable anchor IDs: numbered links are upgraded once, links scan by ID,
+    // and pieces of one quote share an ID.
+    {
+        Note note;
+        Anchor a1; a1.text = QStringLiteral("first quote");
+        Anchor a2; a2.text = QStringLiteral("second quote");
+        Anchor a3; a3.text = QStringLiteral("third quote");
+        note.anchors = {a1, a2, a3};
+        note.body = QStringLiteral("See [“first quote”](anchor:1) and [[anchor:3]] “third quote”.");
+        check(Note::migrateToAnchorIds(note), "numbered links are upgraded");
+        bool idsSet = true;
+        for (const Anchor &a : note.anchors) idsSet = idsSet && a.id.size() == 6 && a.id.at(0).isLetter();
+        check(idsSet && note.anchors[0].id != note.anchors[1].id && note.anchors[1].id != note.anchors[2].id,
+              "every anchor gets its own ID");
+        check(note.body.contains(QStringLiteral("](anchor:") + note.anchors[0].id + QLatin1Char(')'))
+                  && note.body.contains(QStringLiteral("](anchor:") + note.anchors[2].id + QLatin1Char(')'))
+                  && !note.body.contains(QStringLiteral("anchor:1)")) && !note.body.contains(QStringLiteral("[[anchor")),
+              "links point at IDs");
+        check(!Note::migrateToAnchorIds(note), "upgrade runs once");
+        const QVector<bool> refs = Note::referencedAnchors(note.body, note.anchors);
+        check(refs == QVector<bool>({true, false, true}), "referenced anchors found by ID");
+        // A split keeps the ID: both pieces are referenced by the one link,
+        // and the body is untouched.
+        const QString body = note.body;
+        Anchor pieceB = note.anchors[2];
+        note.anchors.insert(3, pieceB);
+        check(Note::referencedAnchors(note.body, note.anchors) == QVector<bool>({true, false, true, true})
+                  && note.body == body
+                  && Note::anchorIndices(note.anchors, pieceB.id) == QVector<int>({2, 3}),
+              "pieces of one quote share the link");
+        // Removing a quote shifts no other link.
+        note.anchors.removeAt(1);
+        check(Note::referencedAnchors(note.body, note.anchors) == QVector<bool>({true, true, true}),
+              "removing an anchor shifts no link");
+    }
+
     // Content-addressed block IDs and N-way anchor migration.
     const QByteArray docSha(32, '\x42');
     const QRectF box(10, 20, 300, 80);
@@ -153,17 +196,14 @@ int main(int argc, char **argv)
     old.start = 100;
     old.end = 110;
     old.sourceSha256 = docSha;
-    SourceBlock oldBlock;
-    oldBlock.box = box;
-    oldBlock.page = 0;
     SourceBlock left;
     left.id = QByteArray(32, '\x01');
     left.recipe = QStringLiteral("text");
     left.page = 0;
     left.order = 0;
     left.text = QStringLiteral("prefix ABCDE");
-    left.textStart = 90;
-    left.textEnd = 104;
+    left.textStart = 93;
+    left.textEnd = 105;
     left.box = box;
     SourceBlock right;
     right.id = QByteArray(32, '\x02');
@@ -171,11 +211,11 @@ int main(int argc, char **argv)
     right.page = 0;
     right.order = 1;
     right.text = QStringLiteral("FGHIJ suffix");
-    right.textStart = 104;
-    right.textEnd = 116;
+    right.textStart = 105;
+    right.textEnd = 117;
     right.box = box;
     const SourceBlockRules::AnchorMigration migration = SourceBlockRules::migrateAnchorToBlocks(
-        old, &oldBlock, {left, right});
+        old, {left, right});
     check(migration.ok, "anchor migrates across blocks");
     check(migration.children.size() == 2, "migration can produce N children");
     if (migration.children.size() == 2) {
@@ -183,6 +223,28 @@ int main(int argc, char **argv)
         check(migration.children.at(1).text == QStringLiteral("FGHIJ"), "second fragment exact");
         check(migration.children.at(0).blockId == left.id, "first child points at left block");
         check(migration.children.at(1).blockId == right.id, "second child points at right block");
+        check(migration.children.at(0).start == 100 && migration.children.at(1).end == 110,
+              "children keep the anchor's page coordinates");
+    }
+    {
+        // The quote occurs twice in one block: the copy at the anchor's
+        // offsets is the one migrated, never the first match.
+        SourceBlock twice = left;
+        twice.text = QStringLiteral("the model and the model");
+        twice.textStart = 200;
+        twice.textEnd = 223;
+        Anchor second = old;
+        second.text = QStringLiteral("the model");
+        second.start = 214;
+        second.end = 223;
+        const auto m = SourceBlockRules::migrateAnchorToBlocks(second, {twice});
+        check(m.ok && m.children.size() == 1 && m.children.first().blockStart == 14,
+              "repeated quote migrates to its own copy");
+        Anchor moved = second;
+        moved.start = 207; // offsets now point at "and the m": not the quote
+        moved.end = 216;
+        check(!SourceBlockRules::migrateAnchorToBlocks(moved, {twice}).ok,
+              "offsets that do not hold the quote do not migrate");
     }
 
     // Block store: same version is INSERT OR IGNORE; a version bump keeps
@@ -322,6 +384,103 @@ int main(int argc, char **argv)
         check(store.ingestAll(sha, second, versions), "re-ingest is idempotent");
         check(store.isCurrent(sha), "document is current after ingest");
         check(store.activeAll(sha).size() == first.size(), "no duplicate rows after re-ingest");
+
+        // Migration of pre-block anchors: assigned only when one active block
+        // holds the span and its text there is exactly the quote.
+        {
+            const SourceBlock *para = nullptr;
+            const SourceBlock *next = nullptr;
+            for (const SourceBlock &block : first) {
+                if (block.kind != QLatin1String("paragraph")) continue;
+                if (!para) para = &block;
+                else if (block.page == para->page) { next = &block; break; }
+            }
+            check(para && next, "migration test has two paragraphs on one page");
+            if (para && next) {
+                BlockAssignment a;
+                a.docSha = sha;
+                a.page = para->page;
+                a.start = para->textStart + 4;
+                a.end = para->textStart + 15;
+                a.text = pageText.mid(a.start, a.end - a.start);
+                check(store.assign(a) && a.blockId == para->id && a.blockStart == 4 && a.blockEnd == 15,
+                      "pre-block anchor gets its block");
+                BlockAssignment wrong = a;
+                wrong.blockId.clear();
+                wrong.text = QStringLiteral("not the quote");
+                check(!store.assign(wrong) && wrong.blockId.isEmpty(), "different text gets no block");
+                BlockAssignment across = a;
+                across.blockId.clear();
+                across.start = para->textEnd - 3;
+                across.end = next->textStart + 3;
+                across.text = pageText.mid(across.start, across.end - across.start);
+                check(!store.assign(across), "span across two blocks gets no single block");
+            }
+        }
+
+        // Export: a verified quote carries its block row, rectangles and a
+        // highlighted crop; a quote that is not at its offsets carries none.
+        {
+            const SourceBlock *para = nullptr;
+            for (const SourceBlock &block : first) {
+                if (block.kind == QLatin1String("paragraph")) { para = &block; break; }
+            }
+            check(para != nullptr, "export test has a paragraph block");
+            if (para) {
+                const int start = para->textStart + 2;
+                const int end = para->textStart + 22;
+                Anchor good = AnchorResolver::make(pageText, 0, start, end, sha, pdfPath);
+                good.blockId = para->id;
+                good.blockStart = quint32(start - para->textStart);
+                good.blockEnd = quint32(end - para->textStart);
+                Anchor forged = good;
+                forged.text = QStringLiteral("not the words there");
+                Note note;
+                note.title = QStringLiteral("Export test");
+                note.documents = {pdfPath};
+                good.id = QStringLiteral("agood1");
+                forged.id = QStringLiteral("aforg2");
+                note.anchors = {good, forged};
+                note.body = Note::anchorLink(good.id, good.text) + QStringLiteral("\n\n")
+                    + Note::anchorLink(forged.id, forged.text);
+                const QString out = dir.filePath(QStringLiteral("export"));
+                QDir().mkpath(out);
+                QString exportError;
+                check(exportNote(note, out, dir.filePath(QStringLiteral("blocks.sqlite")), &exportError),
+                      "export succeeds");
+                QFile file(QDir(out).filePath(QStringLiteral("anchors.json")));
+                file.open(QIODevice::ReadOnly);
+                const QJsonArray rows = QJsonDocument::fromJson(file.readAll()).array();
+                const QJsonObject g = rows.at(0).toObject();
+                const QJsonObject f = rows.at(1).toObject();
+                const QJsonObject block = g.value(QStringLiteral("block")).toObject();
+                check(g.value(QStringLiteral("verified_at_export")).toBool(), "quote verified at export");
+                check(block.value(QStringLiteral("text_start")).toInt() == para->textStart
+                          && block.value(QStringLiteral("box")).toArray().size() == 4,
+                      "export carries the block row with its box");
+                check(!block.contains(QStringLiteral("text")), "block text is not exported");
+                check(!g.value(QStringLiteral("quote_rects")).toArray().isEmpty(), "export carries quote rects");
+                check(!g.contains(QStringLiteral("source_version")), "source_version is retired");
+                const QImage crop(QDir(out).filePath(g.value(QStringLiteral("crop")).toString()));
+                check(!crop.isNull() && crop.width() > 50, "bundled copy gets a highlighted crop");
+                check(!f.value(QStringLiteral("verified_at_export")).toBool()
+                          && !f.contains(QStringLiteral("block")) && !f.contains(QStringLiteral("quote_rects"))
+                          && !f.contains(QStringLiteral("crop")),
+                      "a quote not at its offsets exports no position");
+                if (qEnvironmentVariableIsSet("MYELIN_KEEP_EXPORT")) {
+                    const QString keep = qEnvironmentVariable("MYELIN_KEEP_EXPORT");
+                    QDir().mkpath(keep);
+                    for (const QString &name : QDir(out).entryList(QDir::Files))
+                        QFile::copy(QDir(out).filePath(name), QDir(keep).filePath(name));
+                    for (const QString &sub : {QStringLiteral("sources"), QStringLiteral("quotes")}) {
+                        QDir().mkpath(QDir(keep).filePath(sub));
+                        for (const QString &name : QDir(QDir(out).filePath(sub)).entryList(QDir::Files))
+                            QFile::copy(QDir(out).filePath(sub + QLatin1Char('/') + name),
+                                        QDir(keep).filePath(sub + QLatin1Char('/') + name));
+                    }
+                }
+            }
+        }
     }
 
     std::printf("%s (%d failures)\n", failures ? "semantic tests FAILED" : "semantic tests ok",

@@ -176,6 +176,9 @@ QString anchorStatusName(AnchorStatus status)
 QJsonObject Anchor::toJson() const
 {
     QJsonObject json;
+    if (!id.isEmpty()) {
+        json.insert(QStringLiteral("id"), id);
+    }
     json.insert(QStringLiteral("text"), text);
     json.insert(QStringLiteral("start"), static_cast<qint64>(start));
     json.insert(QStringLiteral("end"), static_cast<qint64>(end));
@@ -183,7 +186,6 @@ QJsonObject Anchor::toJson() const
     json.insert(QStringLiteral("prefix"), prefix);
     json.insert(QStringLiteral("suffix"), suffix);
     json.insert(QStringLiteral("source_sha256"), QString::fromLatin1(sourceSha256.toHex()));
-    json.insert(QStringLiteral("source_version"), static_cast<qint64>(sourceVersion));
     if (!sourceUri.isEmpty()) {
         json.insert(QStringLiteral("source_uri"), sourceUri);
     }
@@ -204,6 +206,7 @@ QJsonObject Anchor::toJson() const
 Anchor Anchor::fromJson(const QJsonObject &json)
 {
     Anchor anchor;
+    anchor.id = json.value(QStringLiteral("id")).toString();
     anchor.text = json.value(QStringLiteral("text")).toString();
     anchor.start = static_cast<quint32>(json.value(QStringLiteral("start")).toInteger(0));
     anchor.end = static_cast<quint32>(json.value(QStringLiteral("end")).toInteger(0));
@@ -212,8 +215,6 @@ Anchor Anchor::fromJson(const QJsonObject &json)
     anchor.suffix = json.value(QStringLiteral("suffix")).toString();
     anchor.sourceSha256 = QByteArray::fromHex(
         json.value(QStringLiteral("source_sha256")).toString().toLatin1());
-    anchor.sourceVersion = static_cast<quint32>(
-        json.value(QStringLiteral("source_version")).toInteger(0));
     anchor.sourceUri = json.value(QStringLiteral("source_uri")).toString();
     anchor.sourceKind = json.value(QStringLiteral("source_kind")).toString();
     anchor.sourceId = json.value(QStringLiteral("source_id")).toString();
@@ -306,7 +307,7 @@ QByteArray AnchorResolver::cachedFileSha256(const QString &path)
 }
 
 Anchor AnchorResolver::make(const QString &pageText, int page, int start, int end,
-                            const QByteArray &sha, quint32 version, const QString &uri)
+                            const QByteArray &sha, const QString &uri)
 {
     Anchor anchor;
     start = qBound(0, start, static_cast<int>(pageText.size()));
@@ -314,7 +315,6 @@ Anchor AnchorResolver::make(const QString &pageText, int page, int start, int en
     anchor.text = pageText.mid(start, end - start);
     place(anchor, pageText, page, start);
     anchor.sourceSha256 = sha;
-    anchor.sourceVersion = version;
     anchor.sourceUri = uri;
     return anchor;
 }

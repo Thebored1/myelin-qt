@@ -51,9 +51,11 @@ QByteArray makeTextId(const QByteArray &docSha, int page, const QRectF &box,
 QByteArray makeVisualId(const QByteArray &docSha, int page, const QRectF &box,
                         const QByteArray &fingerprint, quint32 version);
 
-// Lazy anchor migration: cover the old anchor's exact span text with one or
-// more active text blocks (N-way splits are allowed). The old block's box is
-// the only geometry the anchor has; the anchor itself stores no box.
+// Lazy anchor migration (same document bytes): cut the anchor's page span at
+// active text-block boundaries, one child per block (N-way splits). Every
+// child's block text must equal the quote's characters at that position;
+// otherwise nothing migrates. Positional only: a quote that occurs twice is
+// never matched to the wrong copy.
 struct AnchorMigration
 {
     bool ok = false;
@@ -61,10 +63,26 @@ struct AnchorMigration
     QVector<Anchor> children;
 };
 
-AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const SourceBlock *oldBlock,
+AnchorMigration migrateAnchorToBlocks(const Anchor &anchor,
                                       const QVector<SourceBlock> &activeBlocks);
 
 } // namespace SourceBlockRules
+
+// An anchor pinned before blocks existed, and (once found) the active text
+// block whose characters at the anchor's page span are exactly its quote.
+struct BlockAssignment
+{
+    QString noteId;
+    int index = -1;           // position in the note's anchors
+    QByteArray docSha;
+    int page = 0;
+    int start = 0;            // page-local
+    int end = 0;
+    QString text;             // the quote: the only proof of a position
+    QByteArray blockId;       // filled when assigned
+    int blockStart = -1;
+    int blockEnd = -1;
+};
 
 class SourceBlockStore
 {
@@ -90,6 +108,10 @@ public:
     bool blockById(const QByteArray &blockId, SourceBlock *block) const;
     // IDs of the active text and visual blocks (no text read).
     QVector<QByteArray> activeIds(const QByteArray &docSha) const;
+    // Fill blockId/blockStart/blockEnd when one active text block holds the
+    // page span and its characters there equal the quote. False otherwise
+    // (no blocks yet, span crosses blocks, or the text differs).
+    bool assign(BlockAssignment &assignment) const;
     // Delete superseded blocks (not in their document's active versions)
     // that no anchor references. Old blocks an anchor still points at stay,
     // so lazy migration keeps working. Returns rows deleted, -1 on error.
@@ -130,6 +152,9 @@ public:
     void request(const QString &path, const QByteArray &docSha);
     // Queue SourceBlockStore::pruneSuperseded + compact on the worker.
     void prune(const QSet<QByteArray> &referencedBlockIds);
+    // Queue SourceBlockStore::assign for each; blocksAssigned reports the
+    // ones that found their block.
+    void assignBlocks(const QVector<BlockAssignment> &assignments);
     void flush();
 
 signals:
@@ -137,6 +162,7 @@ signals:
                      const QVector<SourceBlock> &blocks);
     void failed(const QString &path, const QString &error);
     void progress(const QString &path, int page, int pages);
+    void blocksAssigned(const QVector<BlockAssignment> &assigned);
 
 private:
     class Worker;

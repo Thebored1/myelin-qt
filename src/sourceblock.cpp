@@ -1094,97 +1094,62 @@ QByteArray SourceBlockRules::makeVisualId(const QByteArray &docSha, int page,
 
 namespace SourceBlockRules {
 
-AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const SourceBlock *oldBlock,
-                                      const QVector<SourceBlock> &activeBlocks)
+AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const QVector<SourceBlock> &activeBlocks)
 {
+    // Same bytes (the caller checks the hash), so the page offsets are exact
+    // coordinates. Nothing is searched: the span is cut at block boundaries,
+    // and every piece must equal the quote's characters at the same place
+    // (block coordinates and page coordinates agree on the text, or there is
+    // no migration). The gaps between blocks may only be whitespace.
     AnchorMigration result;
-    if (anchor.text.isEmpty()) {
+    const int start = int(anchor.start);
+    const int end = int(anchor.end);
+    if (anchor.text.isEmpty() || end - start != anchor.text.size()) {
         return result;
     }
-
-    QVector<SourceBlock> candidates;
+    QVector<const SourceBlock *> blocks;
     for (const SourceBlock &block : activeBlocks) {
-        if (block.recipe != QLatin1String("text") || block.page != anchor.page) {
-            continue;
+        if (block.recipe == QLatin1String("text") && block.page == anchor.page
+            && block.textStart < end && block.textEnd > start) {
+            blocks.append(&block);
         }
-        if (oldBlock && !oldBlock->box.isNull()) {
-            const QRectF window = oldBlock->box.adjusted(-2, -2, 2, 2);
-            if (!window.intersects(block.box)) {
-                continue;
-            }
-        }
-        candidates.append(block);
     }
-    std::sort(candidates.begin(), candidates.end(), [](const SourceBlock &a, const SourceBlock &b) {
-        return a.order < b.order;
+    std::sort(blocks.begin(), blocks.end(), [](const SourceBlock *a, const SourceBlock *b) {
+        return a->textStart < b->textStart;
     });
-    if (candidates.isEmpty()) {
-        return result;
-    }
-
-    int fullMatches = 0;
-    const SourceBlock *fullBlock = nullptr;
-    int fullAt = -1;
-    for (const SourceBlock &block : candidates) {
-        const int at = block.text.indexOf(anchor.text);
-        if (at >= 0) {
-            ++fullMatches;
-            fullBlock = &block;
-            fullAt = at;
-        }
-    }
-    if (fullMatches > 1) {
-        result.ambiguous = true;
-        return result;
-    }
-    if (fullMatches == 1) {
-        Anchor child = anchor;
-        child.blockId = fullBlock->id;
-        child.blockStart = quint32(fullAt);
-        child.blockEnd = quint32(fullAt + anchor.text.size());
-        child.page = quint16(fullBlock->page);
-        child.start = quint32(fullBlock->textStart + fullAt);
-        child.end = quint32(child.start + anchor.text.size());
-        result.children.append(child);
-        result.ok = true;
-        return result;
-    }
-
-    // N-way split: consume the exact span from consecutive active blocks in
-    // reading order. A fragment must be a real prefix of the remaining text.
-    QString remaining = anchor.text;
+    QVector<bool> covered(anchor.text.size(), false);
     QVector<Anchor> children;
-    for (const SourceBlock &block : candidates) {
-        if (remaining.isEmpty()) break;
-        int bestLen = 0;
-        int bestAt = -1;
-        const int maxLen = qMin(remaining.size(), block.text.size());
-        for (int len = maxLen; len >= 1; --len) {
-            const int at = block.text.indexOf(remaining.left(len));
-            if (at >= 0) {
-                bestLen = len;
-                bestAt = at;
-                break;
-            }
+    for (const SourceBlock *block : std::as_const(blocks)) {
+        int s = qMax(start, block->textStart);
+        int e = qMin(end, block->textEnd);
+        // Whitespace at a cut belongs to no quote fragment.
+        while (s < e && anchor.text.at(s - start).isSpace()) ++s;
+        while (e > s && anchor.text.at(e - 1 - start).isSpace()) --e;
+        if (e <= s) continue;
+        const QStringView piece = QStringView(anchor.text).mid(s - start, e - s);
+        if (QStringView(block->text).mid(s - block->textStart, e - s) != piece) {
+            return result; // the block's text there is not the quote
         }
-        if (bestLen <= 0) {
-            continue;
-        }
+        for (int k = s; k < e; ++k) covered[k - start] = true;
         Anchor child = anchor;
-        child.blockId = block.id;
-        child.blockStart = quint32(bestAt);
-        child.blockEnd = quint32(bestAt + bestLen);
-        child.text = remaining.left(bestLen);
-        child.page = quint16(block.page);
-        child.start = quint32(block.textStart + bestAt);
-        child.end = quint32(child.start + bestLen);
+        child.blockId = block->id;
+        child.blockStart = quint32(s - block->textStart);
+        child.blockEnd = quint32(e - block->textStart);
+        child.text = piece.toString();
+        child.start = quint32(s);
+        child.end = quint32(e);
         children.append(child);
-        remaining.remove(0, bestLen);
     }
-    if (remaining.isEmpty() && !children.isEmpty()) {
-        result.children = children;
-        result.ok = true;
+    for (int k = 0; k < covered.size(); ++k) {
+        if (!covered.at(k) && !anchor.text.at(k).isSpace()) {
+            return result; // part of the quote lies in no active text block
+        }
     }
+    if (children.isEmpty()) {
+        return result;
+    }
+    result.children = children;
+    result.ok = true;
     return result;
 }
 
@@ -1502,6 +1467,22 @@ QVector<QByteArray> SourceBlockStore::activeIds(const QByteArray &docSha) const
     return ids;
 }
 
+bool SourceBlockStore::assign(BlockAssignment &a) const
+{
+    if (!m_db || a.text.isEmpty() || a.end <= a.start) return false;
+    for (const SourceBlock &block : blocksForPage(a.docSha, QStringLiteral("text"), a.page)) {
+        if (a.start < block.textStart || a.end > block.textEnd) continue;
+        const int s = a.start - block.textStart;
+        const int e = a.end - block.textStart;
+        if (QStringView(block.text).mid(s, e - s) != a.text) return false;
+        a.blockId = block.id;
+        a.blockStart = s;
+        a.blockEnd = e;
+        return true;
+    }
+    return false;
+}
+
 int SourceBlockStore::pruneSuperseded(const QSet<QByteArray> &referenced, QString *error)
 {
     if (!m_db) return -1;
@@ -1725,6 +1706,19 @@ public:
         }
     }
 
+    void assignBlocks(QVector<BlockAssignment> assignments)
+    {
+        if (m_stop || !m_openError.isEmpty()) return;
+        QVector<BlockAssignment> assigned;
+        for (BlockAssignment &a : assignments) {
+            if (m_store.assign(a)) assigned.append(a);
+        }
+        if (assigned.isEmpty()) return;
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, assigned] {
+            emit owner->blocksAssigned(assigned);
+        }, Qt::QueuedConnection);
+    }
+
     std::atomic<bool> m_stop{false};
 
 private:
@@ -1784,6 +1778,13 @@ void SourceBlockIndex::prune(const QSet<QByteArray> &referencedBlockIds)
 {
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, referencedBlockIds] {
         worker->prune(referencedBlockIds);
+    }, Qt::QueuedConnection);
+}
+
+void SourceBlockIndex::assignBlocks(const QVector<BlockAssignment> &assignments)
+{
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, assignments] {
+        worker->assignBlocks(assignments);
     }, Qt::QueuedConnection);
 }
 
