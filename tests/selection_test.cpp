@@ -4,6 +4,7 @@
 #include "theme.h"
 
 #include <QApplication>
+#include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPageSize>
@@ -197,6 +198,13 @@ int main(int argc, char **argv)
     LiquidView liquid;
     liquid.resize(600, 400);
     liquid.show();
+    liquid.setZoom(1.0);
+    check(qAbs(liquid.readingColumnWidth() - Theme::ReadingColumnPx) < 0.5,
+          "liquid prose measure is the shared reading column");
+    liquid.setZoom(1.5);
+    check(qAbs(liquid.readingColumnWidth() - Theme::ReadingColumnPx * 1.5) < 0.5,
+          "liquid reading column scales with zoom");
+    liquid.setZoom(1.0);
     liquid.setBlocks(blocks);
     QApplication::processEvents();
     check(liquid.blocks().size() == 3, "liquid holds all text blocks");

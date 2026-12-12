@@ -31,7 +31,6 @@ namespace {
 constexpr qreal kMarginX = 28;
 constexpr qreal kMarginY = 20;
 constexpr qreal kBlockGap = 10;
-constexpr qreal kMaxColumn = 760;   // a comfortable reading measure
 constexpr int kMaxLayouts = 400;
 constexpr int kRefineBudgetMs = 6;  // per idle slice
 
@@ -157,6 +156,7 @@ LiquidView::LiquidView(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
     verticalScrollBar()->setSingleStep(24);
     m_zoom = qBound<qreal>(0.6, QSettings().value(QStringLiteral("liquid/zoom"), 1.0).toReal(), 2.5);
+    m_columnMeasure = measureColumn();
     m_refineTimer->setSingleShot(true);
     m_refineTimer->setInterval(0);
     connect(m_refineTimer, &QTimer::timeout, this, &LiquidView::refineSome);
@@ -172,9 +172,16 @@ bool LiquidView::isVisual(int index) const
     return m_blocks.at(index).recipe == QLatin1String("visual");
 }
 
+qreal LiquidView::measureColumn() const
+{
+    // The shared reading measure, scaled with zoom so a line keeps the same
+    // words at any zoom.
+    return Theme::ReadingColumnPx * m_zoom;
+}
+
 qreal LiquidView::columnWidth() const
 {
-    return qBound<qreal>(120, viewport()->width() - 2 * kMarginX, kMaxColumn);
+    return qBound<qreal>(120, viewport()->width() - 2 * kMarginX, m_columnMeasure);
 }
 
 qreal LiquidView::columnLeft() const
@@ -241,6 +248,7 @@ void LiquidView::setZoom(qreal zoom)
     if (qFuzzyCompare(zoom, m_zoom)) return;
     m_zoom = zoom;
     QSettings().setValue(QStringLiteral("liquid/zoom"), m_zoom);
+    m_columnMeasure = measureColumn();
     m_metrics.clear();
     m_width = -1; // forces new layouts and crops at the new size
     relayout();

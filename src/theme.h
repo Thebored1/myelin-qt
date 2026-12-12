@@ -37,6 +37,8 @@ inline const QColor Link      {0xc7, 0x92, 0xea};
 
 // Type
 inline const QString UiFamily   = QStringLiteral("Inter");
+// Reading measure for prose (notes and liquid sources), in pixels.
+inline constexpr qreal ReadingColumnPx = 720;
 inline const QString MonoFamily = QStringLiteral("JetBrains Mono");
 constexpr int UiPixelSize = 13;
 constexpr int UiPointSize = 10; // editor body base

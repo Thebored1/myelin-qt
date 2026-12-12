@@ -106,6 +106,9 @@ public:
     int exactCount() const;
     int highlightCount() const { return int(m_highlights.size()); }
     int markCount() const { return int(m_markList.size()); }
+    // Test hook: the prose measure in pixels
+    // (Theme::ReadingColumnPx at the current zoom), before the pane clamp.
+    qreal readingColumnWidth() const { return m_columnMeasure; }
     qreal contentHeight() const { return m_tops.isEmpty() ? 0 : m_tops.last(); }
 
 signals:
@@ -129,6 +132,7 @@ private:
     bool isVisual(int index) const;
     qreal columnWidth() const;
     qreal columnLeft() const;
+    qreal measureColumn() const;
     QFont fontFor(const QString &kind) const;
     qreal marginTop(int index) const;
     qreal estimateHeight(int index) const;
@@ -164,6 +168,7 @@ private:
     QVector<qreal> m_tops;                 // block i occupies [m_tops[i], m_tops[i+1])
     qreal m_width = -1;
     qreal m_zoom = 1.0;
+    qreal m_columnMeasure = 720;   // Theme::ReadingColumnPx at m_zoom
     mutable QHash<int, QTextLayout *> m_layouts;
     mutable QHash<QString, QPair<qreal, qreal>> m_metrics; // kind -> avg char width, line spacing
     QTimer *m_refineTimer = nullptr;

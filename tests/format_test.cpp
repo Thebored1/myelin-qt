@@ -1,8 +1,15 @@
 #include "markdowneditor.h"
 #include "theme.h"
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QFontMetricsF>
+#include <QMouseEvent>
+#include <QScrollBar>
 #include <QTextBlock>
+#include <QTextLayout>
+#include <QTextTable>
 #include <QTest>
+#include <QWheelEvent>
 #include <cstdio>
 using I=MarkdownEditor::Inline; using B=MarkdownEditor::BlockStyle;
 // Toolbar / shortcut formatting: every action must produce exactly the
@@ -66,4 +73,111 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
    bool same=true; QString detail; for(int i=0;i<heights.size();++i){ if(qAbs(heights[i]-heights[0])>0.5) same=false; detail+=QString("%1=%2 ").arg(probes[i]).arg(heights[i]); }
    if(!same) fails++;
    printf("%s every block keeps its height while edited%s%s\n", same?"ok  ":"FAIL", same?"":": ", same?"":qPrintable(detail)); }
+ { // The prose measure is a fixed pixel width shared with the liquid view,
+   // independent of the desktop font, and notes use the app's text face.
+   setup("intro"); e.resize(900,500); a.processEvents();
+   bool measureOk=qAbs(e.readingColumnWidth()-Theme::ReadingColumnPx)<0.5
+       && !QFontInfo(e.font()).fixedPitch();
+   if(!measureOk) fails++;
+   printf("%s prose measure is %.0f px in a proportional face (%.1f)\n",
+          measureOk?"ok  ":"FAIL", Theme::ReadingColumnPx, e.readingColumnWidth()); }
+ { // Prose wraps inside the measure; on a narrow pane it wraps to the pane.
+   setup("intro\n\n"+QString("word ").repeated(400)); e.resize(900,500); a.processEvents();
+   auto paraLines=[&](){ for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()) if(b.text().contains("word word word")) return b; return QTextBlock(); };
+   QTextBlock para=paraLines(); qreal widest=0;
+   if(para.isValid()) for(int i=0;i<para.layout()->lineCount();++i) widest=qMax(widest,para.layout()->lineAt(i).naturalTextWidth());
+   const bool wrapped=para.isValid() && para.layout()->lineCount()>1 && widest<=e.readingColumnWidth()+1;
+   e.resize(320,500); a.processEvents(); para=paraLines(); qreal narrowWidest=0;
+   if(para.isValid()) for(int i=0;i<para.layout()->lineCount();++i) narrowWidest=qMax(narrowWidest,para.layout()->lineAt(i).naturalTextWidth());
+   const bool narrow=para.isValid() && narrowWidest<=e.viewport()->width()-47;
+   e.resize(900,500); a.processEvents();
+   const bool ok=wrapped && narrow;
+   if(!ok) fails++;
+   printf("%s prose wraps at 70ch, narrows to the pane (%.1f / %.1f)\n",
+          ok?"ok  ":"FAIL", widest, narrowWidest); }
+ { // A long fenced line, a wide table and indented code do not wrap; each
+   // scrolls horizontally in its own block.
+   const QString fenced="FENCED_TOKEN_"+QString("x").repeated(240);
+   const QString indented="INDENTED_TOKEN_"+QString("y").repeated(240);
+   const QString wide=QString("WIDE_CELL ").repeated(28);
+   // Eight wrapping columns: even at their minimum width they overflow a
+   // 700 px pane, so this table must scroll; its cells wrap, not stretch.
+   QString header="|", rule="|", row="|";
+   for(int c=0;c<8;++c){ header+=" "+wide+" |"; rule+="---|"; row+=" x |"; }
+   const QString src="intro\n\n```cpp\n"+fenced+"\n```\n\n"+header+"\n"+rule+"\n"+row+"\n\n    "+indented+"\n\nafter";
+   setup(src); e.resize(700,700); a.processEvents();
+   QTextTable *code=nullptr,*table=nullptr,*indent=nullptr;
+   for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()){
+     QTextTable*t=QTextCursor(b).currentTable(); if(!t) continue;
+     if(b.text().contains("FENCED_TOKEN")) code=t;
+     if(b.text().contains("INDENTED_TOKEN")) indent=t;
+     if(b.text().contains("WIDE_CELL")) table=t;
+   }
+   auto noWrap=[&](QTextTable*t,const QString&token){ if(!t) return false; for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()) if(b.text().contains(token) && QTextCursor(b).currentTable()==t) return b.layout() && b.layout()->lineCount()==1; return false; };
+   bool wideEnough = code && table && indent
+       && e.document()->documentLayout()->frameBoundingRect(code).width()>e.viewport()->width()-48
+       && e.document()->documentLayout()->frameBoundingRect(indent).width()>e.viewport()->width()-48;
+   auto wraps=[&](QTextTable*t,const QString&token){ if(!t) return false; for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()) if(b.text().contains(token) && QTextCursor(b).currentTable()==t) return b.layout() && b.layout()->lineCount()>1; return false; };
+   bool noWrapOk=noWrap(code,"FENCED_TOKEN") && noWrap(indent,"INDENTED_TOKEN") && wraps(table,"WIDE_CELL");
+   auto scroll=[&](QTextTable*t){ if(!t) return false; QTextCursor c=t->cellAt(0,0).firstCursorPosition(); QRect cr=e.cursorRect(c); QPoint at=cr.topLeft()+QPoint(70,4); const qreal before=t->format().leftMargin(); QWheelEvent ev(QPointF(at),e.viewport()->mapToGlobal(at),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::ShiftModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(e.viewport(),&ev); a.processEvents(); return t->format().leftMargin()<before-0.5; };
+   const bool codeScroll=scroll(code), tableScroll=scroll(table);
+   bool clickOk=true;
+   auto click=[&](QTextTable*t,int dy){ if(!t) return false; QTextCursor c=t->cellAt(0,0).firstCursorPosition(); QRect cr=e.cursorRect(c); QPoint at=cr.topLeft()+QPoint(70,dy); QMouseEvent press(QEvent::MouseButtonPress,at,e.viewport()->mapToGlobal(at),Qt::LeftButton,Qt::LeftButton,{}); QApplication::sendEvent(e.viewport(),&press); QMouseEvent rel(QEvent::MouseButtonRelease,at,e.viewport()->mapToGlobal(at),Qt::LeftButton,Qt::NoButton,{}); QApplication::sendEvent(e.viewport(),&rel); a.processEvents(); return e.textCursor().currentTable()!=nullptr; };
+   clickOk = click(table,4);
+   clickOk = clickOk && (click(code,20) || e.textCursor().block().text().contains("FENCED_TOKEN"));
+   const bool ok=wideEnough && noWrapOk && codeScroll && tableScroll && clickOk;
+   if(!ok) fails++;
+   printf("%s code stays unwrapped, table cells wrap, both scroll when too wide (%d/%d/%d/%d/%d)\n",ok?"ok  ":"FAIL",wideEnough,noWrapOk,codeScroll,tableScroll,clickOk); }
+ { // A click lands in the cell under the pointer, before and after the
+   // table is scrolled sideways (the scroll is a layout margin, so Qt's own
+   // hit test already sees it; it must not be corrected twice).
+   QString header="|", rule="|", row1="|";
+   for(int c=0;c<8;++c){ header+=QString(" H%1 %2 |").arg(c).arg(QString("head ").repeated(12)); rule+="---|"; row1+=QString(" C%1 |").arg(c); }
+   setup("intro\n\n"+header+"\n"+rule+"\n"+row1+"\n\nafter"); e.resize(900,600); a.processEvents();
+   QTextTable *t=nullptr;
+   for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()) if(QTextCursor(b).currentTable()){ t=QTextCursor(b).currentTable(); break; }
+   auto clickCell=[&](int col){ QTextCursor c=t->cellAt(1,col).firstCursorPosition(); QPoint at=e.cursorRect(c).center()+QPoint(2,0);
+     QMouseEvent press(QEvent::MouseButtonPress,at,e.viewport()->mapToGlobal(at),Qt::LeftButton,Qt::LeftButton,{}); QApplication::sendEvent(e.viewport(),&press);
+     QMouseEvent rel(QEvent::MouseButtonRelease,at,e.viewport()->mapToGlobal(at),Qt::LeftButton,Qt::NoButton,{}); QApplication::sendEvent(e.viewport(),&rel); a.processEvents();
+     QTextTable *ct=e.textCursor().currentTable(); return ct ? ct->cellAt(e.textCursor()).column() : -1; };
+   int got0=-9,got1=-9,got2=-9; bool scrolled=false;
+   if(t){ got0=clickCell(0); got1=clickCell(1);
+     QPoint at=e.cursorRect(t->cellAt(1,0).firstCursorPosition()).center();
+     for(int k=0;k<8;++k){ QWheelEvent ev(QPointF(at),e.viewport()->mapToGlobal(at),QPoint(),QPoint(0,-120),Qt::NoButton,Qt::ShiftModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(e.viewport(),&ev); }
+     a.processEvents(); scrolled=t->format().leftMargin()<-400; got2=clickCell(2); }
+   const bool ok=t && got0==0 && got1==1 && got2==2 && scrolled;
+   if(!ok) fails++;
+   printf("%s clicks land in the cell under the pointer (%d %d %d, scrolled %d)\n",ok?"ok  ":"FAIL",got0,got1,got2,scrolled); }
+ { // Vertical scrolling over a table moves the page, never the table;
+   // a horizontal swipe moves the table.
+   QString header="|", rule="|", row1="|";
+   for(int c=0;c<8;++c){ header+=QString(" H%1 %2 |").arg(c).arg(QString("head ").repeated(12)); rule+="---|"; row1+=QString(" C%1 |").arg(c); }
+   QString src="intro\n\n"+header+"\n"+rule+"\n"+row1+"\n\n"; for(int i=0;i<80;++i) src+=QString("line %1\n\n").arg(i);
+   setup(src); e.resize(900,400); a.processEvents();
+   QTextTable *t=nullptr;
+   for(QTextBlock b=e.document()->begin();b.isValid();b=b.next()) if(QTextCursor(b).currentTable()){ t=QTextCursor(b).currentTable(); break; }
+   bool ok=false;
+   if(t){ QPoint at=e.cursorRect(t->cellAt(1,0).firstCursorPosition()).center();
+     const qreal m0=t->format().leftMargin(); const int v0=e.verticalScrollBar()->value();
+     auto wheel=[&](QPoint pixels, QPoint angle){ QWheelEvent ev(QPointF(at),e.viewport()->mapToGlobal(at),pixels,angle,Qt::NoButton,{},Qt::NoScrollPhase,false); QApplication::sendEvent(e.viewport(),&ev); a.processEvents(); };
+     wheel(QPoint(0,-40),QPoint(0,-120));          // trackpad / wheel down
+     const bool pageMoved=e.verticalScrollBar()->value()>v0, tableStill=qAbs(t->format().leftMargin()-m0)<0.5;
+     at=e.cursorRect(t->cellAt(1,0).firstCursorPosition()).center(); // page moved
+     wheel(QPoint(-60,0),QPoint(-120,0));          // swipe left: reveal the right
+     const bool tableMoved=t->format().leftMargin()<m0-1;
+     ok=pageMoved && tableStill && tableMoved;
+     printf("%s vertical scroll moves the page, horizontal the table (page %d, table still %d, table moved %d)\n",ok?"ok  ":"FAIL",pageMoved,tableStill,tableMoved); }
+   if(!ok) fails++; }
+ { // Entering any of those blocks still leaves every height unchanged.
+   const QString fenced="FENCED_TOKEN_"+QString("x").repeated(240);
+   const QString indented="INDENTED_TOKEN_"+QString("y").repeated(240);
+   const QString wide=QString("WIDE_CELL ").repeated(28);
+   const QString src="intro\n\n```cpp\n"+fenced+"\n```\n\n| "+wide+" | "+wide+" |\n|---|---|\n| a | b |\n\n    "+indented+"\n\nafter";
+   setup(src); e.resize(700,700); select("intro",0,0); const qreal base=e.document()->size().height();
+   select("WIDE_CELL",1,1); const qreal tableH=e.document()->size().height();
+   select("FENCED_TOKEN",1,1); const qreal codeH=e.document()->size().height();
+   select("INDENTED_TOKEN",1,1); const qreal indentH=e.document()->size().height();
+   const bool ok=qAbs(tableH-base)<0.5 && qAbs(codeH-base)<0.5 && qAbs(indentH-base)<0.5;
+   if(!ok) fails++;
+   printf("%s wide blocks keep their height while edited (%.1f %.1f %.1f %.1f)\n",ok?"ok  ":"FAIL",base,tableH,codeH,indentH); }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

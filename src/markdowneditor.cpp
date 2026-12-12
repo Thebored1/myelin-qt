@@ -4,20 +4,26 @@
 
 #include <QAbstractTextDocumentLayout>
 #include <QFontDatabase>
+#include <QFontMetricsF>
 
 #include "theme.h"
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QKeySequence>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextFrame>
 #include <QTextTable>
+#include <QTextTableCell>
+#include <QWheelEvent>
 
 #include <QSet>
 
@@ -27,6 +33,8 @@ constexpr int kUndoLimit = 200;
 // rendered and raw (editing) headings, so a heading never changes size when
 // the cursor enters it.
 constexpr qreal kBodyScale = 0.9;
+constexpr qreal kCodePadding = 8; // inside code bands
+constexpr qreal kMaxCellWidth = 340; // table columns wrap beyond this
 constexpr qreal kHeadingScale[] = {1.0, 1.6, 1.35, 1.18, 1.08, 1.0, 1.0};
 // Line height as a percentage of the font's natural height, for every line
 // (rendered and raw alike, so nothing moves when the cursor enters a line).
@@ -187,19 +195,211 @@ int MarkdownEditor::leftMarginFor(const LineDecor &decor)
     }
 }
 
+QTextTable *MarkdownEditor::insertCodeTable(QTextCursor &cursor, int firstLine, int lastLine,
+                                            bool fence, int *holderBlock,
+                                            QVector<int> *lineBlocks)
+{
+    qreal width = m_columnWidth;
+    // The font the code is actually drawn in: the code format's family on
+    // the document's size.
+    const QFontMetricsF codeMetrics(m_codeFormat.font().resolve(document()->defaultFont()));
+    for (int line = firstLine; line <= lastLine; ++line) {
+        QString shown = m_lines.at(line);
+        if (fence) {
+            const QString trimmed = shown.trimmed();
+            if (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~"))) {
+                shown = trimmed.mid(3).trimmed();
+            }
+        } else {
+            shown = shown.mid(m_decor.at(line).stripChars);
+        }
+        width = qMax(width, codeMetrics.horizontalAdvance(shown) + 2 * kCodePadding + 8);
+    }
+
+    *holderBlock = cursor.blockNumber();
+    QTextTableFormat format;
+    format.setWidth(QTextLength(QTextLength::FixedLength, width));
+    // Inner padding keeps code off the band's edges; the margins separate
+    // the band from the prose around it. Same in rendered and raw modes, so
+    // entering the block never changes its height.
+    format.setCellPadding(kCodePadding);
+    format.setCellSpacing(0);
+    format.setBorder(0);
+    format.setBackground(m_codeBackground);
+    format.setTopMargin(4);
+    format.setBottomMargin(10);
+    format.setLeftMargin(-m_columnInset);
+    QTextTable *table = cursor.insertTable(1, 1, format);
+    m_codeTables.insert(table);
+    // The band is the cell's background, so it covers the inner padding
+    // too (block backgrounds would stop at the text).
+    {
+        QTextTableCell cell = table->cellAt(0, 0);
+        QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
+        cellFormat.setBackground(m_codeBackground);
+        cell.setFormat(cellFormat);
+    }
+
+    QTextCursor inside(table->cellAt(0, 0).firstCursorPosition());
+    inside.setCharFormat(QTextCharFormat());
+    const QTextBlockFormat defaultBlockFormat;
+    for (int line = firstLine; line <= lastLine; ++line) {
+        if (line != firstLine) inside.insertBlock(defaultBlockFormat);
+        const bool rawLine = m_rawFirstLine >= 0 && line >= m_rawFirstLine
+            && line <= m_rawLastLine;
+        QTextBlockFormat blockFormat = inside.blockFormat();
+        blockFormat.setTopMargin(0);
+        blockFormat.setBottomMargin(0);
+        blockFormat.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
+        blockFormat.setNonBreakableLines(true); // code never wraps; it scrolls
+        if (rawLine) {
+            blockFormat.setBackground(m_rawBackground);
+        } else {
+            blockFormat.clearBackground();
+        }
+        inside.setBlockFormat(blockFormat);
+
+        const QString text = m_lines.at(line);
+        const QString trimmed = text.trimmed();
+        const bool marker = fence
+            && (trimmed.startsWith(QStringLiteral("```")) || trimmed.startsWith(QStringLiteral("~~~")));
+        if (marker) {
+            QTextCharFormat dim = m_codeFormat;
+            dim.setForeground(m_markupFormat.foreground());
+            inside.insertText(rawLine ? text : trimmed.mid(3).trimmed(), dim);
+            if (inside.block().text().isEmpty()) {
+                inside.setBlockCharFormat(m_codeFormat);
+            }
+        } else {
+            inside.insertText(fence ? text : text.mid(m_decor.at(line).stripChars), m_codeFormat);
+        }
+        lineBlocks->append(inside.blockNumber());
+        m_renderedBlockFormats.insert(line, inside.blockFormat());
+    }
+
+    // Leave the outer cursor on the empty block after the table, so the next
+    // construct continues there instead of inside the code cell.
+    cursor = QTextCursor(document());
+    cursor.setPosition(table->lastPosition() + 1);
+    m_scrollBlocks.append({table, firstLine, lastLine, width, true});
+    return table;
+}
+
+void MarkdownEditor::makeTableScrollable(QTextTable *table, int firstLine, int lastLine,
+                                         bool code, qreal width)
+{
+    if (!table) return;
+    QVector<qreal> natural; // tables: capped natural width per column
+    if (!code) {
+        const int columns = table->columns();
+        QVector<qreal> columnWidth(columns, 0);
+        for (int row = 0; row < table->rows(); ++row) {
+            for (int column = 0; column < columns; ++column) {
+                const QTextTableCell cell = table->cellAt(row, column);
+                QTextBlock block = cell.firstCursorPosition().block();
+                while (block.isValid() && block.position() <= cell.lastPosition()) {
+                    qreal lineWidth = 0;
+                    for (auto it = block.begin(); !it.atEnd(); ++it) {
+                        const QTextFragment fragment = it.fragment();
+                        QFont f = fragment.charFormat().font();
+                        if (f.family().isEmpty()) f = document()->defaultFont();
+                        lineWidth += QFontMetricsF(f).horizontalAdvance(fragment.text());
+                    }
+                    // Sentence-length cells wrap inside a capped column
+                    // instead of stretching the table across the screen.
+                    columnWidth[column] = qMax(columnWidth[column],
+                                               qMin(lineWidth + 24, kMaxCellWidth));
+                    block = block.next();
+                }
+            }
+        }
+        natural = columnWidth;
+        // Quiet grid: collapsed hairlines and a raised, left-aligned header
+        // row (Qt's HTML tables default to thick bevelled double lines and
+        // centred headers). Column widths are set by fitTableColumns().
+        QTextTableFormat format = table->format();
+        format.setBorderCollapse(true);
+        format.setBorder(0);
+        format.setCellSpacing(0);
+        format.setCellPadding(7);
+        table->setFormat(format);
+        // Rows are separated by hairlines; the header sits on a raised band
+        // with a stronger rule under it.
+        for (int row = 0; row < table->rows(); ++row) {
+            for (int column = 0; column < columns; ++column) {
+                QTextTableCell cell = table->cellAt(row, column);
+                QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
+                cellFormat.setTopBorder(0);
+                cellFormat.setLeftBorder(0);
+                cellFormat.setRightBorder(0);
+                cellFormat.setBottomBorder(1);
+                cellFormat.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                cellFormat.setBottomBorderBrush(row == 0 ? Theme::BorderHi : Theme::Border);
+                if (row == 0) cellFormat.setBackground(Theme::Raised);
+                cell.setFormat(cellFormat);
+                if (row != 0) continue;
+                for (QTextBlock b = cell.firstCursorPosition().block();
+                     b.isValid() && b.position() <= cell.lastPosition(); b = b.next()) {
+                    QTextCursor c(b);
+                    QTextBlockFormat bf = c.blockFormat();
+                    bf.setAlignment(Qt::AlignLeft);
+                    c.setBlockFormat(bf);
+                }
+            }
+        }
+    }
+    ScrollBlock block{table, firstLine, lastLine, width, code, natural};
+    fitTableColumns(block); // tables only; code blocks have no columns
+    m_scrollBlocks.append(block);
+}
+
+void MarkdownEditor::fitTableColumns(ScrollBlock &block) const
+{
+    // Natural (capped) column widths: long cells wrap at the cap, and a
+    // table wider than the space right of the text scrolls sideways. A
+    // narrow table still spans the text column.
+    if (!block.table || block.natural.isEmpty()) return;
+    QVector<qreal> widths = block.natural;
+    qreal sum = 0;
+    for (qreal w : std::as_const(widths)) sum += w;
+    const qreal column = qMin(m_columnWidth, qMax<qreal>(160, viewport()->width() - 48));
+    if (sum < column) {
+        widths.last() += column - sum;
+        sum = column;
+    }
+    QVector<QTextLength> constraints;
+    constraints.reserve(widths.size());
+    for (qreal w : std::as_const(widths)) constraints.append(QTextLength(QTextLength::FixedLength, w));
+    QTextTableFormat format = block.table->format();
+    if (format.columnWidthConstraints() == constraints && qFuzzyCompare(block.width, sum)) return;
+    format.setColumnWidthConstraints(constraints);
+    format.setWidth(QTextLength(QTextLength::FixedLength, sum));
+    block.width = sum;
+    block.table->setFormat(format);
+}
+
 MarkdownEditor::MarkdownEditor(QWidget *parent)
     : QTextEdit(parent)
 {
     setAcceptDrops(false);
     setTabChangesFocus(false);
     setCursorWidth(0); // draw our own caret in paintEvent()
-    QFont noteFont = font();
-    noteFont.setPointSizeF(qMax<qreal>(8.0, noteFont.pointSizeF() * kBodyScale));
+    // Notes read in the app's text face (as the liquid view does), not the
+    // desktop default, which may be monospace; code keeps the fixed font.
+    QFont noteFont(Theme::UiFamily);
+    noteFont.setFamilies({Theme::UiFamily, QStringLiteral("Noto Sans"), QStringLiteral("DejaVu Sans")});
+    noteFont.setPointSizeF(Theme::UiPointSize + 1.0);
+    // Skip OpenType shaping (kerning/ligatures) for Latin text: re-wrapping a
+    // long note on resize is ~4x faster (22 -> 5.5 ms in perf-bench), and the
+    // difference is invisible at body size. Complex scripts still shape.
+    noteFont.setStyleStrategy(QFont::PreferNoShaping);
     setFont(noteFont);
-    // Notes wrap to the window; nothing should ever need sideways scrolling.
+    // Prose wraps to a fixed-width reading column; code and tables scroll
+    // inside their own block, so the editor itself never scrolls sideways.
     setLineWrapMode(QTextEdit::WidgetWidth);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     document()->setDocumentMargin(24);
+    measureColumn();
 
     m_hiddenFormat = QTextCharFormat();
     m_hiddenFormat.setForeground(QColor(Qt::transparent));
@@ -228,6 +428,320 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
             });
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::onCursorMoved);
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::formatStateChanged);
+}
+
+void MarkdownEditor::measureColumn()
+{
+    // A fixed reading measure in pixels, shared with the liquid view.
+    m_columnWidth = Theme::ReadingColumnPx;
+}
+
+void MarkdownEditor::applyColumnLayout()
+{
+    const qreal base = 24;
+    const qreal available = qMax<qreal>(160, viewport()->width() - 2 * base);
+    m_columnInset = qMax<qreal>(0, (available - m_columnWidth) / 2);
+    const qreal margin = base + m_columnInset;
+    QTextFrameFormat format = document()->rootFrame()->frameFormat();
+    if (!qFuzzyCompare(format.leftMargin(), margin)
+        || !qFuzzyCompare(format.rightMargin(), margin)
+        || !qFuzzyCompare(format.topMargin(), base)
+        || !qFuzzyCompare(format.bottomMargin(), base)) {
+        format.setLeftMargin(margin);
+        format.setRightMargin(margin);
+        format.setTopMargin(base);
+        format.setBottomMargin(base);
+        const bool rebuilding = m_rebuilding;
+        m_rebuilding = true; // layout changes are not source edits
+        document()->rootFrame()->setFrameFormat(format);
+        m_rebuilding = rebuilding;
+    }
+}
+
+QPointF MarkdownEditor::documentOffset() const
+{
+    const QTextBlock first = document()->firstBlock();
+    if (!first.isValid()) return {};
+    const QRectF firstRect = document()->documentLayout()->blockBoundingRect(first);
+    const QRect firstCursor = cursorRect(QTextCursor(first));
+    return QPointF(firstRect.x() - firstCursor.x(), firstRect.y() - firstCursor.y());
+}
+
+void MarkdownEditor::resizeEvent(QResizeEvent *event)
+{
+    QTextEdit::resizeEvent(event);
+    if (m_columnWidth <= 0) measureColumn();
+    applyColumnLayout();
+    if (!m_rebuilding && !m_scrollBlocks.isEmpty()) applyScrollFormats();
+    viewport()->update();
+}
+
+void MarkdownEditor::changeEvent(QEvent *event)
+{
+    QTextEdit::changeEvent(event);
+    if (event->type() != QEvent::FontChange) return;
+    measureColumn();
+    if (!m_rebuilding && document() && !document()->isEmpty()) {
+        rebuild();
+    }
+}
+
+qreal MarkdownEditor::visibleWidth(const ScrollBlock &block) const
+{
+    // From the block's left edge (the text's left edge) to the pane's right.
+    const qreal paneRight = qMax<qreal>(24 + 160, viewport()->width() - 24);
+    return qMax<qreal>(40, paneRight - blockX(block));
+}
+
+qreal MarkdownEditor::scrollMaximum(const ScrollBlock &block) const
+{
+    return qMax<qreal>(0, block.width - visibleWidth(block));
+}
+
+qreal MarkdownEditor::blockX(const ScrollBlock &block) const
+{
+    // Tables and code start where the text starts and extend to the right;
+    // past the pane's edge they scroll sideways (see visibleWidth()).
+    Q_UNUSED(block);
+    return 24 + m_columnInset;
+}
+
+qreal MarkdownEditor::scrollLeft(const ScrollBlock &block, qreal value) const
+{
+    // Table margin relative to the root frame's left edge (the column).
+    return blockX(block) - 24 - m_columnInset - value;
+}
+
+QRectF MarkdownEditor::scrollBarRect(const ScrollBlock &block) const
+{
+    if (!block.table) return {};
+    const QPointF offset = documentOffset();
+    const QRectF frame = document()->documentLayout()->frameBoundingRect(block.table);
+    // Keep the bar inside the band: for code, in the bottom padding under
+    // the last line (the frame rect also spans the gap to the next block).
+    qreal bottom = frame.translated(-offset).bottom();
+    if (block.code) {
+        const QTextTableCell cell = block.table->cellAt(0, 0);
+        const QTextBlock last = document()->findBlock(cell.lastPosition());
+        bottom = document()->documentLayout()->blockBoundingRect(last).bottom()
+            - offset.y() + kCodePadding;
+    }
+    // The track spans what is visible of the block: text edge to pane edge.
+    return QRectF(blockX(block), bottom - 4, visibleWidth(block), 4);
+}
+
+void MarkdownEditor::paintScrollBars(QPainter &painter)
+{
+    for (const ScrollBlock &block : std::as_const(m_scrollBlocks)) {
+        const qreal maximum = scrollMaximum(block);
+        if (maximum <= 0.5) continue;
+        const QRectF track = scrollBarRect(block);
+        if (!track.isValid() || !track.intersects(viewport()->rect())) continue;
+        const qreal fraction = qBound<qreal>(0.08, visibleWidth(block) / qMax<qreal>(1, block.width), 1.0);
+        const qreal thumbWidth = qMax<qreal>(12, track.width() * fraction);
+        const qreal value = qBound<qreal>(0, m_hscroll.value(block.firstLine, 0), maximum);
+        const qreal thumbX = track.left() + (track.width() - thumbWidth) * value / maximum;
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Theme::Raised);
+        painter.drawRoundedRect(track, 2, 2);
+        painter.setBrush(Theme::BorderHi);
+        painter.drawRoundedRect(QRectF(thumbX, track.top(), thumbWidth, track.height()), 2, 2);
+    }
+}
+
+int MarkdownEditor::scrollBarAt(const QPoint &viewportPos) const
+{
+    for (int i = 0; i < m_scrollBlocks.size(); ++i) {
+        if (scrollMaximum(m_scrollBlocks.at(i)) <= 0.5) continue;
+        if (scrollBarRect(m_scrollBlocks.at(i)).adjusted(-2, -4, 2, 4).contains(viewportPos)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int MarkdownEditor::scrollIndexAtPoint(const QPoint &viewportPos) const
+{
+    const QPointF documentPos = QPointF(viewportPos) + documentOffset();
+    int best = -1;
+    qreal bestTop = -1e9;
+    for (int i = 0; i < m_scrollBlocks.size(); ++i) {
+        const ScrollBlock &block = m_scrollBlocks.at(i);
+        if (!block.table) continue;
+        const QTextTableFormat format = block.table->format();
+        const QRectF frame = document()->documentLayout()->frameBoundingRect(block.table)
+                                 .adjusted(-2, format.topMargin() - 2, 2,
+                                           2 - format.bottomMargin());
+        // Adjacent tables overlap by the holder block's height. The one
+        // whose top is lower is the one the pointer is visually on.
+        if (frame.contains(documentPos) && frame.top() >= bestTop) {
+            best = i;
+            bestTop = frame.top();
+        }
+    }
+    return best;
+}
+
+int MarkdownEditor::scrollBlockAt(const QPoint &viewportPos) const
+{
+    const int bar = scrollBarAt(viewportPos);
+    return bar >= 0 ? bar : scrollIndexAtPoint(viewportPos);
+}
+
+QPointF MarkdownEditor::scrolledPoint(const QPointF &viewportPos) const
+{
+    const int index = scrollIndexAtPoint(viewportPos.toPoint());
+    if (index < 0) return viewportPos;
+    // The sideways shift is the table's layout margin, so QTextEdit's own
+    // hit test already places the click: no correction (correcting again
+    // put clicks one or more columns to the right).
+    return viewportPos;
+}
+
+void MarkdownEditor::applyScrollFormats()
+{
+    const bool rebuilding = m_rebuilding;
+    m_rebuilding = true; // table formats are not source edits
+    for (ScrollBlock &block : m_scrollBlocks) {
+        if (!block.table) continue;
+        fitTableColumns(block); // no-op unless the pane width changed the fit
+        const qreal maximum = scrollMaximum(block);
+        qreal value = qBound<qreal>(0, m_hscroll.value(block.firstLine, 0), maximum);
+        if (maximum <= 0.5) value = 0;
+        m_hscroll[block.firstLine] = value;
+        QTextTableFormat format = block.table->format();
+        format.setWidth(QTextLength(QTextLength::FixedLength, block.width));
+        format.setLeftMargin(scrollLeft(block, value));
+        block.table->setFormat(format);
+    }
+    m_rebuilding = rebuilding;
+}
+
+void MarkdownEditor::scrollBlockBy(int index, qreal delta)
+{
+    if (index < 0 || index >= m_scrollBlocks.size()) return;
+    ScrollBlock &block = m_scrollBlocks[index];
+    const qreal maximum = scrollMaximum(block);
+    if (maximum <= 0.5) return;
+    qreal value = qBound<qreal>(0, m_hscroll.value(block.firstLine, 0) + delta, maximum);
+    m_hscroll[block.firstLine] = value;
+    QTextTableFormat format = block.table->format();
+    format.setLeftMargin(scrollLeft(block, value));
+    const bool rebuilding = m_rebuilding;
+    m_rebuilding = true;
+    block.table->setFormat(format);
+    m_rebuilding = rebuilding;
+    viewport()->update();
+}
+
+void MarkdownEditor::wheelEvent(QWheelEvent *event)
+{
+    // Only a horizontal gesture (or Shift+wheel) scrolls a table or code
+    // block sideways; vertical scrolling over one always moves the page.
+    const int index = scrollBlockAt(event->position().toPoint());
+    if (index >= 0) {
+        const bool shift = event->modifiers() & Qt::ShiftModifier;
+        const QPoint pixels = event->pixelDelta();
+        const QPoint angle = event->angleDelta();
+        qreal delta = 0; // positive = reveal more on the right
+        if (!pixels.isNull()) {
+            if (qAbs(pixels.x()) > qAbs(pixels.y())) delta = -pixels.x();
+            else if (shift) delta = -pixels.y();
+        } else {
+            if (qAbs(angle.x()) > qAbs(angle.y())) delta = -angle.x() / 120.0 * 60;
+            else if (shift) delta = -angle.y() / 120.0 * 60;
+        }
+        if (!qFuzzyIsNull(delta)) {
+            scrollBlockBy(index, delta);
+            event->accept();
+            return;
+        }
+    }
+    QTextEdit::wheelEvent(event);
+}
+
+void MarkdownEditor::mousePressEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton) {
+        const int index = scrollBarAt(event->position().toPoint());
+        if (index >= 0) {
+            m_scrollDrag = index;
+            m_scrollDragStartX = event->position().x();
+            m_scrollDragStartValue = m_hscroll.value(m_scrollBlocks.at(index).firstLine, 0);
+            event->accept();
+            return;
+        }
+    }
+    const QPointF pos = scrolledPoint(event->position());
+    if (pos != event->position()) {
+        QMouseEvent adjusted(event->type(), pos, event->globalPosition(), event->button(),
+                             event->buttons(), event->modifiers());
+        QTextEdit::mousePressEvent(&adjusted);
+        return;
+    }
+    QTextEdit::mousePressEvent(event);
+}
+
+void MarkdownEditor::mouseMoveEvent(QMouseEvent *event)
+{
+    if (m_scrollDrag >= 0 && m_scrollDrag < m_scrollBlocks.size()) {
+        const ScrollBlock &block = m_scrollBlocks.at(m_scrollDrag);
+        const QRectF track = scrollBarRect(block);
+        const qreal maximum = scrollMaximum(block);
+        const qreal thumb = qMax<qreal>(12, track.width() * qBound<qreal>(0.08, visibleWidth(block) / qMax<qreal>(1, block.width), 1.0));
+        const qreal span = track.width() - thumb;
+        if (span > 0) {
+            const qreal delta = (event->position().x() - m_scrollDragStartX) / span * maximum;
+            const qreal value = qBound<qreal>(0, m_scrollDragStartValue + delta, maximum);
+            m_hscroll[block.firstLine] = value;
+            QTextTableFormat format = block.table->format();
+            format.setLeftMargin(scrollLeft(block, value));
+            const bool rebuilding = m_rebuilding;
+            m_rebuilding = true;
+            block.table->setFormat(format);
+            m_rebuilding = rebuilding;
+            viewport()->update();
+        }
+        event->accept();
+        return;
+    }
+    const QPointF pos = scrolledPoint(event->position());
+    if (pos != event->position()) {
+        QMouseEvent adjusted(event->type(), pos, event->globalPosition(), event->button(),
+                             event->buttons(), event->modifiers());
+        QTextEdit::mouseMoveEvent(&adjusted);
+        return;
+    }
+    QTextEdit::mouseMoveEvent(event);
+}
+
+void MarkdownEditor::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (m_scrollDrag >= 0) {
+        m_scrollDrag = -1;
+        event->accept();
+        return;
+    }
+    const QPointF pos = scrolledPoint(event->position());
+    if (pos != event->position()) {
+        QMouseEvent adjusted(event->type(), pos, event->globalPosition(), event->button(),
+                             event->buttons(), event->modifiers());
+        QTextEdit::mouseReleaseEvent(&adjusted);
+        return;
+    }
+    QTextEdit::mouseReleaseEvent(event);
+}
+
+void MarkdownEditor::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    const QPointF pos = scrolledPoint(event->position());
+    if (pos != event->position()) {
+        QMouseEvent adjusted(event->type(), pos, event->globalPosition(), event->button(),
+                             event->buttons(), event->modifiers());
+        QTextEdit::mouseDoubleClickEvent(&adjusted);
+        return;
+    }
+    QTextEdit::mouseDoubleClickEvent(event);
 }
 
 bool MarkdownEditor::stripInternalChars(QString &text)
@@ -306,6 +820,9 @@ void MarkdownEditor::setMarkdownSource(const QString &markdown)
     m_rawLastLine = 0;
     m_sourceAtRegionStart = m_source;
     m_undoStack.clear();
+    // Sideways scroll positions belong to the note being shown; a new note's
+    // tables and code start unscrolled.
+    m_hscroll.clear();
 
     rebuild();
     placeCursor(0, 0);
@@ -646,13 +1163,34 @@ void MarkdownEditor::rebuild()
 
     const int scrollValue = verticalScrollBar()->value();
     const QStringList lines = m_source.split(QLatin1Char('\n'));
-    const QVector<Construct> constructs = parseConstructs(lines);
+    const QVector<Construct> parsed = parseConstructs(lines);
     m_decor = computeDecor(lines);
     m_lines = lines;
 
+    // Consecutive indented-code lines are one code block for layout: one
+    // scrollable band, one natural width. Other callers keep per-line
+    // constructs so raw editing stays line-granular.
+    QVector<Construct> constructs;
+    for (const Construct &construct : parsed) {
+        if (construct.kind == Construct::Single
+            && m_decor.at(construct.first).kind == LineDecor::IndentedCode) {
+            if (!constructs.isEmpty() && constructs.last().kind == Construct::Code
+                && constructs.last().last + 1 == construct.first) {
+                constructs.last().last = construct.last;
+            } else {
+                constructs.append({construct.first, construct.last, Construct::Code});
+            }
+        } else {
+            constructs.append(construct);
+        }
+    }
+
+    m_scrollBlocks.clear(); // before clear(): documentSizeChanged may resize
+    m_codeTables.clear();
     document()->clear();
     document()->setDefaultFont(font());
-    document()->setDocumentMargin(24);
+    measureColumn();
+    applyColumnLayout();
     m_blockToLine.clear();
     m_cells.clear();
     m_renderedBlockFormats.clear();
@@ -681,41 +1219,21 @@ void MarkdownEditor::rebuild()
         const bool constructHasText = !lines.at(construct.first).trimmed().isEmpty();
         const bool gapHere = tableGapPending && constructHasText;
 
-        // Code fences look the same rendered and raw: every line, markers
-        // included, is one monospace, single-spaced band, so editing never
-        // changes a line's height or the text's font. Raw only reveals the
-        // fence markers' full text; nothing in a fence is parsed as Markdown.
-        const auto insertFenceLines = [&] {
-            for (int line = construct.first; line <= construct.last; ++line) {
-                if (line != construct.first) {
-                    cursor.insertBlock(defaultBlockFormat);
-                }
-                const QString &text = lines.at(line);
-                const QString trimmed = text.trimmed();
-                const bool marker = trimmed.startsWith(QStringLiteral("```"))
-                    || trimmed.startsWith(QStringLiteral("~~~"));
-                QTextBlockFormat format = cursor.blockFormat();
-                format.setBackground(m_codeBackground);
-                format.setLineHeight(100, QTextBlockFormat::ProportionalHeight);
-                if (!marker) {
-                    cursor.insertText(text, m_codeFormat);
-                } else {
-                    QTextCharFormat dim = m_codeFormat;
-                    dim.setForeground(m_markupFormat.foreground());
-                    // Rendered: the language label stands in for the fence.
-                    cursor.insertText(raw ? text : trimmed.mid(3).trimmed(), dim);
-                    if (cursor.block().text().isEmpty()) {
-                        // An empty block takes its height from the block's
-                        // char format: keep it the code font's height.
-                        cursor.setBlockCharFormat(m_codeFormat);
-                    }
-                }
-                cursor.setBlockFormat(format);
-            }
-        };
+        int codeHolder = -1;
+        QVector<int> codeBlocks;
+        QTextTable *table = nullptr;
 
-        if (construct.kind == Construct::Fence) {
-            insertFenceLines();
+        // Code fences and indented code live in a one-cell table: it gives
+        // the block a natural width and its own horizontal offset without
+        // moving any other block. Font and line height are identical in
+        // rendered and raw modes, so entering the block never changes height.
+        if (construct.kind == Construct::Fence || construct.kind == Construct::Code) {
+            QTextBlockFormat holder = cursor.blockFormat();
+            holder.setTopMargin(gapHere ? 12 : 0);
+            holder.setBottomMargin(0);
+            cursor.setBlockFormat(holder);
+            insertCodeTable(cursor, construct.first, construct.last,
+                            construct.kind == Construct::Fence, &codeHolder, &codeBlocks);
         } else if (raw) {
             for (int line = construct.first; line <= construct.last; ++line) {
                 if (line != construct.first) {
@@ -783,6 +1301,7 @@ void MarkdownEditor::rebuild()
 
             for (int b = firstBlock; b < document()->blockCount(); ++b) {
                 QTextCursor blockCursor(document()->findBlockByNumber(b));
+                if (!table) table = blockCursor.currentTable();
                 QTextBlockFormat format = blockCursor.blockFormat();
                 if (b == firstBlock || construct.kind != Construct::Table) {
                     applySpacing(format, m_decor.at(construct.first), gapHere && b == firstBlock);
@@ -817,13 +1336,28 @@ void MarkdownEditor::rebuild()
                     blockCursor.setBlockCharFormat(blockChars);
                 }
             }
+            if (construct.kind == Construct::Table && table) {
+                makeTableScrollable(table, construct.first, construct.last, false, 0);
+            }
         }
         mapped:
 
         const int lastBlock = document()->blockCount() - 1;
         m_blockToLine.resize(document()->blockCount());
 
-        if (raw) {
+        if (construct.kind == Construct::Fence || construct.kind == Construct::Code) {
+            // Holder blocks (before/after the table) carry no source line;
+            // skipping them lets placeCursor land in the code cell.
+            for (int b = firstBlock; b <= lastBlock; ++b) {
+                m_blockToLine[b] = -1;
+            }
+            for (int i = 0; i < codeBlocks.size(); ++i) {
+                const int b = codeBlocks.at(i);
+                if (b >= 0 && b < m_blockToLine.size()) {
+                    m_blockToLine[b] = qMin(construct.last, construct.first + i);
+                }
+            }
+        } else if (raw) {
             int block = firstBlock;
             for (int line = construct.first; line <= construct.last && block <= lastBlock; ++line, ++block) {
                 m_blockToLine[block] = line;
@@ -843,10 +1377,6 @@ void MarkdownEditor::rebuild()
                 const int row = table->cellAt(blockCursor).row();
                 m_blockToLine[b] = qMin(construct.last, construct.first + (row == 0 ? 0 : row + 1));
             }
-        } else if (construct.kind == Construct::Fence) {
-            for (int b = firstBlock; b <= lastBlock; ++b) {
-                m_blockToLine[b] = qMin(construct.last, construct.first + (b - firstBlock));
-            }
         } else {
             for (int b = firstBlock; b <= lastBlock; ++b) {
                 m_blockToLine[b] = construct.first;
@@ -864,10 +1394,15 @@ void MarkdownEditor::rebuild()
             }
         }
 
-        afterTable = !raw && construct.kind == Construct::Table;
+        // Code tables always leave their empty after-block in place; the
+        // next construct must use it, raw or not, or an extra blank line
+        // appears and entering the block changes the document height.
+        afterTable = construct.kind == Construct::Code
+            || construct.kind == Construct::Fence
+            || (!raw && construct.kind == Construct::Table);
         // The "gap below table" waits across blank lines for the next line
-        // that has content.
-        if (afterTable) {
+        // that has content; code bands sit flush.
+        if (!raw && construct.kind == Construct::Table) {
             tableGapPending = true;
         } else if (constructHasText) {
             tableGapPending = false;
@@ -909,6 +1444,7 @@ void MarkdownEditor::rebuild()
     }
 
     document()->clearUndoRedoStacks();
+    applyScrollFormats();
 
     verticalScrollBar()->setValue(scrollValue);
     m_rebuilding = false;
@@ -928,7 +1464,8 @@ bool MarkdownEditor::isTableSourceLine(int line) const
 
 bool MarkdownEditor::cursorInRenderedTableCell() const
 {
-    return !cursorInRawRegion() && textCursor().currentTable() != nullptr;
+    QTextTable *table = textCursor().currentTable();
+    return !cursorInRawRegion() && table && !m_codeTables.contains(table);
 }
 
 void MarkdownEditor::rebuildCellMap()
@@ -1471,11 +2008,7 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
     const QFontMetrics metrics = painter.fontMetrics();
     // Derive document->viewport translation from a known block instead of
     // using scrollbar values (their units do not match document pixels).
-    const QTextBlock first = document()->firstBlock();
-    const QRectF firstRect = document()->documentLayout()->blockBoundingRect(first);
-    const QRect firstCursor = cursorRect(QTextCursor(first));
-    const QPointF offset(firstRect.x() - firstCursor.x(),
-                         firstRect.y() - firstCursor.y());
+    const QPointF offset = documentOffset();
     // Only blocks inside the viewport, and no Markdown parsing: everything
     // comes from m_decor (computed once per rebuild). Painting used to split
     // the whole source and run regexes over every block on every paint.
@@ -1509,7 +2042,8 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
         if (raw && decor.kind == LineDecor::Heading && line < m_lines.size()
             && m_lines.at(line).trimmed().startsWith(QLatin1Char('#'))) {
             painter.setPen(m_markupFormat.foreground().color());
-            painter.drawText(QPointF(4, baseline), QString(decor.level, QLatin1Char('#')));
+            const qreal gutterX = qMax<qreal>(4, m_columnInset + 24 - 20);
+            painter.drawText(QPointF(gutterX, baseline), QString(decor.level, QLatin1Char('#')));
             continue;
         }
 
@@ -1528,14 +2062,14 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
             painter.setPen(Qt::NoPen);
             painter.setBrush(Theme::BorderHi);
             for (int d = 0; d < decor.quoteDepth; ++d) {
-                const qreal x = document()->documentMargin() + 18 * d + 2;
+                const qreal x = m_columnInset + 24 + 18 * d + 2;
                 painter.drawRect(QRectF(x, y, 3, height));
             }
             continue;
         }
 
         if (decor.kind == LineDecor::List) {
-            const qreal x = document()->documentMargin() + 40 + 24 * decor.level - 22;
+            const qreal x = m_columnInset + 24 + 40 + 24 * decor.level - 22;
             if (raw && line < m_lines.size()) {
                 // Editing: show the source marker (e.g. "-", "12.", "- [x]")
                 // dimmed in the bullet's place; the text stays aligned.
@@ -1570,6 +2104,8 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
             }
         }
     }
+
+    paintScrollBars(painter);
 
     // Qt narrows the caret to ~1px when it sits on the hidden 1pt markup
     // characters. Draw it ourselves at a constant width and height.

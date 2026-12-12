@@ -30,6 +30,8 @@
 #include <QPainter>
 #include <QPdfDocument>
 #include <QScrollBar>
+#include <QTextTable>
+#include <QWheelEvent>
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -419,6 +421,58 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "perf-bench: liquid drag selected nothing\n");
             return 2;
         }
+    }
+
+    // 8b. Notes editor soft wrap: a resize reflows prose at the 70ch measure
+    //     and rebuilds the scroll-block layouts; horizontal block scrolling
+    //     paints on every wheel step. Both are new hot paths.
+    {
+        MarkdownEditor soft;
+        soft.resize(700, 700);
+        soft.show();
+        QString source;
+        source.reserve(120000);
+        for (int i = 0; i < 300; ++i) {
+            source += QStringLiteral("Paragraph %1 has a long sentence that wraps in the "
+                                     "reading column and keeps the editor responsive while "
+                                     "typing and resizing. ").arg(i);
+        }
+        source += QStringLiteral("\n\n| ") + QStringLiteral("WIDE_CELL ").repeated(28)
+            + QStringLiteral(" | ") + QStringLiteral("WIDE_CELL ").repeated(28)
+            + QStringLiteral(" |\n|---|---|\n| a | b |\n\n```cpp\n")
+            + QStringLiteral("PERF_CODE_").repeated(60) + QStringLiteral("\n```\n");
+        soft.setMarkdownSource(source);
+        QApplication::processEvents();
+        QTextTable *codeTable = nullptr;
+        for (QTextBlock block = soft.document()->begin(); block.isValid(); block = block.next()) {
+            QTextTable *table = QTextCursor(block).currentTable();
+            if (table && block.text().contains(QStringLiteral("PERF_CODE"))) {
+                codeTable = table;
+                break;
+            }
+        }
+        int editorWidth = 700;
+        results.append({"editor soft-wrap resize", medianMs(20, [&] {
+            editorWidth = editorWidth == 700 ? 900 : 700;
+            soft.resize(editorWidth, 700);
+            soft.viewport()->repaint();
+            QApplication::processEvents();
+        }), 25});
+        if (!codeTable) {
+            std::fprintf(stderr, "perf-bench: soft-wrap probe has no code table\n");
+            return 2;
+        }
+        QTextCursor codeCursor = codeTable->cellAt(0, 0).firstCursorPosition();
+        const QRect codeRect = soft.cursorRect(codeCursor);
+        const QPoint codeAt = codeRect.topLeft() + QPoint(80, 4);
+        results.append({"editor block h-scroll + paint", medianMs(40, [&] {
+            QWheelEvent wheel(QPointF(codeAt), soft.viewport()->mapToGlobal(codeAt), QPoint(),
+                              QPoint(0, -120), Qt::NoButton, Qt::ShiftModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(soft.viewport(), &wheel);
+            soft.viewport()->repaint();
+            QApplication::processEvents();
+        }), 4});
     }
 
     // 9. Block extraction (background, once per document, cached forever):

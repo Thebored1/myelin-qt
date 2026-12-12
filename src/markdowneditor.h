@@ -2,10 +2,15 @@
 
 #include <QColor>
 #include <QHash>
+#include <QSet>
 #include <QTextLayout>
 #include <QTextCharFormat>
 #include <QTextEdit>
 #include <QVector>
+
+class QMouseEvent;
+class QTextTable;
+class QWheelEvent;
 
 // Typora-style Markdown editor: everything is rendered inline except the
 // source line(s) under the cursor, which stay raw and editable.
@@ -48,6 +53,10 @@ public:
     void insertHorizontalRule();
     FormatState formatState() const;
 
+    // Test hook: the prose measure in pixels (Theme::ReadingColumnPx). The
+    // actual wrap width is this, or the pane width when narrower.
+    qreal readingColumnWidth() const { return m_columnWidth; }
+
 signals:
     void sourceChanged();
     void formatStateChanged();
@@ -55,6 +64,13 @@ signals:
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void changeEvent(QEvent *event) override;
     // Pastes become Markdown: HTML (tables, lists, headings, links) is
     // converted, plain text inserted as is. Rich formatting never reaches
     // the document, so it can't leak into the Markdown source.
@@ -69,10 +85,22 @@ public:
 private:
     struct Construct
     {
-        enum Kind { Single, Fence, Table };
+        enum Kind { Single, Fence, Table, Code };
         int first = 0;
         int last = 0;
         Kind kind = Single;
+    };
+
+    // A table or code block that may be wider than the pane and scrolls
+    // horizontally without moving the rest of the note.
+    struct ScrollBlock
+    {
+        QTextTable *table = nullptr;
+        int firstLine = -1;
+        int lastLine = -1;
+        qreal width = 0;
+        bool code = false;
+        QVector<qreal> natural; // tables: capped natural column widths
     };
 
     // Per-source-line rendering facts, computed once per rebuild so that
@@ -107,6 +135,26 @@ private:
     };
 
     void rebuild();
+    void measureColumn();
+    void applyColumnLayout();
+    QPointF documentOffset() const;
+    QTextTable *insertCodeTable(QTextCursor &cursor, int firstLine, int lastLine, bool fence,
+                                int *holderBlock, QVector<int> *lineBlocks);
+    void makeTableScrollable(QTextTable *table, int firstLine, int lastLine, bool code,
+                             qreal width);
+    void applyScrollFormats();
+    void fitTableColumns(ScrollBlock &block) const;
+    qreal scrollMaximum(const ScrollBlock &block) const;
+    qreal blockX(const ScrollBlock &block) const;
+    qreal visibleWidth(const ScrollBlock &block) const;
+    qreal scrollLeft(const ScrollBlock &block, qreal value) const;
+    QRectF scrollBarRect(const ScrollBlock &block) const;
+    int scrollBarAt(const QPoint &viewportPos) const;
+    int scrollIndexAtPoint(const QPoint &viewportPos) const;
+    int scrollBlockAt(const QPoint &viewportPos) const;
+    QPointF scrolledPoint(const QPointF &viewportPos) const;
+    void scrollBlockBy(int index, qreal delta);
+    void paintScrollBars(QPainter &painter);
     // Formatting helpers: selection <-> source offsets, and committing an
     // edited source with a new selection.
     bool selectionInSource(int &from, int &to);
@@ -147,6 +195,14 @@ private:
     QVector<LineDecor> m_decor;
     QStringList m_lines; // m_source split, refreshed per rebuild (shared, no copy)
     QVector<CellMap> m_cells;
+    QVector<ScrollBlock> m_scrollBlocks;
+    QSet<QTextTable *> m_codeTables; // one-cell tables used for code blocks
+    QHash<int, qreal> m_hscroll;     // scroll block first line -> pixels
+    qreal m_columnWidth = 0;         // Theme::ReadingColumnPx
+    qreal m_columnInset = 0;         // centring margin each side
+    int m_scrollDrag = -1;           // scroll block being dragged
+    qreal m_scrollDragStartX = 0;
+    qreal m_scrollDragStartValue = 0;
     QVector<UndoSnapshot> m_undoStack;
     QVector<UndoSnapshot> m_redoStack;
     mutable QHash<QString, QString> m_htmlCache;
