@@ -57,6 +57,8 @@ qt_add_library(myelin-core STATIC
     src/liquidview.cpp
     src/theme.h
     src/theme.cpp
+    src/activitybar.h
+    src/activitybar.cpp
     src/exporter.h
     src/exporter.cpp
     src/paperfetch.h

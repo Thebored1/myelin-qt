@@ -84,6 +84,22 @@ class SearchIndex::Worker : public QObject
 {
 public:
     explicit Worker(const QString &path) : m_path(path) {}
+    SearchIndex *m_owner = nullptr;
+
+    void reportProgress(const QString &path, int done, int total)
+    {
+        if (!m_owner) return;
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, path, done, total] {
+            emit owner->sourceProgress(path, done, total);
+        }, Qt::QueuedConnection);
+    }
+    void reportFinished(const QString &path)
+    {
+        if (!m_owner) return;
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, path] {
+            emit owner->sourceFinished(path);
+        }, Qt::QueuedConnection);
+    }
     ~Worker() override
     {
         for (sqlite3_stmt *s : {m_deleteNote, m_insertNote, m_deletePages, m_insertPage,
@@ -169,12 +185,18 @@ public:
             return; // the common case at startup: no extraction at all
         }
 
+        // Only changed sources get here; the bar shows the page count.
+        struct Finish {
+            Worker *w; QString path;
+            ~Finish() { w->reportFinished(path); }
+        } finish{this, path};
         QVector<QString> pages;
         if (path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
             QPdfDocument doc;
             if (doc.load(path) != QPdfDocument::Error::None) return;
             pages.reserve(doc.pageCount());
             for (int p = 0; p < doc.pageCount(); ++p) {
+                reportProgress(path, p, doc.pageCount());
                 QString text = doc.getAllText(p).text();
                 // Rejoin words hyphenated at line breaks: pdfium emits U+FFFE
                 // there, which the tokenizer would treat as a word boundary,
@@ -238,6 +260,7 @@ SearchIndex::SearchIndex(const QString &databasePath, QObject *parent)
     , m_thread(new QThread(this))
     , m_worker(new Worker(databasePath))
 {
+    m_worker->m_owner = this;
     m_worker->moveToThread(m_thread);
     connect(m_thread, &QThread::finished, m_worker, &QObject::deleteLater);
     m_thread->setObjectName(QStringLiteral("search-index"));

@@ -63,6 +63,12 @@ public:
     // than 2 characters are ignored.
     static QString toFtsQuery(const QString &text);
 
+signals:
+    // Text extraction of a changed source (pages read so far); finished
+    // once the rows are written or the source is skipped.
+    void sourceProgress(const QString &path, int done, int total);
+    void sourceFinished(const QString &path);
+
 private:
     QVector<Hit> runQuery(const QString &text, int limit) const; // reader thread only
 

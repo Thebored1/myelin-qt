@@ -598,7 +598,7 @@ private:
             job.path, job.docSha,
             [this, &info](int page, int pages) {
                 publish(ParagraphStatus::Indexing,
-                        tr("Reading %1… page %2/%3").arg(info.fileName()).arg(page).arg(pages));
+                        tr("Reading %1 for search").arg(info.fileName()), page, pages);
             },
             error);
         if (blocks.isEmpty()) return {};
