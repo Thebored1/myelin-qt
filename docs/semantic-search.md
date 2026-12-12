@@ -7,7 +7,7 @@ preview and its page. The panel opens over the note pane. Nothing is
 preselected: Up/Down (or a click) chooses a result while the PDF pane scrolls
 to and spotlights the span live, and the editor caret stays where it was.
 **Enter** writes an Anchor for that exact span and inserts its Markdown link
-at the caret (`[“quote…”](anchor:N)`); Enter with no result chosen does
+at the caret (`[“quote…”](anchor:ID)`); Enter with no result chosen does
 nothing. **Escape** cancels the picker and clears the preview. The note pane
 has a 480 px minimum width so the picker always fits inside it.
 

@@ -56,9 +56,15 @@ sources select text normally. The quote is sliced from the source by offsets,
 never typed. An `Anchor` stores the
 exact characters sliced from the source, page-local `start`/`end` offsets,
 the `page`, about 40 characters of `prefix`/`suffix`, the source file's
-`source_sha256`, and a monotonic `source_version` for that document. It does
-not store a timestamp or a bounding rectangle; rectangles are a derived
-rendering cache, never the identity of the anchor.
+`source_sha256`, and (for anchors pinned since blocks) the `block_id` with
+intra-block `block_start`/`block_end`. It does not store a timestamp or a
+bounding rectangle: block → page and box is the drawing path, and rectangles
+are derived.
+
+**A position without its quote is a guess.** Every locator is checked
+against the quote before it is used: a block span only if its characters
+equal the stored text, page offsets only if the page text matches there.
+Otherwise the ladder below decides.
 
 Resolution is a ladder, never a fuzzy guess:
 
@@ -71,23 +77,40 @@ Even on a hash match the characters at the offsets are compared. When the
 hash differs, the anchor's own page is searched first, then the other pages
 (so an inserted page relocates). The anchor under the cursor is highlighted
 in the PDF: green for verified, amber for relocated; ambiguous and broken are
-not placed. `source_version` is bumped only when a file's hash changes.
-`source_uri` is a locator hint for finding the file, never its identity.
+not placed. The "v2" label is derived, not stored: per source file, each new
+hash in anchor order is the next version. `source_uri` is a locator hint for
+finding the file, never its identity.
+
+In the note a quote is a link, `[“quote”](anchor:ID)`. The ID is stable:
+deleting another quote shifts nothing, and when a quote is split across new
+source blocks its pieces keep the ID, so the note's text never changes.
+Older notes with numbered links (`anchor:3`) are upgraded once at startup.
 
 Anchors carry their own hash and page, so a note can draw on any number of
 sources independently; there is no note-wide "current source" in the data
 model. The viewer shows the source for the anchor under the cursor. One
 anchor is one span — a multi-sentence claim is several anchors.
 
-The image variant (`RegionAnchor`: normalised `x/y/w/h` plus `crop_phash`)
-is deliberately weak: coordinates are all an image has, and a re-export or
-crop breaks region anchors. An immutable copy per version is the only
-reliable option.
-
 ## Publishing
 
 **Ctrl+Shift+E** exports the note to a folder: `note.html`, `anchors.json`,
-`verify.py`, and `sources/` for the files that may be redistributed.
+`verify.py`, `sources/` for the files that may be redistributed, and
+`quotes/N.png` (each quote highlighted on its page) for bundled PDFs.
+
+At export every anchor is checked against the author's copy. Only if the
+quote is at its offsets does it get `verified_at_export: true` and its
+geometry: the `block` row (page, box, text range, recipe; never the block's
+text), `quote_rects` (one per line, PDF points, top-left origin) with
+`page_size`, and the crop. Anchors pinned before blocks get the active block
+that holds the verified span. A quote not at its offsets exports no position.
+
+`verify.py` resolves block first (block row + intra-block offsets), then page
+offsets, then search; every rung compares the quote. It reads PDFs with
+pypdfium2, whose pdfium build can differ from QtPdf's on a few pages
+(soft-hyphen codes, glyph order): on an identical file a quote found on its
+own page at a shifted offset is still verified, and those engine-specific
+characters are ignored in the search. Without pypdfium2 an identical file is
+reported as `IDENTICAL`, not verified: the quote was not checked.
 
 Each source has a kind, set automatically on attach (arXiv stamp / file name,
 DOI on the first page) and editable via right-click on its tab:

@@ -42,22 +42,32 @@ An anchor now carries:
 
 ```
 block_id + block_start/end + exact text
-source_sha256 + source_version
-page + page-local start/end (legacy/drawing fallback)
+source_sha256
+page + page-local start/end (recovery when the block store is gone)
 ```
+
+Block → page and box is the only drawing path. A block span is used only if
+its characters equal the anchor's text; otherwise the page-text ladder places
+the quote. `source_version` was retired: the version label is derived from
+the order of hashes per source.
 
 The block ID alone is not enough; the intra-block offsets distinguish multiple
 quotes in one block. When an old anchor is tapped:
 
-1. The old block’s box defines the candidate window.
-2. Active blocks on that page are searched for the anchor’s exact span text.
-3. The span may be covered by **N** active blocks; each fragment becomes a
-   child anchor with its own block ID and offsets.
+1. Same document bytes only (the hash decides); the page offsets are then
+   exact coordinates. Nothing is searched, so a quote that occurs twice can
+   never move to the wrong copy.
+2. The page span is cut at active text-block boundaries: one child anchor per
+   block (**N**-way splits), each with its own block ID and offsets.
+3. Every child's block text must equal the quote's characters at the same
+   position, and the gaps between blocks may only be whitespace. Block and
+   page coordinates must agree on the text, or nothing migrates and the
+   anchor stays on its page offsets (still quote-checked).
 4. The note is updated immediately (old anchor replaced by the N children and
-   link tokens renumbered). If the span cannot be covered uniquely, the legacy
-   block is shown read-only and the anchor is left for manual attention.
+   link tokens renumbered).
 
-Migration happens on tap, not in a background sweep.
+Migration happens on tap. Anchors pinned before blocks existed are linked
+once in the background (same rule, single block only).
 
 ## Selection, copy and citations
 

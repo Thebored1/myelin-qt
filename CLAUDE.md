@@ -34,7 +34,7 @@ cmake --build build && (cd build && ctest --output-on-failure)
 - Current baseline (dev machine, offscreen): note switch ~45 ms with a 15 MB
   PDF, full render ~0.9 ms, cursor move on anchor line ~0.06 ms, keystroke
   ~0.15 ms, PDF drag ~4 ms per frame, Ctrl+K search ~0 ms GUI cost and
-  ~4 ms keystroke-to-results, liquid view (1k blocks) load ~3 ms / resize
+  ~4 ms keystroke-to-results, activity bar update ~0.1 ms, liquid view (1k blocks) load ~3 ms / resize
   ~2 ms / scroll+paint ~1.5 ms / drag ~0.6 ms, block extraction ~10 ms/page.
 - PDF geometry comes from pdfium (third_party/pdfium, dlopen'd, see
   src/pdfiumlib.h); QtPdf page text stays the offset authority. Never get
