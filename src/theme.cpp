@@ -92,10 +92,11 @@ public:
         QPainter p(w);
         switch (roleOf(w)) {
         case PaneHeader:
-            p.fillRect(w->rect(), QColor(0, 0, 0, 34)); // a shade under its pane
+            p.fillRect(w->rect(), QColor(0, 0, 0, 40)); // a shade under its pane
             Q_FALLTHROUGH();
         case TopBar:
-            p.fillRect(0, w->height() - 1, w->width(), 1, Border);
+            p.fillRect(0, w->height() - 1, w->width(), 1,
+                       roleOf(w) == TopBar ? QColor(0x3a, 0x38, 0x35) : Border);
             break;
         case Pill:
             p.setRenderHint(QPainter::Antialiasing);
@@ -115,22 +116,34 @@ class Style : public QProxyStyle
 public:
     Style() : QProxyStyle(QStyleFactory::create(QStringLiteral("Fusion"))) {}
 
+    // Widgets on the charcoal top bar take light text. Checked once, at
+    // polish time.
+    static bool onChrome(const QWidget *w)
+    {
+        for (const QWidget *p = w; p; p = p->parentWidget()) {
+            if (p->objectName() == QLatin1String("TopBar")) return true;
+        }
+        return false;
+    }
+
     void polish(QWidget *w) override
     {
         QProxyStyle::polish(w);
         const Role role = roleFor(w->objectName());
         w->setProperty(kRole, int(role));
+        const bool chrome = onChrome(w);
+        if (chrome) w->setProperty("_chrome", true);
 
         if (auto *button = qobject_cast<QPushButton *>(w)) {
             button->setAttribute(Qt::WA_Hover, true);
             QPalette pal = button->palette();
             QFont font = button->font();
             font.setWeight(role == Ghost ? QFont::Normal : QFont::Medium);
-            QColor text = Text;
-            if (role == Ghost) text = TextDim;
+            QColor text = chrome ? ChromeText : Text;
+            if (role == Ghost) text = chrome ? ChromeTextDim : TextDim;
             if (role == SourceTab) text = TextMuted;
-            if (role == Primary) { text = QColor(0x1a, 0x12, 0x10); font.setWeight(QFont::DemiBold); }
-            if (role == Accent) text = QColor(0xe9, 0xd8, 0xff);
+            if (role == Primary) { text = Text; font.setWeight(QFont::DemiBold); }
+            if (role == Accent) text = AccentInk;
             pal.setColor(QPalette::ButtonText, text);
             pal.setColor(QPalette::Disabled, QPalette::ButtonText, TextMuted);
             button->setPalette(pal);
@@ -152,21 +165,23 @@ public:
         if (auto *label = qobject_cast<QLabel *>(w)) {
             QPalette pal = label->palette();
             QFont font = label->font();
-            QColor text = Text;
+            QColor text = chrome ? ChromeText : Text;
             switch (role) {
             case TabChip: font.setWeight(QFont::Medium); label->setContentsMargins(4, 3, 4, 3); break;
             case TabChipIdle: text = TextMuted; font.setWeight(QFont::Medium);
                               label->setContentsMargins(6, 3, 6, 3); break;
-            case Section: text = TextMuted; font.setPixelSize(11); font.setWeight(QFont::Medium);
-                          font.setLetterSpacing(QFont::AbsoluteSpacing, 0.3); break;
+            case Section: text = TextMuted; font.setFamily(monoStack()); font.setPixelSize(11);
+                          font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6); break; // mono caps label
             case Card: text = TextDim; label->setContentsMargins(6, 4, 6, 4); break;
             case StatusMono: text = TextDim; font.setFamily(monoStack()); font.setPixelSize(11); break;
-            case Pill: text = QColor(0xd9, 0xc2, 0xff); font.setPixelSize(10);
+            case Pill: text = AccentInk; font.setPixelSize(10);
                        font.setWeight(QFont::Medium); label->setContentsMargins(5, 1, 5, 1);
                        label->installEventFilter(decorator()); break;
             case AppMark: text = Brand; break;
             case AppName: font.setWeight(QFont::Medium); break;
-            default: return; // plain label: inherit app palette/font
+            default:
+                if (!chrome) return; // plain label: inherit app palette/font
+                break;
             }
             pal.setColor(QPalette::WindowText, text);
             label->setPalette(pal);
@@ -187,7 +202,7 @@ public:
         switch (pe) {
         case PE_PanelButtonCommand:
         case PE_PanelButtonBevel:
-            drawButton(opt, p, roleOf(w));
+            drawButton(opt, p, roleOf(w), w && w->property("_chrome").toBool());
             return;
         case PE_FrameFocusRect:
             return; // no dotted focus rectangles
@@ -229,7 +244,7 @@ public:
     {
         switch (ce) {
         case CE_Splitter:
-            p->fillRect(opt->rect, Border);
+            p->fillRect(opt->rect, Canvas); // near-black gap between cards
             return;
         case CE_ItemViewItem:
             if (const auto *item = qstyleoption_cast<const QStyleOptionViewItem *>(opt)) {
@@ -347,7 +362,7 @@ public:
                 p->save();
                 p->setRenderHint(QPainter::Antialiasing);
                 p->setPen(Qt::NoPen);
-                p->setBrush(hot ? QColor(0x55, 0x55, 0x55) : BorderHi);
+                p->setBrush(hot ? TextMuted : BorderHi);
                 p->drawRoundedRect(QRectF(slider), 3, 3);
                 p->restore();
             }
@@ -363,7 +378,7 @@ private:
         return instance;
     }
 
-    static void drawButton(const QStyleOption *opt, QPainter *p, Role role)
+    static void drawButton(const QStyleOption *opt, QPainter *p, Role role, bool chrome)
     {
         const bool hover = opt->state & State_MouseOver;
         const bool down = opt->state & (State_Sunken | State_On);
@@ -374,16 +389,16 @@ private:
         switch (role) {
         case Ghost:
         case SourceTab:
-            if (enabled && (hover || down)) fill = Hover;
+            if (enabled && (hover || down)) fill = chrome ? ChromeHover : Hover;
             break;
         case SourceTabActive:
             break;
         case Primary:
-            fill = (enabled && hover) ? QColor(0xea, 0x8a, 0x63) : Brand;
+            fill = down ? BrandDeep : (enabled && hover) ? BrandHi : Brand;
             break;
         case Accent:
-            fill = (enabled && hover) ? QColor(0x4a, 0x34, 0x73) : VioletBg;
-            border = QColor(0x5a, 0x3f, 0x8c);
+            fill = (enabled && hover) ? QColor(0x34, 0x40, 0x5a) : VioletBg;
+            border = QColor(0x45, 0x54, 0x7a);
             radius = 12;
             break;
         default:
@@ -420,7 +435,7 @@ void apply(QApplication &app)
     p.setColor(QPalette::ButtonText, Text);
     p.setColor(QPalette::BrightText, Text);
     p.setColor(QPalette::Highlight, Violet);
-    p.setColor(QPalette::HighlightedText, QColor(Qt::white));
+    p.setColor(QPalette::HighlightedText, Text); // cream on slate blue, as in the reference
     p.setColor(QPalette::Link, Link);
     p.setColor(QPalette::ToolTipBase, Raised);
     p.setColor(QPalette::ToolTipText, Text);

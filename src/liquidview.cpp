@@ -886,8 +886,7 @@ void LiquidView::paintEvent(QPaintEvent *)
         const SourceBlock &block = m_blocks.at(i);
         if (isVisual(i)) {
             const QRectF area = visualArea(i, top);
-            // Pages are white: a transparent crop on the dark theme would put
-            // black text on black.
+            // Pages are white: crops keep their page colour on any theme.
             painter.setPen(Qt::NoPen);
             painter.setBrush(Qt::white);
             painter.drawRoundedRect(area.adjusted(-6, -6, 6, 6), 4, 4);

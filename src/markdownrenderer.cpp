@@ -43,7 +43,7 @@ QString MarkdownRenderer::toQtHtml(const QString &markdown)
     }
     if (html.contains(QLatin1String("<img"))) {
         static const QRegularExpression image(QStringLiteral("<img[^>]*\\balt=\"([^\"]*)\"[^>]*>"));
-        html.replace(image, QStringLiteral("<span style=\"color:#a3a3a3\">[image: \\1]</span>"));
+        html.replace(image, QStringLiteral("<span style=\"color:#7c7c82\">[image: \\1]</span>"));
     }
     return html;
 }

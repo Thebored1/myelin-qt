@@ -213,7 +213,7 @@ void MainWindow::buildUi()
     auto *splitter = new QSplitter(Qt::Horizontal, canvas);
     m_splitter = splitter;
     splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(1);
+    splitter->setHandleWidth(8); // near-black gaps between the cards
     auto *splitHost = new QWidget(canvas);
     auto *splitLayout = new QVBoxLayout(splitHost);
     splitLayout->setContentsMargins(0, 0, 0, 0);
