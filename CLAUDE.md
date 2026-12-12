@@ -32,7 +32,9 @@ cmake --build build && (cd build && ctest --output-on-failure)
   move, mouse move, paint or switch) gets a new metric and budget in the
   benchmark in the same change.
 - Current baseline (dev machine, offscreen): note switch ~45 ms with a 15 MB
-  PDF, full render ~0.9 ms, cursor move on anchor line ~0.06 ms, keystroke
+  PDF (note text painted ~2 ms after a tap; sources load on the next
+  pass), 35 KB formatted note render ~40 ms, cursor into another paragraph
+  ~4.5 ms (re-renders only the two paragraphs; was ~700 ms), full render ~0.9 ms, cursor move on anchor line ~0.06 ms, keystroke
   ~0.15 ms, PDF drag ~4 ms per frame, Ctrl+K search ~0 ms GUI cost and
   ~4 ms keystroke-to-results, activity bar update ~0.1 ms, note editor resize re-wrap ~6 ms / sideways block scroll ~1.5 ms, liquid view (1k blocks) load ~3 ms / resize
   ~2 ms / scroll+paint ~1.5 ms / drag ~0.6 ms, block extraction ~10 ms/page.

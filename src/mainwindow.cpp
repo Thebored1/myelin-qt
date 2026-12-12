@@ -177,6 +177,7 @@ void MainWindow::buildUi()
     auto *canvas = new QWidget(this);
     canvas->setObjectName(QStringLiteral("Canvas"));
     canvas->setAttribute(Qt::WA_StyledBackground, true);
+    Theme::tint(canvas, Theme::ChromeBg);
     auto *canvasLayout = new QVBoxLayout(canvas);
     canvasLayout->setContentsMargins(0, 0, 0, 0);
     canvasLayout->setSpacing(0);
@@ -221,6 +222,7 @@ void MainWindow::buildUi()
 
     // Notes pane
     auto *sidebar = makePane(splitter);
+    Theme::tint(sidebar, Theme::SidebarBg);
     // Small minimums so the window fits half (or a third) of the screen;
     // window managers refuse to snap a window wider than the snap area.
     sidebar->setMinimumWidth(170);
@@ -262,11 +264,13 @@ void MainWindow::buildUi()
         return m_currentId.isEmpty() ? QString() : m_store->importSource(m_currentId, path);
     });
     Theme::framePane(m_sources);
+    Theme::tint(m_sources, Theme::SourceBg);
     m_sources->hide();
 
     // Editor pane. Keep it wide enough for the Ctrl+K citation picker to fit
     // inside the note pane even when the source pane is wide.
     auto *editor = makePane(splitter);
+    Theme::tint(editor, Theme::EditorBg);
     editor->setMinimumWidth(300); // the toolbar overflows instead of forcing width
     auto *editorLayout = new QVBoxLayout(editor);
     editorLayout->setContentsMargins(0, 0, 0, 0);
@@ -603,13 +607,32 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         const Note *note = m_store->note(id);
         m_title->setText(note->title);
         m_title->setCursorPosition(0); // show the start of long titles
-        m_sources->setKnownAnchors(note->anchors);
-        m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
-        pushSourceLabels(*note);
-        m_sources->loadNoteDocuments(note->documents, true);
         m_body->setMarkdownSource(note->body);
         m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
+        // The note's text paints first; its sources (PDF parse, page layout,
+        // first page render: 10-100 ms) load right after that frame. The
+        // queued call lands behind the pending repaint, so a tap shows the
+        // note at once, and a newer switch cancels a stale load.
+        const quint64 serial = ++m_sourceLoadSerial;
+        m_sourcesPending = true;
+        QMetaObject::invokeMethod(this, [this, serial, id] {
+            const Note *note = m_store->note(id);
+            if (serial != m_sourceLoadSerial || !note) {
+                return;
+            }
+            m_sourcesPending = false;
+            m_sources->setKnownAnchors(note->anchors);
+            m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
+            pushSourceLabels(*note);
+            m_sources->loadNoteDocuments(note->documents, true);
+            // An anchor under the opening cursor could not be shown before
+            // its source was loaded.
+            m_lastCursorAnchor.clear();
+            onCursorAnchor();
+        }, Qt::QueuedConnection);
     } else {
+        ++m_sourceLoadSerial;
+        m_sourcesPending = false;
         m_title->clear();
         m_sources->loadNoteDocuments({}, false);
         m_body->setMarkdownSource(QString());
@@ -1677,6 +1700,9 @@ void MainWindow::onQuotesPinned(const QVector<Anchor> &anchors)
 
 void MainWindow::onCursorAnchor()
 {
+    if (m_sourcesPending) {
+        return; // runs again once the note's sources are loaded
+    }
     const QString line = m_body->currentLineSource();
 
     static const QRegularExpression anchorToken(QStringLiteral("\\]\\(anchor:([a-z][a-z0-9]*)\\)"));

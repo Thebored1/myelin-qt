@@ -602,6 +602,10 @@ void MarkdownEditor::applyScrollFormats()
 {
     const bool rebuilding = m_rebuilding;
     m_rebuilding = true; // table formats are not source edits
+    // One edit block: every table format change becomes one relayout, not
+    // one per table. Unchanged formats are not set at all.
+    QTextCursor batch(document());
+    batch.beginEditBlock();
     for (ScrollBlock &block : m_scrollBlocks) {
         if (!block.table) continue;
         fitTableColumns(block); // no-op unless the pane width changed the fit
@@ -609,11 +613,13 @@ void MarkdownEditor::applyScrollFormats()
         qreal value = qBound<qreal>(0, m_hscroll.value(block.firstLine, 0), maximum);
         if (maximum <= 0.5) value = 0;
         m_hscroll[block.firstLine] = value;
-        QTextTableFormat format = block.table->format();
+        const QTextTableFormat current = block.table->format();
+        QTextTableFormat format = current;
         format.setWidth(QTextLength(QTextLength::FixedLength, block.width));
         format.setLeftMargin(scrollLeft(block, value));
-        block.table->setFormat(format);
+        if (format != current) block.table->setFormat(format);
     }
+    batch.endEditBlock();
     m_rebuilding = rebuilding;
 }
 
@@ -1157,23 +1163,16 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
         spanCursor.mergeCharFormat(span.format);
     }
 }
-void MarkdownEditor::rebuild()
+QVector<MarkdownEditor::Construct> MarkdownEditor::layoutConstructs(
+    const QStringList &lines, const QVector<LineDecor> &decor) const
 {
-    m_rebuilding = true;
-
-    const int scrollValue = verticalScrollBar()->value();
-    const QStringList lines = m_source.split(QLatin1Char('\n'));
-    const QVector<Construct> parsed = parseConstructs(lines);
-    m_decor = computeDecor(lines);
-    m_lines = lines;
-
     // Consecutive indented-code lines are one code block for layout: one
     // scrollable band, one natural width. Other callers keep per-line
     // constructs so raw editing stays line-granular.
     QVector<Construct> constructs;
-    for (const Construct &construct : parsed) {
+    for (const Construct &construct : parseConstructs(lines)) {
         if (construct.kind == Construct::Single
-            && m_decor.at(construct.first).kind == LineDecor::IndentedCode) {
+            && decor.at(construct.first).kind == LineDecor::IndentedCode) {
             if (!constructs.isEmpty() && constructs.last().kind == Construct::Code
                 && constructs.last().last + 1 == construct.first) {
                 constructs.last().last = construct.last;
@@ -1184,26 +1183,22 @@ void MarkdownEditor::rebuild()
             constructs.append(construct);
         }
     }
+    return constructs;
+}
 
-    m_scrollBlocks.clear(); // before clear(): documentSizeChanged may resize
-    m_codeTables.clear();
-    document()->clear();
-    document()->setDefaultFont(font());
-    measureColumn();
-    applyColumnLayout();
-    m_blockToLine.clear();
-    m_cells.clear();
-    m_renderedBlockFormats.clear();
-
-    QTextCursor cursor(document());
-    cursor.movePosition(QTextCursor::Start);
-
+MarkdownEditor::RenderedRange MarkdownEditor::renderConstructs(
+    QTextCursor &cursor, const QVector<Construct> &constructs, int from, int to, bool first,
+    bool &afterTable, bool &tableGapPending, int tail)
+{
+    // Renders constructs[from..to] at the cursor, exactly as a full rebuild
+    // would at that point. `tail` blocks after the cursor's block belong to
+    // later constructs and are left alone. Block numbers in the result are
+    // absolute; blockToLine starts at `base`.
+    RenderedRange out;
+    const QStringList &lines = m_lines; // set by the caller for this render
     const QTextBlockFormat defaultBlockFormat;
-    bool first = true;
-    bool afterTable = false;
-    bool tableGapPending = false;
-
-    for (const Construct &construct : constructs) {
+    for (int ci = from; ci <= to; ++ci) {
+        const Construct &construct = constructs.at(ci);
         const bool raw = m_rawFirstLine >= 0
             && construct.first <= m_rawLastLine
             && construct.last >= m_rawFirstLine;
@@ -1216,6 +1211,8 @@ void MarkdownEditor::rebuild()
 
         cursor.setCharFormat(QTextCharFormat()); // nothing inherited from the previous block
         const int firstBlock = cursor.block().blockNumber();
+        if (out.base < 0) out.base = firstBlock;
+        out.constructStart.append(firstBlock);
         const bool constructHasText = !lines.at(construct.first).trimmed().isEmpty();
         const bool gapHere = tableGapPending && constructHasText;
 
@@ -1286,20 +1283,29 @@ void MarkdownEditor::rebuild()
                 goto mapped;
             }
 
-            const auto cached = m_htmlCache.constFind(markdown);
-            QString html;
-            if (cached != m_htmlCache.constEnd()) {
-                html = cached.value();
-            } else {
-                html = MarkdownRenderer::toQtHtml(markdown);
-                if (m_htmlCache.size() >= kHtmlCacheLimit) {
-                    m_htmlCache.clear();
-                }
-                m_htmlCache.insert(markdown, html);
+            if (m_fragmentFont != document()->defaultFont()) {
+                m_fragmentCache.clear();
+                m_fragmentFont = document()->defaultFont();
             }
-            cursor.insertHtml(html);
+            auto cached = m_fragmentCache.constFind(markdown);
+            if (cached == m_fragmentCache.constEnd()) {
+                if (m_fragmentCache.size() >= kHtmlCacheLimit) {
+                    m_fragmentCache.clear();
+                }
+                // What insertHtml() does, minus re-parsing next time.
+                cached = m_fragmentCache.insert(
+                    markdown, QTextDocumentFragment::fromHtml(MarkdownRenderer::toQtHtml(markdown),
+                                                             document()));
+            }
+            cursor.insertFragment(cached.value());
+            if (construct.kind == Construct::Table) {
+                // Qt registers a pasted table's frame only when the edit
+                // block closes; close it here so currentTable() finds it.
+                cursor.endEditBlock();
+                cursor.beginEditBlock();
+            }
 
-            for (int b = firstBlock; b < document()->blockCount(); ++b) {
+            for (int b = firstBlock; b < document()->blockCount() - tail; ++b) {
                 QTextCursor blockCursor(document()->findBlockByNumber(b));
                 if (!table) table = blockCursor.currentTable();
                 QTextBlockFormat format = blockCursor.blockFormat();
@@ -1342,28 +1348,28 @@ void MarkdownEditor::rebuild()
         }
         mapped:
 
-        const int lastBlock = document()->blockCount() - 1;
-        m_blockToLine.resize(document()->blockCount());
+        const int lastBlock = document()->blockCount() - tail - 1;
+        out.blockToLine.resize(lastBlock - out.base + 1);
 
         if (construct.kind == Construct::Fence || construct.kind == Construct::Code) {
             // Holder blocks (before/after the table) carry no source line;
             // skipping them lets placeCursor land in the code cell.
             for (int b = firstBlock; b <= lastBlock; ++b) {
-                m_blockToLine[b] = -1;
+                out.blockToLine[b - out.base] = -1;
             }
             for (int i = 0; i < codeBlocks.size(); ++i) {
                 const int b = codeBlocks.at(i);
-                if (b >= 0 && b < m_blockToLine.size()) {
-                    m_blockToLine[b] = qMin(construct.last, construct.first + i);
+                if (b >= out.base && b - out.base < out.blockToLine.size()) {
+                    out.blockToLine[b - out.base] = qMin(construct.last, construct.first + i);
                 }
             }
         } else if (raw) {
             int block = firstBlock;
             for (int line = construct.first; line <= construct.last && block <= lastBlock; ++line, ++block) {
-                m_blockToLine[block] = line;
+                out.blockToLine[block - out.base] = line;
             }
             for (; block <= lastBlock; ++block) {
-                m_blockToLine[block] = construct.last;
+                out.blockToLine[block - out.base] = construct.last;
             }
         } else if (construct.kind == Construct::Table) {
             for (int b = firstBlock; b <= lastBlock; ++b) {
@@ -1371,21 +1377,21 @@ void MarkdownEditor::rebuild()
                 QTextCursor blockCursor(block);
                 QTextTable *table = blockCursor.currentTable();
                 if (!table) {
-                    m_blockToLine[b] = construct.first;
+                    out.blockToLine[b - out.base] = construct.first;
                     continue;
                 }
                 const int row = table->cellAt(blockCursor).row();
-                m_blockToLine[b] = qMin(construct.last, construct.first + (row == 0 ? 0 : row + 1));
+                out.blockToLine[b - out.base] = qMin(construct.last, construct.first + (row == 0 ? 0 : row + 1));
             }
         } else {
             for (int b = firstBlock; b <= lastBlock; ++b) {
-                m_blockToLine[b] = construct.first;
+                out.blockToLine[b - out.base] = construct.first;
             }
         }
 
         if (!raw) {
-            for (int b = firstBlock; b <= lastBlock && b < m_blockToLine.size(); ++b) {
-                const int line = m_blockToLine.at(b);
+            for (int b = firstBlock; b <= lastBlock; ++b) {
+                const int line = out.blockToLine.at(b - out.base);
                 if (line < 0 || m_renderedBlockFormats.contains(line)) {
                     continue;
                 }
@@ -1408,17 +1414,24 @@ void MarkdownEditor::rebuild()
             tableGapPending = false;
         }
     }
+    return out;
+}
 
-    // One pass, part of the rebuild that already touches every block. Blocks
-    // that set their own height (collapsed code-fence markers) keep it.
-    for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+void MarkdownEditor::applyLineHeights(int firstBlock, int lastBlock)
+{
+    // Blocks that set their own height (collapsed code-fence markers) keep it.
+    QTextBlock block = document()->findBlockByNumber(firstBlock);
+    for (int b = firstBlock; b <= lastBlock && block.isValid(); ++b, block = block.next()) {
         QTextBlockFormat format = block.blockFormat();
         if (format.lineHeightType() == QTextBlockFormat::SingleHeight) {
             format.setLineHeight(kLineHeightPercent, QTextBlockFormat::ProportionalHeight);
             QTextCursor(block).setBlockFormat(format);
         }
     }
+}
 
+void MarkdownEditor::updateRegionBlocks()
+{
     m_regionFirstBlock = -1;
     m_regionLastBlock = -1;
     if (m_rawFirstLine >= 0) {
@@ -1442,9 +1455,212 @@ void MarkdownEditor::rebuild()
         m_rawDocStart = 0;
         m_rawDocEnd = -1;
     }
+}
 
-    document()->clearUndoRedoStacks();
+bool MarkdownEditor::rerenderRegion()
+{
+    // A cursor move only changes which constructs are raw. Re-render just
+    // those (plus neighbours whose layout depends on them) instead of the
+    // whole note. Anything else changed -> false, and the caller rebuilds.
+    const int oldFirst = m_renderedRawFirst;
+    const int oldLast = m_renderedRawLast;
+    const int n = int(m_constructs.size());
+    if (n == 0 || m_constructStart.size() != n || m_blockToLine.size() != document()->blockCount()) {
+        return false;
+    }
+    const QStringList lines = m_source.split(QLatin1Char('\n'));
+    if (lines.size() != m_lines.size()) return false;
+    const QVector<LineDecor> decor = computeDecor(lines);
+    auto sameDecor = [](const LineDecor &a, const LineDecor &b) {
+        return a.kind == b.kind && a.level == b.level && a.quoteDepth == b.quoteDepth
+            && a.task == b.task && a.number == b.number && a.stripChars == b.stripChars;
+    };
+    for (int i = 0; i < lines.size(); ++i) {
+        if (oldFirst >= 0 && i >= oldFirst && i <= oldLast) continue; // edited in place, re-rendered
+        if (lines.at(i) != m_lines.at(i) || !sameDecor(decor.at(i), m_decor.at(i))) return false;
+    }
+    const QVector<Construct> constructs = layoutConstructs(lines, decor);
+    if (constructs != m_constructs) return false;
+
+    auto rawIn = [](const Construct &c, int first, int last) {
+        return first >= 0 && c.first <= last && c.last >= first;
+    };
+    auto rawOld = [&](int k) { return rawIn(constructs.at(k), oldFirst, oldLast); };
+    auto rawNew = [&](int k) { return rawIn(constructs.at(k), m_rawFirstLine, m_rawLastLine); };
+    // Tables and code leave an after-block the next construct starts in, so
+    // a segment never begins right after one or ends on one.
+    auto leavesBlock = [&](int k, bool raw) {
+        const Construct &c = constructs.at(k);
+        return c.kind == Construct::Code || c.kind == Construct::Fence
+            || (!raw && c.kind == Construct::Table);
+    };
+    // "Gap below a table" state before each construct, old and new.
+    auto gaps = [&](const QStringList &text, auto raw) {
+        QVector<bool> gap(n + 1, false);
+        bool pending = false;
+        for (int k = 0; k < n; ++k) {
+            gap[k] = pending;
+            const Construct &c = constructs.at(k);
+            if (!raw(k) && c.kind == Construct::Table) pending = true;
+            else if (!text.at(c.first).trimmed().isEmpty()) pending = false;
+        }
+        gap[n] = pending;
+        return gap;
+    };
+    const QVector<bool> gapOld = gaps(m_lines, rawOld);
+    const QVector<bool> gapNew = gaps(lines, rawNew);
+
+    auto blank = [&](int k) { return lines.at(constructs.at(k).first).trimmed().isEmpty(); };
+    QVector<QPair<int, int>> segments;
+    for (int k = 0; k < n; ++k) {
+        if (!rawOld(k) && !rawNew(k)) continue;
+        int i = k, j = k;
+        while (i > 0 && (leavesBlock(i - 1, rawOld(i - 1)) || leavesBlock(i - 1, rawNew(i - 1)))) --i;
+        // A new block takes its char format from the end of the previous
+        // construct: after a changed or blank construct, the next one must
+        // be re-rendered too (text constructs end in explicit formats).
+        while (j < n - 1
+               && (leavesBlock(j, rawOld(j)) || leavesBlock(j, rawNew(j))
+                   || gapOld[j + 1] != gapNew[j + 1] || rawOld(j + 1) || rawNew(j + 1)
+                   || rawOld(j) || rawNew(j) || blank(j))) {
+            ++j;
+        }
+        if (!segments.isEmpty() && i <= segments.last().second + 1) {
+            segments.last().second = qMax(segments.last().second, j);
+        } else {
+            segments.append({i, j});
+        }
+        k = j;
+    }
+    if (segments.isEmpty()) return false;
+
+    m_rebuilding = true;
+    const int scrollValue = verticalScrollBar()->value();
+    m_lines = lines;
+    m_decor = decor;
+    const bool undoWasEnabled = document()->isUndoRedoEnabled();
+    document()->setUndoRedoEnabled(false);
+    QTextCursor batch(document());
+    batch.beginEditBlock();
+
+    // Last segment first: earlier block numbers stay valid.
+    for (int s = int(segments.size()) - 1; s >= 0; --s) {
+        const int i = segments.at(s).first;
+        const int j = segments.at(s).second;
+        const int startBlock = m_constructStart.at(i);
+        const int endBlock = j + 1 < n ? m_constructStart.at(j + 1) : document()->blockCount();
+        const int firstLine = constructs.at(i).first;
+        const int lastLine = constructs.at(j).last;
+        for (auto it = m_scrollBlocks.begin(); it != m_scrollBlocks.end();) {
+            if (it->firstLine >= firstLine && it->firstLine <= lastLine) {
+                m_codeTables.remove(it->table);
+                it = m_scrollBlocks.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (int line = firstLine; line <= lastLine; ++line) m_renderedBlockFormats.remove(line);
+
+        // Remove from the separator before the segment (or the document
+        // start) up to the separator before the next construct, leaving the
+        // cursor where a full rebuild would be when it reached construct i.
+        const int from = i == 0 ? 0 : document()->findBlockByNumber(startBlock).position() - 1;
+        const int to = j + 1 < n ? document()->findBlockByNumber(endBlock).position() - 1
+                                 : document()->characterCount() - 1;
+        QTextCursor cursor(document());
+        cursor.setPosition(from);
+        // Removing a separator keeps the following block's formats; the
+        // block before the segment must keep its own.
+        const QTextBlockFormat keepBlock = i == 0 ? QTextBlockFormat() : cursor.blockFormat();
+        const QTextCharFormat keepChars = i == 0 ? QTextCharFormat() : cursor.blockCharFormat();
+        cursor.setPosition(to, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+        cursor.setBlockFormat(keepBlock);
+        cursor.setBlockCharFormat(keepChars);
+        // A full rebuild reaches construct i with the empty char format it
+        // set for a blank predecessor still current (nothing was inserted
+        // since); after text it takes the format at the end of that text.
+        if (i > 0 && blank(i - 1)) cursor.setCharFormat(QTextCharFormat());
+        const int tail = document()->blockCount() - (cursor.blockNumber() + 1);
+        bool afterTable = false;
+        bool pending = gapNew.at(i);
+        const RenderedRange range =
+            renderConstructs(cursor, constructs, i, j, i == 0, afterTable, pending, tail);
+
+        const int newCount = int(range.blockToLine.size());
+        const int delta = newCount - (endBlock - startBlock);
+        QVector<int> map;
+        map.reserve(m_blockToLine.size() + delta);
+        map << m_blockToLine.mid(0, startBlock) << range.blockToLine << m_blockToLine.mid(endBlock);
+        m_blockToLine = map;
+        for (int k = i; k <= j; ++k) m_constructStart[k] = range.constructStart.at(k - i);
+        for (int k = j + 1; k < n; ++k) m_constructStart[k] += delta;
+        applyLineHeights(startBlock, startBlock + newCount - 1);
+    }
+
+    std::sort(m_scrollBlocks.begin(), m_scrollBlocks.end(),
+              [](const ScrollBlock &a, const ScrollBlock &b) { return a.firstLine < b.firstLine; });
+    m_cells.clear();
+    m_renderedRawFirst = m_rawFirstLine;
+    m_renderedRawLast = m_rawLastLine;
+    updateRegionBlocks();
     applyScrollFormats();
+    batch.endEditBlock();
+    document()->setUndoRedoEnabled(undoWasEnabled);
+    document()->clearUndoRedoStacks();
+    verticalScrollBar()->setValue(scrollValue);
+    m_rebuilding = false;
+    return true;
+}
+
+void MarkdownEditor::rebuild()
+{
+    m_rebuilding = true;
+
+    const int scrollValue = verticalScrollBar()->value();
+    const QStringList lines = m_source.split(QLatin1Char('\n'));
+    m_decor = computeDecor(lines);
+    m_lines = lines;
+    const QVector<Construct> constructs = layoutConstructs(lines, m_decor);
+
+    m_scrollBlocks.clear(); // before clear(): documentSizeChanged may resize
+    m_codeTables.clear();
+    document()->clear();
+    document()->setDefaultFont(font());
+    measureColumn();
+    applyColumnLayout();
+    m_blockToLine.clear();
+    m_cells.clear();
+    m_renderedBlockFormats.clear();
+
+    // One edit block for the whole rebuild: the layout hears one change at
+    // the end instead of re-laying out after every inserted construct, and
+    // no Qt undo records are kept (the editor has its own undo stack).
+    const bool undoWasEnabled = document()->isUndoRedoEnabled();
+    document()->setUndoRedoEnabled(false);
+    QTextCursor cursor(document());
+    cursor.beginEditBlock();
+    cursor.movePosition(QTextCursor::Start);
+
+    bool afterTable = false;
+    bool tableGapPending = false;
+    const RenderedRange range = renderConstructs(cursor, constructs, 0, int(constructs.size()) - 1,
+                                                 true, afterTable, tableGapPending, 0);
+    m_blockToLine = range.blockToLine;
+    m_constructs = constructs;
+    m_constructStart = range.constructStart;
+    m_renderedRawFirst = m_rawFirstLine;
+    m_renderedRawLast = m_rawLastLine;
+
+    applyLineHeights(0, document()->blockCount() - 1);
+    updateRegionBlocks();
+
+    // Inside the edit block too: setting each table's format after layout
+    // re-laid out the rest of the document per table (117 ms for 200 tables).
+    applyScrollFormats();
+    cursor.endEditBlock();
+    document()->setUndoRedoEnabled(undoWasEnabled);
+    document()->clearUndoRedoStacks();
 
     verticalScrollBar()->setValue(scrollValue);
     m_rebuilding = false;
@@ -1754,7 +1970,9 @@ void MarkdownEditor::switchRegion(int firstLine, int lastLine, int cursorLine, i
 
     m_rawFirstLine = firstLine;
     m_rawLastLine = lastLine;
-    rebuild();
+    if (qEnvironmentVariableIsSet("MYELIN_FULL_REBUILD") || !rerenderRegion()) {
+        rebuild();
+    }
     placeCursor(cursorLine, column);
     ensureCursorVisible();
 }

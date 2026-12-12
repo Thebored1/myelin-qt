@@ -2,6 +2,7 @@
 
 #include <QColor>
 #include <QHash>
+#include <QTextDocumentFragment>
 #include <QSet>
 #include <QTextLayout>
 #include <QTextCharFormat>
@@ -89,6 +90,16 @@ private:
         int first = 0;
         int last = 0;
         Kind kind = Single;
+        bool operator==(const Construct &o) const
+        {
+            return first == o.first && last == o.last && kind == o.kind;
+        }
+    };
+    struct RenderedRange
+    {
+        int base = -1;               // first rendered block
+        QVector<int> blockToLine;    // from base
+        QVector<int> constructStart; // first block of each construct
     };
 
     // A table or code block that may be wider than the pane and scrolls
@@ -135,6 +146,14 @@ private:
     };
 
     void rebuild();
+    RenderedRange renderConstructs(QTextCursor &cursor, const QVector<Construct> &constructs,
+                                   int from, int to, bool first, bool &afterTable,
+                                   bool &tableGapPending, int tail);
+    void applyLineHeights(int firstBlock, int lastBlock);
+    void updateRegionBlocks();
+    bool rerenderRegion();
+    QVector<Construct> layoutConstructs(const QStringList &lines,
+                                        const QVector<LineDecor> &decor) const;
     void measureColumn();
     void applyColumnLayout();
     QPointF documentOffset() const;
@@ -192,6 +211,12 @@ private:
     bool m_rebuilding = false;
 
     QVector<int> m_blockToLine;
+    // What the document shows: the constructs of the last render, the first
+    // block of each, and the raw region they were rendered with.
+    QVector<Construct> m_constructs;
+    QVector<int> m_constructStart;
+    int m_renderedRawFirst = -1;
+    int m_renderedRawLast = -1;
     QVector<LineDecor> m_decor;
     QStringList m_lines; // m_source split, refreshed per rebuild (shared, no copy)
     QVector<CellMap> m_cells;
@@ -205,7 +230,10 @@ private:
     qreal m_scrollDragStartValue = 0;
     QVector<UndoSnapshot> m_undoStack;
     QVector<UndoSnapshot> m_redoStack;
-    mutable QHash<QString, QString> m_htmlCache;
+    // Parsed HTML per construct: parsing is most of a re-render, and cursor
+    // moves re-render the same constructs. Valid for one default font.
+    QHash<QString, QTextDocumentFragment> m_fragmentCache;
+    QFont m_fragmentFont;
     QHash<int, QTextBlockFormat> m_renderedBlockFormats;
 
     QTextCharFormat m_codeFormat;

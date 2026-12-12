@@ -23,6 +23,17 @@ static void select(const QString &line, int a, int b){ QTextCursor c(E->document
  E->setTextCursor(c); QApplication::processEvents(); // makes the line raw
  for(QTextBlock bl=E->document()->begin(); bl.isValid(); bl=bl.next()) if(bl.text().contains(line)){ QTextCursor s(bl); s.setPosition(bl.position()+a); s.setPosition(bl.position()+b,QTextCursor::KeepAnchor); E->setTextCursor(s); break; }
  QApplication::processEvents(); }
+// Everything the layout depends on, one line per block: text, block and
+// char formats, and the table a block sits in.
+static QMap<int,QVariant> props(const QTextFormat&f){ auto m=f.properties(); m.remove(QTextFormat::ObjectIndex); return m; } // object numbers are internal ids
+static QString dumpDocument(){ QStringList out; int i=0;
+ for(QTextBlock bl=E->document()->begin(); bl.isValid(); bl=bl.next(), ++i){
+   QString line; QDebug d(&line); d.nospace();
+   d<<i<<" "<<bl.text()<<" B"<<props(bl.blockFormat())<<" C"<<props(bl.charFormat());
+   for(auto it=bl.begin(); !it.atEnd(); ++it) d<<" F"<<it.fragment().length()<<props(it.fragment().charFormat());
+   if(QTextTable*t=QTextCursor(bl).currentTable()){ const QTextTableCell c=t->cellAt(QTextCursor(bl)); d<<" T"<<c.row()<<c.column()<<props(t->format())<<props(c.format()); }
+   out<<line; }
+ return out.join('\n'); }
 static void check(const char*name,const QString&expect){ const QString got=E->markdownSource(); bool ok=got==expect; if(!ok) fails++;
  printf("%s %-34s %s\n", ok?"ok  ":"FAIL", name, ok?"":qPrintable(QString("\n      got:    %1\n      expect: %2").arg(QString(got).replace('\n',"\\n"), QString(expect).replace('\n',"\\n")))); }
 int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,v);Theme::apply(a); MarkdownEditor e; E=&e; e.resize(700,500); e.show();
@@ -180,4 +191,22 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
    const bool ok=qAbs(tableH-base)<0.5 && qAbs(codeH-base)<0.5 && qAbs(indentH-base)<0.5;
    if(!ok) fails++;
    printf("%s wide blocks keep their height while edited (%.1f %.1f %.1f %.1f)\n",ok?"ok  ":"FAIL",base,tableH,codeH,indentH); }
+ { // Moving into a construct re-renders only what changed; the document
+   // must come out identical to a full rebuild, from every starting point.
+   const QString src="# Heading one\n\nSome *body* text with **bold**.\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\nafter table\n\n## Heading two\n\n- item a\n- item b\n  - nested\n\n1. first\n2. second\n\n- [ ] task\n\n> quoted line\n\n    indented code\n\n```\ncode # x\n```\n\nlast";
+   const QStringList probes{"Heading one","body","A","after table","Heading two","item a","nested","first","task","quoted","indented","code # x","last"};
+   int bad=0; QString detail;
+   for(const QString&from:probes) for(const QString&to:probes){
+     auto run=[&](bool full){ if(full) qputenv("MYELIN_FULL_REBUILD","1"); else qunsetenv("MYELIN_FULL_REBUILD");
+       setup(src); select(from,1,1); select(to,1,1); const QString dump=dumpDocument(); qunsetenv("MYELIN_FULL_REBUILD"); return dump; };
+     auto typed=[&](bool full){ if(full) qputenv("MYELIN_FULL_REBUILD","1"); else qunsetenv("MYELIN_FULL_REBUILD");
+       setup(src); select(from,1,1); QTest::keyClicks(E,"zq"); QApplication::processEvents(); select(to,1,1);
+       const QString dump=dumpDocument()+"\n"+E->markdownSource(); qunsetenv("MYELIN_FULL_REBUILD"); return dump; };
+     if(typed(false)!=typed(true)){ if(!bad) detail=QString("typed in %1 -> %2").arg(from,to); ++bad; }
+     const QString inc=run(false), full=run(true);
+     if(inc!=full){ if(!bad && qEnvironmentVariableIsSet("DUMP_DIFF")){ fprintf(stderr,"INC\n%s\nFULL\n%s\n",qPrintable(inc),qPrintable(full)); } if(!bad){ const QStringList a=inc.split('\n'), b=full.split('\n');
+         for(int i=0;i<qMax(a.size(),b.size());++i) if(a.value(i)!=b.value(i)){ detail=QString("%1 -> %2\n      inc:  %3\n      full: %4").arg(from,to,a.value(i),b.value(i)); break; } }
+       ++bad; } }
+   if(bad) fails++;
+   printf("%s partial re-render matches a full rebuild (%d of %d checks differ)%s%s\n", bad?"FAIL":"ok  ", bad, int(2*probes.size()*probes.size()), bad?"\n      ":"", bad?qPrintable(detail):""); }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

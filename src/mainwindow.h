@@ -128,4 +128,8 @@ private:
     int m_previousSource = -1;
     QString m_lastCursorAnchor; // note id + anchor number last resolved
     bool m_loading = false;
+    // Bumped on every note switch; a deferred source load for an older
+    // switch sees the mismatch and does nothing.
+    quint64 m_sourceLoadSerial = 0;
+    bool m_sourcesPending = false; // the shown note's sources are not loaded yet
 };

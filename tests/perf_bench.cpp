@@ -199,6 +199,53 @@ int main(int argc, char **argv)
         QApplication::processEvents();
     }), 100});
 
+    // 1a. What a tap shows: the note's text painted, before its sources
+    //     load (they follow on the next event-loop pass, not timed here).
+    QVector<double> firstPaint;
+    for (int i = 0; i < 10; ++i) {
+        row = row == pdfRowA ? pdfRowB : pdfRowA;
+        QElapsedTimer timer;
+        timer.start();
+        list->setCurrentRow(row);
+        window.repaint();
+        firstPaint.append(timer.nsecsElapsed() / 1e6);
+        QApplication::processEvents();
+    }
+    std::sort(firstPaint.begin(), firstPaint.end());
+    results.append({"note switch to first paint", firstPaint.at(firstPaint.size() / 2), 16});
+
+    // 1a'. Rendering a real-shaped note: ~35 KB of headings, prose, lists,
+    //      and every fourth section a table and a code block. Every inserted
+    //      construct used to relay out the document (300 ms for a real 33 KB
+    //      note); one edit block for the whole rebuild fixes it.
+    QString formatted;
+    for (int s = 0; formatted.size() < 35000; ++s) {
+        formatted += QStringLiteral("## Section %1\n\n").arg(s);
+        for (int p = 0; p < 3; ++p) {
+            formatted += QStringLiteral("Prose with **bold**, *italic*, `code` and a [link](https://example.org) "
+                                        "that wraps across the reading column a few times over, the way "
+                                        "real notes do when they explain a decision.\n\n");
+        }
+        formatted += QStringLiteral("- first item\n- second item with `code`\n1. numbered\n\n");
+        if (s % 4 == 0) {
+            formatted += QStringLiteral("| Key | Value | Note |\n|---|---|---|\n| a | 1 | x |\n| b | 2 | y |\n\n");
+            formatted += QStringLiteral("```\nint main() { return %1; }\n```\n\n").arg(s);
+        }
+    }
+    results.append({"note render, 35 KB formatted", medianMs(5, [&] {
+        editor->setMarkdownSource(formatted);
+    }), 80}); // was ~700 ms before the batched rebuild; now ~40 ms
+
+    // 1a''. Moving the cursor into another paragraph turns it raw: only the
+    //       paragraph left and the one entered are re-rendered (a full
+    //       re-render of this note was ~40 ms, before batching ~700 ms).
+    {
+        int down = 0;
+        results.append({"cursor into next paragraph", medianMs(10, [&] {
+            QTest::keyClick(editor, ++down % 2 ? Qt::Key_Down : Qt::Key_Up);
+        }), 10});
+    }
+
     // 1b. Switching to the 1 MB text note (from a PDF note, so every open
     //     really loads and lays out the text; not a cached re-show).
     QVector<double> textSwitch;
