@@ -894,6 +894,10 @@ private:
                                                 800, &status, &httpError);
             if (status == 200 && body.contains("\"ok\"")) {
                 m_lastError.clear();
+                // End the "Starting…" state: a start triggered by a search
+                // (not indexing) would otherwise leave it showing forever.
+                const int rows = countRows();
+                publish(ParagraphStatus::Ready, tr("Paragraph model ready."), rows, rows);
                 return true;
             }
             QThread::msleep(120);
