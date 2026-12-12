@@ -1,4 +1,5 @@
 #include "pdfselectionview.h"
+#include "theme.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -60,8 +61,8 @@ PdfSelectionView::PdfSelectionView(QWidget *parent)
     setMouseTracking(true);
     // QPdfView fills around pages with the Dark role; match the pane surface.
     QPalette pal = palette();
-    pal.setColor(QPalette::Dark, QColor(0x1e, 0x1e, 0x1e));
-    pal.setColor(QPalette::Window, QColor(0x1e, 0x1e, 0x1e));
+    pal.setColor(QPalette::Dark, Theme::SourceBg);
+    pal.setColor(QPalette::Window, Theme::SourceBg);
     setPalette(pal);
     viewport()->setPalette(pal);
     viewport()->setCursor(Qt::IBeamCursor);

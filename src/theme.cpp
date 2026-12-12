@@ -35,6 +35,14 @@ void framePane(QWidget *)
     // Flat layout: panes are separated by 1px splitter lines, not boxed.
 }
 
+void tint(QWidget *pane, const QColor &surface)
+{
+    QPalette pal = pane->palette();
+    pal.setColor(QPalette::Window, surface);
+    pal.setColor(QPalette::Base, surface);
+    pane->setPalette(pal);
+}
+
 namespace {
 
 enum Role : int {
@@ -83,8 +91,10 @@ public:
         auto *w = static_cast<QWidget *>(obj);
         QPainter p(w);
         switch (roleOf(w)) {
-        case TopBar:
         case PaneHeader:
+            p.fillRect(w->rect(), QColor(0, 0, 0, 34)); // a shade under its pane
+            Q_FALLTHROUGH();
+        case TopBar:
             p.fillRect(0, w->height() - 1, w->width(), 1, Border);
             break;
         case Pill:

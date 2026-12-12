@@ -20,6 +20,14 @@ inline const QColor Selected  {0x33, 0x33, 0x33};
 inline const QColor Border    {0x30, 0x30, 0x30};
 inline const QColor BorderHi  {0x3c, 0x3c, 0x3c};
 
+// Per-area surfaces: each region gets its own tone so the layout reads at a
+// glance. Set once as the pane's palette (children inherit), so painting
+// costs nothing extra.
+inline const QColor ChromeBg  {0x13, 0x13, 0x14}; // top bar, gutters
+inline const QColor SidebarBg {0x18, 0x18, 0x1a}; // notes list
+inline const QColor SourceBg  {0x1a, 0x1d, 0x22}; // sources: cool slate
+inline const QColor EditorBg  {0x21, 0x20, 0x1f}; // note editor: warm, lightest
+
 // Text
 inline const QColor Text      {0xe5, 0xe5, 0xe5};
 inline const QColor TextDim   {0xa3, 0xa3, 0xa3};
@@ -55,6 +63,8 @@ QString monoStack();
 // corners with the canvas colour, so square child backgrounds (PDF view,
 // editor viewport) can never break the outline.
 void framePane(QWidget *pane);
+// Gives a pane (and everything inside it) its own surface tone.
+void tint(QWidget *pane, const QColor &surface);
 void apply(QApplication &app);
 
 } // namespace Theme

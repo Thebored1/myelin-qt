@@ -859,7 +859,7 @@ void LiquidView::requestCrop(int index)
 void LiquidView::paintEvent(QPaintEvent *)
 {
     QPainter painter(viewport());
-    painter.fillRect(viewport()->rect(), Theme::Surface);
+    painter.fillRect(viewport()->rect(), palette().color(QPalette::Base));
     if (m_blocks.isEmpty()) {
         painter.setPen(Theme::TextMuted);
         painter.drawText(viewport()->rect(), Qt::AlignCenter,
