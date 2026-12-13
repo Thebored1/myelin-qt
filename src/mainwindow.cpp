@@ -3,6 +3,7 @@
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "exporter.h"
+#include "findbar.h"
 #include "paperfetch.h"
 #include "paragraphindex.h"
 #include "searchindex.h"
@@ -425,14 +426,15 @@ void MainWindow::connectSignals()
     connect(saveAction, &QAction::triggered, this, &MainWindow::saveCurrentEditor);
     addAction(saveAction);
 
-    auto *findAction = new QAction(this);
-    findAction->setShortcut(QKeySequence::Find);
-    findAction->setShortcutContext(Qt::WindowShortcut);
-    connect(findAction, &QAction::triggered, this, [this] {
+    // The note list filter (Ctrl+F is find in the note or source).
+    auto *filterAction = new QAction(this);
+    filterAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+    filterAction->setShortcutContext(Qt::WindowShortcut);
+    connect(filterAction, &QAction::triggered, this, [this] {
         m_search->setFocus();
         m_search->selectAll();
     });
-    addAction(findAction);
+    addAction(filterAction);
 
     m_palette = new SearchPalette(m_index, m_paragraphs, this);
     m_palette->setPlacementWidget(m_body);
@@ -462,6 +464,50 @@ void MainWindow::connectSignals()
     connect(searchAction, &QAction::triggered, this, &MainWindow::openSearchForCursor);
     addAction(searchAction);
 
+    // Ctrl+F: find in whichever side has focus, the note or the source.
+    m_noteFind = new FindBar(m_body);
+    m_sourceFind = new FindBar(m_sources->findHost());
+    connect(m_noteFind, &FindBar::queryChanged, this, [this](const QString &query) {
+        const QPair<int, int> r = m_body->findStep(query, 0);
+        m_noteFind->setCount(r.first, query.isEmpty() ? -1 : r.second);
+    });
+    auto noteStep = [this](int direction) {
+        const QPair<int, int> r = m_body->findStep(m_noteFind->query(), direction);
+        m_noteFind->setCount(r.first, m_noteFind->query().isEmpty() ? -1 : r.second);
+    };
+    connect(m_noteFind, &FindBar::next, this, [noteStep] { noteStep(1); });
+    connect(m_noteFind, &FindBar::previous, this, [noteStep] { noteStep(-1); });
+    connect(m_noteFind, &FindBar::closed, this, [this] {
+        m_body->clearFind();
+        m_body->setFocus();
+    });
+    connect(m_sourceFind, &FindBar::queryChanged, this,
+            [this](const QString &query) { m_sources->find(query, 0); });
+    connect(m_sourceFind, &FindBar::next, this, [this] { m_sources->find(m_sourceFind->query(), 1); });
+    connect(m_sourceFind, &FindBar::previous, this, [this] { m_sources->find(m_sourceFind->query(), -1); });
+    connect(m_sourceFind, &FindBar::closed, this, [this] {
+        m_sources->clearFind();
+        m_sources->setFocus();
+    });
+    connect(m_sources, &SourcePane::findCount, m_sourceFind, &FindBar::setCount);
+    connect(m_sources, &SourcePane::currentChanged, this, [this] {
+        // Another source: the same query, searched there.
+        if (m_sourceFind->isVisible()) m_sources->find(m_sourceFind->query(), 0);
+    });
+    auto *findAction = new QAction(this);
+    findAction->setShortcut(QKeySequence::Find);
+    findAction->setShortcutContext(Qt::WindowShortcut);
+    connect(findAction, &QAction::triggered, this, [this] {
+        QWidget *focus = QApplication::focusWidget();
+        const bool inSource = focus && (focus == m_sources || m_sources->isAncestorOf(focus));
+        if (inSource) {
+            m_sourceFind->open(m_sources->selectedTextForFind());
+        } else {
+            m_noteFind->open(m_body->textCursor().selectedText());
+        }
+    });
+    addAction(findAction);
+
     auto *helpAction = new QAction(this);
     helpAction->setShortcut(QKeySequence(Qt::Key_F1));
     helpAction->setShortcutContext(Qt::WindowShortcut);
@@ -485,7 +531,9 @@ void MainWindow::connectSignals()
                "\nNotes\n"
                "  Ctrl+N              New note\n"
                "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
-               "  Ctrl+F              Focus search\n"
+               "  Ctrl+F              Find in the note or source (whichever has focus)\n"
+               "                      (Enter / Shift+Enter: next / previous)\n"
+               "  Ctrl+Shift+F        Filter the notes list\n"
                "  Ctrl+1..9          Show source N (press again to return)\n"
                "  Hold Ctrl           Expand source names at bottom\n"
                "  Ctrl+K             Find/cite the paragraph at the cursor\n"
@@ -613,6 +661,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         m_title->setText(note->title);
         m_title->setCursorPosition(0); // show the start of long titles
         m_body->setMarkdownSource(note->body);
+        if (m_noteFind && m_noteFind->isVisible()) {
+            m_noteFind->setCount(-1, -1); // the query stays; Enter finds in this note
+        }
         m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
         // The note's text paints first; its sources (PDF parse, page layout,
         // first page render: 10-100 ms) load right after that frame. The
@@ -620,20 +671,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         // note at once, and a newer switch cancels a stale load.
         const quint64 serial = ++m_sourceLoadSerial;
         m_sourcesPending = true;
-        QMetaObject::invokeMethod(this, [this, serial, id] {
-            const Note *note = m_store->note(id);
-            if (serial != m_sourceLoadSerial || !note) {
-                return;
-            }
-            m_sourcesPending = false;
-            m_sources->setKnownAnchors(note->anchors);
-            m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
-            pushSourceLabels(*note);
-            m_sources->loadNoteDocuments(note->documents, true);
-            // An anchor under the opening cursor could not be shown before
-            // its source was loaded.
-            m_lastCursorAnchor.clear();
-            onCursorAnchor();
+        m_pendingSourceNote = id;
+        QMetaObject::invokeMethod(this, [this, serial] {
+            if (serial == m_sourceLoadSerial) loadPendingSources();
         }, Qt::QueuedConnection);
     } else {
         ++m_sourceLoadSerial;
@@ -645,6 +685,24 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
     }
     m_loading = false;
     updateEditorState();
+}
+
+void MainWindow::loadPendingSources()
+{
+    // Runs after the switched-to note has painted, or at once when a search
+    // result must show a source of a note that was just opened.
+    if (!m_sourcesPending) return;
+    m_sourcesPending = false;
+    const Note *note = m_store->note(m_pendingSourceNote);
+    if (!note) return;
+    m_sources->setKnownAnchors(note->anchors);
+    m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
+    pushSourceLabels(*note);
+    m_sources->loadNoteDocuments(note->documents, true);
+    // An anchor under the opening cursor could not be shown before its
+    // source was loaded.
+    m_lastCursorAnchor.clear();
+    onCursorAnchor();
 }
 
 void MainWindow::updateEditorState()
@@ -1225,6 +1283,7 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
         m_search->clear(); // the note list filter might hide the result
     }
     switchToNote(noteId);
+    loadPendingSources(); // the hit's source must be loaded before it is shown
     if (!path.isEmpty()) {
         const int index = static_cast<int>(m_sources->documents().indexOf(path));
         if (index >= 0) {
@@ -1245,6 +1304,7 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
         m_search->clear();
     }
     switchToNote(hit.noteId);
+    loadPendingSources(); // the hit's source must be loaded before it is shown
     m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
     m_sources->setFocus();
 }

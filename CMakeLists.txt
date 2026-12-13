@@ -60,6 +60,8 @@ qt_add_library(myelin-core STATIC
     src/activitybar.h
     src/sourcedock.h
     src/sourcedock.cpp
+    src/findbar.h
+    src/findbar.cpp
     src/windowchrome.h
     src/windowchrome.cpp
     src/activitybar.cpp
@@ -146,3 +148,6 @@ install(TARGETS myelin-notes
 install(FILES LICENSE-THIRD-PARTY
     DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes
 )
+
+
+

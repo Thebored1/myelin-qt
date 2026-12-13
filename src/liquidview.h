@@ -60,6 +60,9 @@ public:
     const QVector<SourceBlock> &blocks() const { return m_blocks; }
     // Page renderer source for figure crops (PDF sources only).
     void setPdfDocument(QPdfDocument *document);
+    // The PDF file itself: text inside figure/table crops is selected through
+    // pdfium's character boxes, loaded per crop on first use.
+    void setSourcePath(const QString &path);
     void setPlaceholder(const QString &text);
 
     // Anchor under the editor cursor (stays until replaced or cleared).
@@ -91,6 +94,13 @@ public:
     void setZoom(qreal zoom);
     qreal zoom() const { return m_zoom; }
 
+    // Ctrl+F over the reflowed text blocks: every match is highlighted, the
+    // current one selected and scrolled to. direction 0 = first match from
+    // the top of the view (or keep the current one), 1 / -1 = next /
+    // previous, wrapping. Returns {index, total}.
+    QPair<int, int> findStep(const QString &query, int direction);
+    void clearFind();
+
     bool hasSelection() const;
     QString selectedText() const;
     QVector<SelectionSpan> selectionSpans() const;
@@ -110,6 +120,9 @@ public:
     // (Theme::ReadingColumnPx at the current zoom), before the pane clamp.
     qreal readingColumnWidth() const { return m_columnMeasure; }
     qreal contentHeight() const { return m_tops.isEmpty() ? 0 : m_tops.last(); }
+    // Test hook: where a page point of a crop is in viewport coordinates.
+    QPointF cropViewPoint(int blockIndex, const QPointF &pagePoint) const;
+    bool hasCropSelection() const { return m_cropBlock >= 0 && m_cropAnchor != m_cropFocus; }
 
 signals:
     void selectionChanged();
@@ -126,6 +139,7 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
+    void leaveEvent(QEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
@@ -156,6 +170,26 @@ private:
     int toSource(int index, int offset) const;
     void requestCrop(int index);
     void selectAll();
+
+    // Text inside a crop: pdfium characters whose centre lies in the block's
+    // box, in pdfium reading order. sep[k] goes before character k on copy.
+    struct CropChars
+    {
+        QVector<QRectF> boxes;   // page points, top-left origin
+        QVector<QString> chars;
+        QVector<char> sep;       // 0 none, ' ' or '\n'
+    };
+    const CropChars *cropChars(int index) const;
+    // Crop character under a viewport point: exact box, else the nearest on
+    // the same line within a few points; nearest == true takes any nearest.
+    int cropCharAt(int index, const QPointF &viewPoint, bool nearest) const;
+    qreal cropScale(int index) const;
+    QPointF cropOrigin(int index, qreal top) const;
+    void setCropSelection(int index, int anchor, int focus);
+    void clearCropSelection();
+    QString cropSelectedText() const;
+    bool cropWordChar(const CropChars &chars, int k) const;
+    QRectF expandButton(int index, qreal top) const;
     void setSelection(int anchorBlock, int anchorOffset, int focusBlock, int focusOffset);
 
     QVector<SourceBlock> m_blocks;
@@ -180,8 +214,25 @@ private:
     QHash<int, QImage> m_crops;            // block index -> crop at m_width
     QHash<quint64, int> m_pendingCrops;    // request -> block index
     QHash<int, quint64> m_cropRequested;
+    QString m_sourcePath;
+    mutable void *m_pdfiumDoc = nullptr;   // FPDF_DOCUMENT, opened lazily
+    mutable QHash<int, CropChars> m_cropChars; // block index -> characters
+    int m_cropBlock = -1;                  // crop holding the crop selection
+    int m_cropAnchor = 0;                  // character positions in CropChars
+    int m_cropFocus = 0;                   // exclusive end when ordered
+    bool m_cropSelecting = false;
+    bool m_cropWordMode = false;
+    int m_cropWordStart = 0;
+    int m_cropWordEnd = 0;
+    int m_pressCrop = -1;                  // press off text: lightbox on release
+    QPointF m_pressAt;
+    int m_hoverCrop = -1;                  // crop under the mouse (expand button)
 
     QString m_placeholder;
+    QString m_findQuery;
+    QVector<Mark> m_findMatches;           // block-relative, reading order
+    QVector<int> m_findBlocks;             // block index per match
+    int m_findIndex = -1;
     QHash<int, QVector<Mark>> m_marks;     // block index -> marks
     QVector<Mark> m_markList;
     QVector<Mark> m_highlights;            // active anchor / search highlight

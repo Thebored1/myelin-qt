@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <memory>
+
 #include <QColor>
 #include <QHash>
 #include <QWidget>
@@ -18,6 +21,7 @@ class QPdfDocument;
 class QPushButton;
 class QStackedWidget;
 class QPlainTextEdit;
+class QThread;
 class QTextBrowser;
 class QTextDocument;
 
@@ -68,6 +72,16 @@ public:
     // active blocks (N-way splits allowed). Empty result means "leave it".
     SourceBlockRules::AnchorMigration migrateAnchorToActive(const Anchor &anchor) const;
     void clearParagraphHighlight();
+
+    // Ctrl+F in the shown source (PDF, liquid or text view). direction 0 =
+    // new query (first match from the current page / view), 1 / -1 = next
+    // / previous. PDF pages are scanned in small slices off the input path
+    // (page text cached per document), so typing never waits for a scan.
+    void find(const QString &query, int direction);
+    void clearFind();
+    // The widget the find bar floats over (the views, below the header).
+    QWidget *findHost() const;
+    QString selectedTextForFind() const;
     void clearTransientHighlightUnlessInside(QWidget *clicked);
     ResolveResult resolveAnchor(const Anchor &anchor);
     void setLiquidMode(bool enabled);
@@ -90,6 +104,8 @@ signals:
     // editor reload (a Ctrl+A quote must not do this per paragraph).
     void quotesPinned(const QVector<Anchor> &anchors);
     void sourceInfoRequested(const QString &path);
+    // current is 0-based (-1 none); searching = PDF pages still scanning.
+    void findCount(int current, int total, bool searching);
     void addArxivRequested();
     void addDoiRequested();
     // The pane hides itself when the note has no sources.
@@ -120,6 +136,25 @@ private:
     QTextBrowser *mTextView = nullptr;
     QPlainTextEdit *m_plainView = nullptr;
     QStackedWidget *m_stack = nullptr;
+
+    struct FindHit
+    {
+        int page = 0;
+        int start = 0;
+        int length = 0;
+    };
+    void onFindHits(quint64 serial, const QVector<int> &triples, bool done);
+    void showFindHit();
+    class FindWorker;
+    QString m_findQuery;
+    QVector<FindHit> m_findHits;
+    int m_findIndex = -1;
+    int m_findStartPage = 0;
+    bool m_findSearching = false;
+    quint64 m_findSerial = 0;
+    std::shared_ptr<std::atomic<quint64>> m_findLatest = std::make_shared<std::atomic<quint64>>(0);
+    QThread *m_findThread = nullptr;
+    FindWorker *m_findWorker = nullptr;
     // Plain text (.txt/.md) is shown in a QPlainTextEdit: adding highlight
     // selections to a QTextBrowser relayouts the whole document (~220 ms for
     // a 1 MB book), while QPlainTextEdit paints them per block (<1 ms).

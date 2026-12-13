@@ -6,38 +6,38 @@
 class QApplication;
 class QWidget;
 
-// Design tokens: graphite cards floating on a near-black frame, cream text,
-// a muted slate blue as the one accent and warm grey as the quiet second.
-// Each pane keeps its own shade.
+// Design tokens: three neutral tones. Pure black frame and top bar, a grey
+// notes pane, and a middle tone for the editor and source cards; neutral
+// white/grey text, a muted slate blue as the one accent.
 namespace Theme {
 
 // Surfaces
-inline const QColor Canvas    {0x11, 0x11, 0x14}; // frame / gaps between cards
-inline const QColor Surface   {0x1e, 0x1e, 0x21}; // default card
-inline const QColor Raised    {0x29, 0x29, 0x2d}; // inputs, table header, code band
-inline const QColor Hover     {0x2f, 0x2f, 0x34};
-inline const QColor Selected  {0x38, 0x3a, 0x42};
-inline const QColor Border    {0x2e, 0x2e, 0x33}; // hairline rule
-inline const QColor BorderHi  {0x4a, 0x4a, 0x52}; // stronger rule
+inline const QColor Canvas    {0x00, 0x00, 0x00}; // pure black: frame / gaps between cards
+inline const QColor Surface   {0x14, 0x14, 0x14}; // default card
+inline const QColor Raised    {0x26, 0x26, 0x26}; // inputs, table header, code band
+inline const QColor Hover     {0x2a, 0x2a, 0x2a};
+inline const QColor Selected  {0x30, 0x30, 0x30};
+inline const QColor Border    {0x26, 0x26, 0x26}; // hairline rule
+inline const QColor BorderHi  {0x3a, 0x3a, 0x3a}; // stronger rule
 
 // Per-area surfaces: each region gets its own tone so the layout reads at a
 // glance. Set once as the pane's palette (children inherit), so painting
 // costs nothing extra.
-inline const QColor ChromeBg  {0x11, 0x11, 0x14}; // top bar
-inline const QColor SidebarBg {0x1a, 0x1a, 0x1d}; // notes list: darkest card
-inline const QColor SourceBg  {0x1d, 0x1d, 0x20}; // sources
-inline const QColor EditorBg  {0x21, 0x21, 0x24}; // note editor: lightest card
+inline const QColor ChromeBg  {0x00, 0x00, 0x00}; // top bar
+inline const QColor SidebarBg {0x1d, 0x1d, 0x1d}; // notes list: the grey
+inline const QColor SourceBg  {0x14, 0x14, 0x14}; // sources: the middle tone
+inline const QColor EditorBg  {0x14, 0x14, 0x14}; // note editor: the middle tone
 
 // Text
-inline const QColor Text      {0xf2, 0xef, 0xe6}; // cream
-inline const QColor TextDim   {0xb7, 0xb6, 0xb0};
-inline const QColor TextMuted {0x7c, 0x7c, 0x82};
+inline const QColor Text      {0xf5, 0xf5, 0xf5}; // near white
+inline const QColor TextDim   {0xa3, 0xa3, 0xa3};
+inline const QColor TextMuted {0x73, 0x73, 0x73};
 inline const QColor Sand      {0xad, 0xad, 0xa3}; // warm grey: the quiet second accent
-inline const QColor Ink       {0x11, 0x11, 0x14}; // text on warm grey
+inline const QColor Ink       {0x00, 0x00, 0x00}; // text on warm grey
 // Text on the top bar
-inline const QColor ChromeText    {0xf2, 0xef, 0xe6};
-inline const QColor ChromeTextDim {0xa8, 0xa7, 0xa2};
-inline const QColor ChromeHover   {0x24, 0x24, 0x28};
+inline const QColor ChromeText    {0xf5, 0xf5, 0xf5};
+inline const QColor ChromeTextDim {0xa3, 0xa3, 0xa3};
+inline const QColor ChromeHover   {0x1d, 0x1d, 0x1d};
 
 // Accents
 inline const QColor Brand     {0x51, 0x64, 0x8a}; // slate blue

@@ -196,8 +196,15 @@ void PdfSelectionView::setHighlight(int page, int start, int length, const QColo
         clearHighlight();
         return;
     }
+    // Through the span cache: highlighting and then selecting the same span
+    // (search hits, Ctrl+F) parses the page once, not twice.
+    const auto selection = selectionAt(page, start, length);
+    if (!selection) {
+        clearHighlight();
+        return;
+    }
     m_highlightPage = page;
-    m_highlight = document()->getSelectionAtIndex(page, start, length);
+    m_highlight = *selection;
     m_highlightColor = color;
     m_highlightTransient = transient;
     viewport()->update();

@@ -80,6 +80,7 @@ private:
     void connectSignals();
     void switchToNote(const QString &id);
     void loadNoteIntoEditor(const QString &id);
+    void loadPendingSources();
     void updateEditorState();
     void saveCurrentEditor();
     void pushSourceLabels(const Note &note);
@@ -109,6 +110,8 @@ private:
     SearchIndex *m_index = nullptr;
     ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
+    class FindBar *m_noteFind = nullptr;
+    class FindBar *m_sourceFind = nullptr;
     SourcePane *m_sources = nullptr;
     class QPushButton *m_addSourceButton = nullptr;
     MarkdownEditor *m_body = nullptr;
@@ -132,4 +135,5 @@ private:
     // switch sees the mismatch and does nothing.
     quint64 m_sourceLoadSerial = 0;
     bool m_sourcesPending = false; // the shown note's sources are not loaded yet
+    QString m_pendingSourceNote;
 };

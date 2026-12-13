@@ -9,6 +9,7 @@
 #include <QTextBlock>
 #include <QTextLayout>
 #include <QTextTable>
+#include <QTextFrame>
 #include <QTest>
 #include <QWheelEvent>
 #include <cstdio>
@@ -224,4 +225,41 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
        && same(WindowChrome::parseKde("XIA",""),{c,m,x},{});
    if(!ok) fails++;
    printf("%s window buttons follow XFCE / GNOME / KDE order\n", ok?"ok  ":"FAIL"); }
+ // Narrow pane: prose wraps, code/table bands fit the shown column, and the
+ // editor never scrolls sideways (a long code line scrolls in its block and
+ // the caret stays on screen).
+ { MarkdownEditor n; n.resize(420,500); n.show();
+   n.setMarkdownSource("Prose "+QString("word ").repeated(80)+"\n\n```\nshort();\nint a_really_long_identifier_name = compute(alpha, beta, gamma, delta, epsilon, zeta);\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+   QApplication::processEvents();
+   bool ok=n.horizontalScrollBar()->maximum()==0;
+   QTextCursor c=n.document()->find("epsilon"); c.clearSelection(); n.setTextCursor(c); QApplication::processEvents();
+   n.moveCursor(QTextCursor::EndOfBlock); QApplication::processEvents();
+   const int x=n.cursorRect().x(); ok=ok&&x>0&&x<n.viewport()->width()&&n.horizontalScrollBar()->value()==0;
+   n.resize(1200,500); QApplication::processEvents(); n.resize(420,500); QApplication::processEvents();
+   ok=ok&&n.horizontalScrollBar()->maximum()==0;
+   if(!ok) fails++;
+   printf("%s narrow editor wraps and never scrolls sideways (caret x=%d)\n", ok?"ok  ":"FAIL", x); }
+ // Ctrl+F in a note: matches in order, wrapping, hidden markup never matches.
+ { MarkdownEditor n; n.resize(700,500); n.show();
+   n.setMarkdownSource("Alpha one.\n\nSecond **alpha** here.\n\n[link](https://alpha.example) and alpha.\n");
+   QApplication::processEvents();
+   QTextCursor top(n.document()); n.setTextCursor(top);
+   auto a=n.findStep("alpha",0); auto b=n.findStep("alpha",1); auto c=n.findStep("alpha",1); auto d=n.findStep("alpha",1);
+   auto back=n.findStep("alpha",-1); auto none=n.findStep("zzz",0);
+   bool ok=a.second==3 && a.first==0 && b.first==1 && c.first==2 && d.first==0 && back.first==2
+        && none.first==-1 && none.second==0 && n.extraSelections().isEmpty();
+   auto e=n.findStep("alpha",0); ok=ok&&n.textCursor().selectedText().compare("alpha",Qt::CaseInsensitive)==0&&n.extraSelections().size()==3;
+   n.clearFind(); ok=ok&&n.extraSelections().isEmpty(); Q_UNUSED(e);
+   if(!ok) fails++;
+   printf("%s note find: order, wrap, no hidden markup (%d/%d %d %d %d back %d)\n", ok?"ok  ":"FAIL", a.first,a.second,b.first,c.first,d.first,back.first); }
+ // Fenced code keeps its band: the hidden fence line must not replace the
+ // cell format that carries the background.
+ { MarkdownEditor n; n.resize(700,400); n.show();
+   n.setMarkdownSource("text\n\n```\nint x = 3;\n```\n\nafter\n"); QApplication::processEvents();
+   bool ok=false;
+   for (QTextFrame *f : n.document()->rootFrame()->childFrames()) if (auto *t=qobject_cast<QTextTable*>(f)) {
+     const QBrush b=t->cellAt(0,0).format().background();
+     ok = b.style()!=Qt::NoBrush && b.color()==n.palette().color(QPalette::AlternateBase); }
+   if(!ok) fails++;
+   printf("%s fenced code block keeps its background band\n", ok?"ok  ":"FAIL"); }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

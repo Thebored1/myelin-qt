@@ -12,6 +12,7 @@
 #include "anchor.h"
 #include "mainwindow.h"
 #include "markdowneditor.h"
+#include "paragraphindex.h"
 #include "paragraphrank.h"
 #include "pdfselectionview.h"
 #include "liquidview.h"
@@ -30,6 +31,7 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfDocument>
+#include <QPdfPageNavigator>
 #include <QScrollBar>
 #include <QTextTable>
 #include <QWheelEvent>
@@ -38,6 +40,7 @@
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 
 #include <algorithm>
 #include <cstdio>
@@ -140,6 +143,7 @@ int main(int argc, char **argv)
 
     // Two notes, each with its own 15 MB PDF and 5 pinned quotes.
     QStringList pdfIds;
+    QStringList pdfCopies;
     for (int n = 0; n < 2; ++n) {
         const QString pdf = data.filePath(QStringLiteral("source%1.pdf").arg(n));
         writePdf(pdf);
@@ -148,6 +152,7 @@ int main(int argc, char **argv)
         pdfIds.append(currentId());
         pane->addDocumentPath(pdf);
         const QString copy = pane->documents().value(0);
+        pdfCopies.append(copy);
         QPdfDocument doc;
         doc.load(copy);
         const QByteArray sha = AnchorResolver::fileSha256(copy);
@@ -247,6 +252,25 @@ int main(int argc, char **argv)
         }), 10});
     }
 
+    // 1a'''. Ctrl+F in the 35 KB note: each keystroke finds the match from
+    //        the caret, selects it and highlights every match.
+    {
+        int typed = 0;
+        results.append({"note find keystroke (35 KB)", medianMs(20, [&] {
+            const QPair<int, int> r = editor->findStep(++typed % 2 ? QStringLiteral("decisio")
+                                                                   : QStringLiteral("decision"), 0);
+            if (r.second <= 0) typed = -1000;
+        }), 16});
+        results.append({"note find next (35 KB)", medianMs(20, [&] {
+            editor->findStep(QStringLiteral("decision"), 1);
+        }), 16});
+        if (typed < 0) {
+            std::fprintf(stderr, "perf-bench: note find matched nothing\n");
+            return 2;
+        }
+        editor->clearFind();
+    }
+
     // 1b. Switching to the 1 MB text note (from a PDF note, so every open
     //     really loads and lays out the text; not a cached re-show).
     QVector<double> textSwitch;
@@ -261,6 +285,104 @@ int main(int argc, char **argv)
     }
     std::sort(textSwitch.begin(), textSwitch.end());
     results.append({"note switch, 1 MB text", textSwitch.at(textSwitch.size() / 2), 80});
+
+    // 1c. Correctness: a search hit in another note's source opens that note,
+    //     loads its source at once (not on the deferred pass), and shows the
+    //     paragraph on its page, selected.
+    {
+        list->setCurrentRow(pdfRowA);
+        QApplication::processEvents();
+        auto *palette = window.findChild<SearchPalette *>();
+        QPdfDocument doc;
+        doc.load(pdfCopies.value(1));
+        ParagraphHit hit;
+        hit.noteId = pdfIds.value(1);
+        hit.path = pdfCopies.value(1);
+        hit.page = 30;
+        hit.start = 0;
+        hit.end = 40;
+        hit.text = doc.getAllText(30).text().left(40);
+        if (!palette) {
+            std::fprintf(stderr, "perf-bench: no search palette\n");
+            return 2;
+        }
+        emit palette->paragraphActivated(hit);
+        QApplication::processEvents();
+        const bool shown = currentId() == hit.noteId && pdfView->hasSelection()
+            && pdfView->pageNavigator()->currentPage() == 30;
+        if (!shown) {
+            std::fprintf(stderr, "perf-bench: search hit in another note was not shown "
+                                 "(note %d, selection %d, page %d)\n",
+                         int(currentId() == hit.noteId), int(pdfView->hasSelection()),
+                         pdfView->pageNavigator()->currentPage());
+            return 2;
+        }
+    }
+
+    // 1d. Ctrl+F in a 66-page PDF. Pages are read and searched on the find
+    //     thread; the GUI only queues the query and shows the first match
+    //     (one span's geometry). Measured: the keystroke's GUI cost, the
+    //     longest GUI step while the scan runs, and keystroke to first match
+    //     shown with page text already cached.
+    {
+        list->setCurrentRow(pdfRowA);
+        QTest::qWait(100); // the note's sources load on the pass after its text
+        int found = -1;
+        int current = -1;
+        bool searching = true;
+        auto connection = QObject::connect(pane, &SourcePane::findCount,
+                                           [&](int index, int total, bool more) {
+                                               current = index;
+                                               found = total;
+                                               searching = more;
+                                           });
+        struct Scan { double key = 0; double longest = 0; double firstMatch = -1; };
+        auto runScan = [&](const QString &query) {
+            Scan scan;
+            QElapsedTimer t;
+            QElapsedTimer total;
+            total.start();
+            t.start();
+            pane->find(query, 0);
+            scan.key = t.nsecsElapsed() / 1e6;
+            for (int guard = 0; (searching || current < 0) && guard < 200000; ++guard) {
+                t.restart();
+                QApplication::processEvents(QEventLoop::AllEvents, 5);
+                scan.longest = std::max(scan.longest, t.nsecsElapsed() / 1e6);
+                if (current >= 0 && scan.firstMatch < 0) scan.firstMatch = total.nsecsElapsed() / 1e6;
+                if (searching || current < 0) QThread::usleep(200);
+            }
+            return scan;
+        };
+        const Scan cold = runScan(QStringLiteral("lazy dog"));
+        const int expected = 60 * 50; // one "lazy dog" per line
+        if (found != expected || current < 0 || !pdfView->hasSelection()) {
+            std::fprintf(stderr, "perf-bench: PDF find found %d of %d (current %d)\n", found, expected, current);
+            return 2;
+        }
+        double longest = cold.longest;
+        int typed = 0;
+        QVector<double> keys;
+        results.append({"PDF find keystroke to all results", medianMs(10, [&] {
+            const Scan warm = runScan(++typed % 2 ? QStringLiteral("quick brow") : QStringLiteral("quick brown"));
+            longest = std::max(longest, warm.longest);
+            keys.append(warm.key);
+        }), 16});
+        std::sort(keys.begin(), keys.end());
+        results.append({"PDF find keystroke, GUI cost", keys.at(keys.size() / 2), 2});
+        QVector<double> firsts;
+        for (int k = 0; k < 10; ++k) {
+            firsts.append(runScan(k % 2 ? QStringLiteral("jumps ove") : QStringLiteral("jumps over")).firstMatch);
+        }
+        std::sort(firsts.begin(), firsts.end());
+        results.append({"PDF find keystroke to first match", firsts.at(firsts.size() / 2), 16});
+        results.append({"PDF find longest GUI step", longest, 16});
+        pane->clearFind();
+        QObject::disconnect(connection);
+        // Back to the text note the sections below measure.
+        list->setCurrentRow(bookRow);
+        QApplication::processEvents();
+    }
 
     // 2. Full window render (theme / painting cost).
     results.append({"full window render", medianMs(30, [&] { window.grab(); }), 6});
@@ -560,6 +682,50 @@ int main(int argc, char **argv)
             extracted = SourceBlockExtractor::extract(pdf, QByteArray(32, 'e'), {}, &error);
         });
         results.append({"block extraction per page", total / pages, 25});
+
+        // Liquid crop drag: selecting text inside a figure/table crop. A
+        // dense crop (a whole text page, ~3000 characters) hit-tested per
+        // move against its cached pdfium character boxes, plus the repaint.
+        {
+            SourceBlock crop;
+            crop.id = QByteArray(32, 'c');
+            crop.recipe = QStringLiteral("visual");
+            crop.kind = QStringLiteral("visual");
+            crop.page = 0;
+            crop.textStart = -1;
+            const QSizeF size = probe.pagePointSize(0);
+            crop.box = QRectF(QPointF(0, 0), size);
+            LiquidView liquid;
+            liquid.resize(700, 900);
+            liquid.setZoom(1.0);
+            liquid.setPdfDocument(&probe);
+            liquid.setSourcePath(pdf);
+            liquid.setBlocks({crop});
+            liquid.show();
+            QTest::qWait(50);
+            const QString text = probe.getAllText(0).text();
+            const int at = int(text.indexOf(QStringLiteral("quick")));
+            const QRectF word = probe.getSelectionAtIndex(0, qMax(0, at), 5).boundingRectangle();
+            QWidget *port = liquid.viewport();
+            const QPoint from = liquid.cropViewPoint(0, word.center()).toPoint();
+            QTest::mousePress(port, Qt::LeftButton, {}, from); // builds the char map once
+            int cropStep = 0;
+            results.append({"liquid crop drag, 8 moves/frame", medianMs(30, [&] {
+                for (int m = 0; m < 8; ++m) {
+                    const QPoint to = from + QPoint(4 * (cropStep % 80), 3 * (cropStep % 120));
+                    ++cropStep;
+                    QMouseEvent move(QEvent::MouseMove, to, port->mapToGlobal(to),
+                                     Qt::LeftButton, Qt::LeftButton, {});
+                    QApplication::sendEvent(port, &move);
+                }
+                port->repaint();
+            }), 8});
+            QTest::mouseRelease(port, Qt::LeftButton, {}, from + QPoint(100, 100));
+            if (!liquid.hasCropSelection()) {
+                std::fprintf(stderr, "perf-bench: liquid crop drag selected nothing\n");
+                return 2;
+            }
+        }
 
         // Source dock: a mouse move across the dots (hover widens one and
         // the dock is re-placed) plus its repaint; and Ctrl numbering.

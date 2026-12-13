@@ -194,12 +194,12 @@ void SourceDock::paintEvent(QPaintEvent *)
         QColor colour = kindColor(m_kinds.value(i));
         if (!active && !hovered) colour.setAlphaF(0.75);
         if (m_expanded) {
-            // Ctrl: the number for Ctrl+N, cream on a grey disc.
+            // Ctrl: the number for Ctrl+N, near white on a grey disc.
             p.setPen(Qt::NoPen);
             p.setBrush(Theme::Selected);
             p.drawEllipse(d.center(), 8, 8);
             p.setFont(numberFont(this));
-            p.setPen(Theme::Text); // cream numbers on the grey disc
+            p.setPen(Theme::Text); // near-white numbers on the grey disc
             p.drawText(d, Qt::AlignCenter, QString::number(i + 1));
         } else {
             p.setPen(Qt::NoPen);

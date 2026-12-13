@@ -1,5 +1,6 @@
 #include "liquidview.h"
 
+#include "pdfiumlib.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -7,6 +8,7 @@
 #include <QContextMenuEvent>
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QKeyEvent>
@@ -26,6 +28,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace {
 constexpr qreal kMarginX = 28;
@@ -153,6 +156,7 @@ LiquidView::LiquidView(QWidget *parent)
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     viewport()->setAutoFillBackground(false);
     viewport()->setCursor(Qt::IBeamCursor);
+    viewport()->setMouseTracking(true); // crop expand button on hover
     setFocusPolicy(Qt::StrongFocus);
     verticalScrollBar()->setSingleStep(24);
     m_zoom = qBound<qreal>(0.6, QSettings().value(QStringLiteral("liquid/zoom"), 1.0).toReal(), 2.5);
@@ -165,6 +169,180 @@ LiquidView::LiquidView(QWidget *parent)
 LiquidView::~LiquidView()
 {
     qDeleteAll(m_layouts);
+    setSourcePath(QString());
+}
+
+void LiquidView::setSourcePath(const QString &path)
+{
+    if (path == m_sourcePath) return;
+    m_sourcePath = path;
+    m_cropChars.clear();
+    clearCropSelection();
+    if (m_pdfiumDoc) {
+        if (const Pdfium::Api *pdf = Pdfium::api()) {
+            QMutexLocker lock(&Pdfium::mutex());
+            pdf->CloseDocument(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc));
+        }
+        m_pdfiumDoc = nullptr;
+    }
+}
+
+const LiquidView::CropChars *LiquidView::cropChars(int index) const
+{
+    const auto cached = m_cropChars.constFind(index);
+    if (cached != m_cropChars.cend()) return cached->boxes.isEmpty() ? nullptr : &cached.value();
+    CropChars &out = m_cropChars[index]; // empty = no text here
+    const Pdfium::Api *pdf = Pdfium::api();
+    if (!pdf || m_sourcePath.isEmpty() || index < 0 || index >= m_blocks.size()) return nullptr;
+    const SourceBlock &block = m_blocks.at(index);
+    QMutexLocker lock(&Pdfium::mutex());
+    if (!m_pdfiumDoc) {
+        m_pdfiumDoc = pdf->LoadDocument(QFile::encodeName(m_sourcePath).constData(), nullptr);
+        if (!m_pdfiumDoc) return nullptr;
+    }
+    FPDF_PAGE page = pdf->LoadPage(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc), block.page);
+    if (!page) return nullptr;
+    const double height = pdf->GetPageHeightF(page);
+    FPDF_TEXTPAGE text = pdf->TextLoadPage(page);
+    const int count = text ? pdf->TextCountChars(text) : 0;
+    // Characters between two kept ones decide the separator: a line break
+    // (or text outside the crop) is a newline, a space a space.
+    char pending = 0;
+    for (int i = 0; i < count; ++i) {
+        const uint code = pdf->TextGetUnicode(text, i);
+        if (code == '\r' || code == '\n') {
+            pending = '\n';
+            continue;
+        }
+        if (QChar::isSpace(code) || code == 0) {
+            if (pending == 0) pending = ' ';
+            continue;
+        }
+        FS_RECTF r {};
+        if (!pdf->TextGetLooseCharBox(text, i, &r)) continue;
+        const QRectF box(r.left, height - r.top, r.right - r.left, r.top - r.bottom);
+        if (box.width() <= 0 || box.height() <= 0 || !block.box.contains(box.center())) {
+            if (!out.boxes.isEmpty()) pending = '\n';
+            continue;
+        }
+        QString ch;
+        if (QChar::requiresSurrogates(code)) {
+            ch = QString::fromUcs4(reinterpret_cast<const char32_t *>(&code), 1);
+        } else {
+            ch = QChar(char16_t(code));
+        }
+        // pdfium sometimes leaves no space between words: a gap wider than
+        // a third of the line height is one.
+        if (pending == 0 && !out.boxes.isEmpty()) {
+            const QRectF &prev = out.boxes.constLast();
+            if (box.top() > prev.bottom() - 1) pending = '\n';
+            else if (box.left() - prev.right() > box.height() / 3) pending = ' ';
+        }
+        out.sep.append(out.boxes.isEmpty() ? 0 : pending);
+        out.boxes.append(box);
+        out.chars.append(ch);
+        pending = 0;
+    }
+    if (text) pdf->TextClosePage(text);
+    pdf->ClosePage(page);
+    return out.boxes.isEmpty() ? nullptr : &out;
+}
+
+qreal LiquidView::cropScale(int index) const
+{
+    const QRectF &box = m_blocks.at(index).box;
+    return box.width() > 0 ? visualWidth(index) / box.width() : 1;
+}
+
+QPointF LiquidView::cropOrigin(int index, qreal top) const
+{
+    return visualArea(index, top).topLeft();
+}
+
+QPointF LiquidView::cropViewPoint(int index, const QPointF &pagePoint) const
+{
+    const qreal top = textTop(index) - verticalScrollBar()->value();
+    const QRectF &box = m_blocks.at(index).box;
+    return cropOrigin(index, top) + (pagePoint - box.topLeft()) * cropScale(index);
+}
+
+int LiquidView::cropCharAt(int index, const QPointF &viewPoint, bool nearest) const
+{
+    const CropChars *chars = cropChars(index);
+    if (!chars) return -1;
+    const qreal top = textTop(index) - verticalScrollBar()->value();
+    const qreal scale = cropScale(index);
+    const QPointF point = m_blocks.at(index).box.topLeft()
+                        + (viewPoint - cropOrigin(index, top)) / scale;
+    int best = -1;
+    qreal bestDistance = nearest ? std::numeric_limits<qreal>::max() : 6;
+    for (int k = 0; k < chars->boxes.size(); ++k) {
+        const QRectF &b = chars->boxes.at(k);
+        const bool onLine = point.y() >= b.top() - 1 && point.y() <= b.bottom() + 1;
+        if (onLine && point.x() >= b.left() && point.x() <= b.right()) return k;
+        const qreal dx = point.x() < b.left() ? b.left() - point.x()
+                       : point.x() > b.right() ? point.x() - b.right() : 0;
+        qreal distance = dx;
+        if (!onLine) {
+            if (!nearest) continue;
+            const qreal dy = point.y() < b.top() ? b.top() - point.y() : point.y() - b.bottom();
+            distance = dx + dy * 4; // rows matter more than columns
+        }
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = k;
+        }
+    }
+    return best;
+}
+
+void LiquidView::setCropSelection(int index, int anchor, int focus)
+{
+    if (m_cropBlock == index && m_cropAnchor == anchor && m_cropFocus == focus) return;
+    m_selAnchorBlock = m_selFocusBlock = -1; // one selection at a time
+    m_selAnchorOffset = m_selFocusOffset = 0;
+    m_cropBlock = index;
+    m_cropAnchor = anchor;
+    m_cropFocus = focus;
+    viewport()->update();
+    emit selectionChanged();
+}
+
+void LiquidView::clearCropSelection()
+{
+    if (m_cropBlock < 0) return;
+    m_cropBlock = -1;
+    m_cropAnchor = m_cropFocus = 0;
+    m_cropSelecting = false;
+    m_cropWordMode = false;
+    viewport()->update();
+}
+
+QString LiquidView::cropSelectedText() const
+{
+    const auto it = m_cropChars.constFind(m_cropBlock);
+    if (it == m_cropChars.cend()) return QString();
+    const CropChars &chars = it.value();
+    const int from = qBound(0, qMin(m_cropAnchor, m_cropFocus), int(chars.chars.size()));
+    const int to = qBound(0, qMax(m_cropAnchor, m_cropFocus), int(chars.chars.size()));
+    QString out;
+    for (int k = from; k < to; ++k) {
+        if (k > from && chars.sep.at(k)) out += QLatin1Char(chars.sep.at(k));
+        out += chars.chars.at(k);
+    }
+    return out;
+}
+
+bool LiquidView::cropWordChar(const CropChars &chars, int k) const
+{
+    const QString &c = chars.chars.at(k);
+    return !c.isEmpty() && wordChar(c.at(0));
+}
+
+QRectF LiquidView::expandButton(int index, qreal top) const
+{
+    const QRectF area = visualArea(index, top);
+    return QRectF(area.right() - 26, area.top() + 4, 22, 22);
 }
 
 bool LiquidView::isVisual(int index) const
@@ -417,6 +595,12 @@ void LiquidView::setBlocks(const QVector<SourceBlock> &blocks)
     m_crops.clear();
     m_pendingCrops.clear();
     m_cropRequested.clear();
+    m_cropChars.clear();
+    clearFind();
+    m_cropBlock = -1;
+    m_cropSelecting = false;
+    m_pressCrop = -1;
+    m_hoverCrop = -1;
     m_marks.clear();
     m_markList.clear();
     m_highlights.clear();
@@ -662,6 +846,8 @@ void LiquidView::scrollToPosition(const Position &position)
 
 void LiquidView::setSelection(int anchorBlock, int anchorOffset, int focusBlock, int focusOffset)
 {
+    m_cropBlock = -1;
+    m_cropSelecting = false;
     m_selAnchorBlock = anchorBlock;
     m_selAnchorOffset = anchorOffset;
     m_selFocusBlock = focusBlock;
@@ -675,6 +861,7 @@ void LiquidView::clearSelection()
     m_selAnchorBlock = m_selFocusBlock = -1;
     m_selAnchorOffset = m_selFocusOffset = 0;
     m_selecting = false;
+    clearCropSelection();
     viewport()->update();
 }
 
@@ -714,14 +901,84 @@ void LiquidView::selectSpans(const QVector<Mark> &spans)
     setSelection(first, firstOffset, last, lastOffset);
 }
 
+QPair<int, int> LiquidView::findStep(const QString &query, int direction)
+{
+    if (query.isEmpty()) {
+        clearFind();
+        return {-1, 0};
+    }
+    if (query != m_findQuery) {
+        // In memory, once per query: a 1000-block paper is ~1 ms.
+        m_findQuery = query;
+        m_findMatches.clear();
+        m_findBlocks.clear();
+        for (int i = 0; i < m_blocks.size() && m_findMatches.size() < 5000; ++i) {
+            if (isVisual(i)) continue;
+            const QString &text = m_blocks.at(i).text;
+            for (qsizetype at = text.indexOf(query, 0, Qt::CaseInsensitive); at >= 0;
+                 at = text.indexOf(query, at + query.size(), Qt::CaseInsensitive)) {
+                m_findMatches.append({m_blocks.at(i).id, int(at), int(at + query.size()), QColor()});
+                m_findBlocks.append(i);
+            }
+        }
+        // Typing refines: stay on the block in view, else the first match
+        // at or after the top of the view.
+        const int from = m_findIndex >= 0 && m_findIndex < m_findBlocks.size()
+            ? m_findBlocks.at(m_findIndex)
+            : (m_blocks.isEmpty() ? 0 : indexAtY(verticalScrollBar()->value()));
+        m_findIndex = -1;
+        for (int k = 0; k < m_findBlocks.size(); ++k) {
+            if (m_findBlocks.at(k) >= from) {
+                m_findIndex = k;
+                break;
+            }
+        }
+        if (m_findIndex < 0 && !m_findMatches.isEmpty()) m_findIndex = 0;
+    } else if (!m_findMatches.isEmpty()) {
+        const int n = int(m_findMatches.size());
+        m_findIndex = ((m_findIndex < 0 ? 0 : m_findIndex) + (direction < 0 ? n - 1 : direction > 0 ? 1 : 0)) % n;
+    }
+    if (m_findMatches.isEmpty()) {
+        m_findIndex = -1;
+        m_highlights.clear();
+        clearSelection();
+        viewport()->update();
+        return {-1, 0};
+    }
+    QColor all = Theme::Warning; // amber, as in browsers; the current one stronger
+    all.setAlpha(60);
+    QColor current = Theme::Warning;
+    current.setAlpha(150);
+    QVector<Mark> marks = m_findMatches;
+    for (Mark &mark : marks) mark.color = all;
+    marks[m_findIndex].color = current;
+    // The current match last: highlights paint in order, it stays on top.
+    marks.append(marks.at(m_findIndex));
+    setHighlights(marks, true);
+    const Mark &hit = m_findMatches.at(m_findIndex);
+    selectSpan(hit.blockId, hit.start, hit.end);
+    scrollToSpan(hit.blockId, hit.start);
+    return {m_findIndex, int(m_findMatches.size())};
+}
+
+void LiquidView::clearFind()
+{
+    m_findQuery.clear();
+    m_findMatches.clear();
+    m_findBlocks.clear();
+    m_findIndex = -1;
+}
+
 bool LiquidView::hasSelection() const
 {
+    if (hasCropSelection()) return true;
     return m_selAnchorBlock >= 0 && m_selFocusBlock >= 0
         && (m_selAnchorBlock != m_selFocusBlock || m_selAnchorOffset != m_selFocusOffset);
 }
 
 QString LiquidView::selectedText() const
 {
+    if (hasCropSelection()) return cropSelectedText();
     QStringList parts;
     for (const SelectionSpan &span : selectionSpans()) {
         // What the reader sees, spaces included: soft hyphens and the
@@ -765,7 +1022,10 @@ QVector<LiquidView::SelectionSpan> LiquidView::selectionSpans() const
 bool LiquidView::orderedSelection(int *firstBlock, int *firstOffset, int *lastBlock,
                                   int *lastOffset) const
 {
-    if (!hasSelection()) return false;
+    if (m_selAnchorBlock < 0 || m_selFocusBlock < 0
+        || (m_selAnchorBlock == m_selFocusBlock && m_selAnchorOffset == m_selFocusOffset)) {
+        return false; // no text selection (a crop selection has no block offsets)
+    }
     if (m_selAnchorBlock < m_selFocusBlock
         || (m_selAnchorBlock == m_selFocusBlock && m_selAnchorOffset <= m_selFocusOffset)) {
         *firstBlock = m_selAnchorBlock;
@@ -902,6 +1162,47 @@ void LiquidView::paintEvent(QPaintEvent *)
             } else {
                 const_cast<LiquidView *>(this)->requestCrop(i);
             }
+            if (i == m_cropBlock && hasCropSelection()) {
+                // One rectangle per run of characters on a line, so the
+                // translucent fill never doubles up where boxes overlap.
+                const CropChars &chars = m_cropChars.value(i);
+                const int from = qMin(m_cropAnchor, m_cropFocus);
+                const int to = qMin(qMax(m_cropAnchor, m_cropFocus), int(chars.boxes.size()));
+                const qreal scale = cropScale(i);
+                const QPointF origin = area.topLeft() - block.box.topLeft() * scale;
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(selection);
+                QRectF run;
+                for (int k = from; k < to; ++k) {
+                    const QRectF b = chars.boxes.at(k);
+                    if (!run.isNull() && b.top() < run.bottom() && b.bottom() > run.top()
+                        && b.left() >= run.left() - 1) {
+                        run = run.united(b);
+                        continue;
+                    }
+                    if (!run.isNull()) {
+                        painter.drawRect(QRectF(origin + run.topLeft() * scale, run.size() * scale));
+                    }
+                    run = b;
+                }
+                if (!run.isNull()) {
+                    painter.drawRect(QRectF(origin + run.topLeft() * scale, run.size() * scale));
+                }
+            }
+            if (i == m_hoverCrop && m_pdf) {
+                // Expand button: opens the crop at a readable size.
+                const QRectF button = expandButton(i, top);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(QColor(0, 0, 0, 150));
+                painter.drawRoundedRect(button, 4, 4);
+                painter.setPen(QPen(Qt::white, 1.4, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                const QPointF c = button.center();
+                const qreal a = 5, h = 3;
+                painter.drawLine(c + QPointF(1.5, -1.5), c + QPointF(a, -a));
+                painter.drawPolyline(QPolygonF{c + QPointF(a - h, -a), c + QPointF(a, -a), c + QPointF(a, -a + h)});
+                painter.drawLine(c + QPointF(-1.5, 1.5), c + QPointF(-a, a));
+                painter.drawPolyline(QPolygonF{c + QPointF(-a + h, a), c + QPointF(-a, a), c + QPointF(-a, a - h)});
+            }
             auto hit = highlights.constFind(i);
             if (hit != highlights.cend() && !hit.value().isEmpty()) {
                 QColor outline = hit.value().constLast().color;
@@ -969,15 +1270,46 @@ void LiquidView::mousePressEvent(QMouseEvent *event)
             emit transientCleared();
         }
     }
-    // A click on a figure opens it at a readable size.
-    if (isVisual(block) && m_pdf) {
-        const qreal scroll = verticalScrollBar()->value();
-        if (visualArea(block, textTop(block) - scroll).contains(event->position())) {
-            new FigureLightbox(window(), m_pdf, m_blocks.at(block).page, m_blocks.at(block).box);
+    // Crops: drag on text selects it; the expand button, or a click off
+    // the text, opens the figure at a readable size.
+    m_pressCrop = -1;
+    if (isVisual(block)) {
+        const qreal top = textTop(block) - verticalScrollBar()->value();
+        if (visualArea(block, top).contains(event->position())) {
+            if (m_pdf && expandButton(block, top).contains(event->position())) {
+                new FigureLightbox(window(), m_pdf, m_blocks.at(block).page, m_blocks.at(block).box);
+                event->accept();
+                return;
+            }
+            m_selecting = false;
+            m_wordMode = false;
+            const int k = cropCharAt(block, event->position(), false);
+            if (k >= 0) {
+                const CropChars &chars = m_cropChars.value(block);
+                const QRectF b = chars.boxes.at(k);
+                const qreal pageX = b.left() + (event->position().x()
+                    - cropViewPoint(block, b.topLeft()).x()) / cropScale(block);
+                const int boundary = pageX > b.center().x() ? k + 1 : k;
+                if (event->modifiers() & Qt::ShiftModifier && m_cropBlock == block) {
+                    setCropSelection(block, m_cropAnchor, boundary);
+                } else {
+                    setCropSelection(block, boundary, boundary);
+                }
+                m_cropSelecting = true;
+                m_cropWordMode = false;
+            } else {
+                if (hasSelection()) {
+                    clearSelection();
+                    emit selectionChanged();
+                }
+                m_pressCrop = block;
+                m_pressAt = event->position();
+            }
             event->accept();
             return;
         }
     }
+    clearCropSelection();
     // Triple click: the whole paragraph.
     if (QDateTime::currentMSecsSinceEpoch() - m_lastDoubleClick
         < QApplication::doubleClickInterval() && !isVisual(block)) {
@@ -1003,7 +1335,26 @@ void LiquidView::mouseDoubleClickEvent(QMouseEvent *event)
         return;
     }
     int block = -1, offset = 0;
-    if (!positionAt(event->position(), &block, &offset) || isVisual(block)) return;
+    if (!positionAt(event->position(), &block, &offset)) return;
+    if (isVisual(block)) {
+        const int k = cropCharAt(block, event->position(), false);
+        if (k < 0) return;
+        const CropChars &chars = m_cropChars.value(block);
+        int start = k;
+        int end = k + 1;
+        if (cropWordChar(chars, k)) {
+            while (start > 0 && chars.sep.at(start) == 0 && cropWordChar(chars, start - 1)) --start;
+            while (end < chars.chars.size() && chars.sep.at(end) == 0 && cropWordChar(chars, end)) ++end;
+        }
+        m_pressCrop = -1;
+        setCropSelection(block, start, end);
+        m_cropSelecting = true;
+        m_cropWordMode = true;
+        m_cropWordStart = start;
+        m_cropWordEnd = end;
+        event->accept();
+        return;
+    }
     const QString &text = m_blocks.at(block).text;
     int start = qBound(0, offset, int(text.size()));
     int end = start;
@@ -1022,7 +1373,66 @@ void LiquidView::mouseDoubleClickEvent(QMouseEvent *event)
 
 void LiquidView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_cropSelecting) {
+        const auto it = m_cropChars.constFind(m_cropBlock);
+        int k = cropCharAt(m_cropBlock, event->position(), true);
+        if (k >= 0 && it != m_cropChars.cend()) {
+            const CropChars &chars = it.value();
+            const QRectF b = chars.boxes.at(k);
+            const qreal pageX = b.left() + (event->position().x()
+                - cropViewPoint(m_cropBlock, b.topLeft()).x()) / cropScale(m_cropBlock);
+            int focus = pageX > b.center().x() ? k + 1 : k;
+            int anchor = m_cropAnchor;
+            if (m_cropWordMode) {
+                // Whole words, keeping the double-clicked word selected: the
+                // word under the pointer (k) joins in full.
+                const int n = int(chars.chars.size());
+                auto wordStartOf = [&](int c) {
+                    while (c > 0 && chars.sep.at(c) == 0 && cropWordChar(chars, c - 1)
+                           && cropWordChar(chars, c)) --c;
+                    return c;
+                };
+                auto wordEndOf = [&](int c) {
+                    if (!cropWordChar(chars, c)) return c + 1;
+                    ++c;
+                    while (c < n && chars.sep.at(c) == 0 && cropWordChar(chars, c)) ++c;
+                    return c;
+                };
+                if (k >= m_cropWordStart) {
+                    anchor = m_cropWordStart;
+                    focus = k >= m_cropWordEnd ? wordEndOf(k) : m_cropWordEnd;
+                } else {
+                    anchor = m_cropWordEnd;
+                    focus = wordStartOf(k);
+                }
+            }
+            setCropSelection(m_cropBlock, anchor, focus);
+        }
+        event->accept();
+        return;
+    }
+    if (m_pressCrop >= 0 && (event->position() - m_pressAt).manhattanLength() > 4) {
+        m_pressCrop = -1; // a drag, not a click
+    }
     if (!m_selecting) {
+        // Hover: which crop (if any) shows its expand button. A binary
+        // search over block tops; repaint only when it changes.
+        int hover = -1;
+        if (!m_blocks.isEmpty() && !(event->buttons() & Qt::LeftButton)) {
+            const int i = indexAtY(event->position().y() + verticalScrollBar()->value());
+            if (isVisual(i) && visualArea(i, textTop(i) - verticalScrollBar()->value())
+                                   .contains(event->position())) {
+                hover = i;
+            }
+        }
+        if (hover != m_hoverCrop) {
+            m_hoverCrop = hover;
+            viewport()->update();
+        }
+        const bool onButton = hover >= 0 && m_pdf
+            && expandButton(hover, textTop(hover) - verticalScrollBar()->value()).contains(event->position());
+        const Qt::CursorShape shape = onButton ? Qt::PointingHandCursor : Qt::IBeamCursor;
+        if (viewport()->cursor().shape() != shape) viewport()->setCursor(shape);
         QAbstractScrollArea::mouseMoveEvent(event);
         return;
     }
@@ -1059,6 +1469,21 @@ void LiquidView::mouseMoveEvent(QMouseEvent *event)
 
 void LiquidView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && m_cropSelecting) {
+        m_cropSelecting = false;
+        m_cropWordMode = false;
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && m_pressCrop >= 0) {
+        const int block = m_pressCrop;
+        m_pressCrop = -1;
+        if (m_pdf && block < m_blocks.size()) {
+            new FigureLightbox(window(), m_pdf, m_blocks.at(block).page, m_blocks.at(block).box);
+        }
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_selecting) {
         m_selecting = false;
         m_wordMode = false;
@@ -1066,6 +1491,15 @@ void LiquidView::mouseReleaseEvent(QMouseEvent *event)
         return;
     }
     QAbstractScrollArea::mouseReleaseEvent(event);
+}
+
+void LiquidView::leaveEvent(QEvent *event)
+{
+    if (m_hoverCrop >= 0) {
+        m_hoverCrop = -1;
+        viewport()->update();
+    }
+    QAbstractScrollArea::leaveEvent(event);
 }
 
 void LiquidView::wheelEvent(QWheelEvent *event)
@@ -1161,7 +1595,7 @@ void LiquidView::contextMenuEvent(QContextMenuEvent *event)
     all->setShortcut(QKeySequence::SelectAll);
     all->setEnabled(!m_blocks.isEmpty());
     QAction *pin = menu.addAction(tr("Pin quote as anchor"));
-    pin->setEnabled(hasSelection());
+    pin->setEnabled(!selectionSpans().isEmpty()); // crop text has no page offsets
     QAction *chosen = menu.exec(event->globalPos());
     if (chosen == copy && hasSelection()) {
         QApplication::clipboard()->setText(selectedText());

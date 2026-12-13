@@ -4,6 +4,7 @@
 #include "theme.h"
 
 #include <QApplication>
+#include <QClipboard>
 #include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -325,6 +326,110 @@ int main(int argc, char **argv)
         send(QEvent::MouseButtonRelease, alpha + QPointF(4, 0));
         check(liquid.selectedText() == QStringLiteral("Alpha beta gamma"),
               "liquid double-click drag backwards selects whole words");
+    }
+
+    // Liquid crops: text inside a figure/table crop is selectable through
+    // pdfium's character boxes; a click off the text opens the lightbox.
+    {
+        SourceBlock crop;
+        crop.id = QByteArray(32, 'v');
+        crop.recipe = QStringLiteral("visual");
+        crop.kind = QStringLiteral("visual");
+        crop.page = 0;
+        crop.textStart = -1;
+        crop.box = QRectF(40, 40, 360, 75);
+        LiquidView cropView;
+        cropView.resize(700, 500);
+        cropView.setZoom(1.0);
+        cropView.setPdfDocument(&document);
+        cropView.setSourcePath(pdfPath);
+        cropView.setBlocks({crop});
+        cropView.show();
+        QApplication::processEvents();
+        QWidget *vp = cropView.viewport();
+        auto send = [&](QEvent::Type type, const QPointF &at, Qt::KeyboardModifiers mods = {}) {
+            QMouseEvent event(type, at, vp->mapToGlobal(at.toPoint()), Qt::LeftButton,
+                              type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, mods);
+            QApplication::sendEvent(vp, &event);
+        };
+        auto wordBox = [&](const QString &word) {
+            const int at = int(pageText.indexOf(word));
+            return at < 0 ? QRectF() : document.getSelectionAtIndex(0, at, int(word.size())).boundingRectangle();
+        };
+        const QRectF first = wordBox(QStringLiteral("First"));
+        const QRectF paragraph = wordBox(QStringLiteral("paragraph"));
+        const QRectF second = wordBox(QStringLiteral("Second"));
+        check(!first.isEmpty() && !paragraph.isEmpty() && !second.isEmpty(), "crop words located");
+        // Drag from the start of "First" to the end of "paragraph".
+        const QPointF from = cropView.cropViewPoint(0, QPointF(first.left() + 1, first.center().y()));
+        const QPointF to = cropView.cropViewPoint(0, QPointF(paragraph.right() - 1, paragraph.center().y()));
+        send(QEvent::MouseButtonPress, from);
+        send(QEvent::MouseMove, to);
+        send(QEvent::MouseButtonRelease, to);
+        check(cropView.hasCropSelection(), "drag in a crop selects its text");
+        check(cropView.selectedText() == QStringLiteral("First line of the paragraph"),
+              "crop selection copies the characters dragged over");
+        if (cropView.selectedText() != QStringLiteral("First line of the paragraph"))
+            std::printf("  got: %s\n", qPrintable(cropView.selectedText()));
+        check(cropView.selectionSpans().isEmpty(), "crop text is not pinned as a page span");
+        {
+            QPixmap shot = cropView.grab(); // paints the selection runs
+            check(!shot.isNull(), "crop selection paints");
+        }
+        // Double-click a word, drag to the next line: whole words.
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const QPointF line = cropView.cropViewPoint(0, wordBox(QStringLiteral("line")).center());
+        send(QEvent::MouseButtonPress, line);
+        send(QEvent::MouseButtonRelease, line);
+        send(QEvent::MouseButtonDblClick, line);
+        check(cropView.selectedText() == QStringLiteral("line"), "double-click in a crop selects the word");
+        const QPointF secondAt = cropView.cropViewPoint(0, QPointF(second.left() + 2, second.center().y()));
+        send(QEvent::MouseMove, secondAt);
+        send(QEvent::MouseButtonRelease, secondAt);
+        check(cropView.selectedText() == QStringLiteral("line of the paragraph.\nSecond"),
+              "crop word drag extends by words across lines");
+        if (cropView.selectedText() != QStringLiteral("line of the paragraph.\nSecond"))
+            std::printf("  got: %s\n", qPrintable(cropView.selectedText()));
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const QPointF paraAt = cropView.cropViewPoint(0, paragraph.center());
+        send(QEvent::MouseButtonDblClick, paraAt);
+        send(QEvent::MouseMove, line + QPointF(2, 0));
+        send(QEvent::MouseButtonRelease, line + QPointF(2, 0));
+        check(cropView.selectedText() == QStringLiteral("line of the paragraph"),
+              "crop word drag backwards selects whole words");
+        send(QEvent::MouseButtonDblClick, line);
+        send(QEvent::MouseMove, secondAt);
+        send(QEvent::MouseButtonRelease, secondAt);
+        // Ctrl+C puts it on the clipboard.
+        {
+            QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+            QApplication::sendEvent(&cropView, &key);
+            check(QApplication::clipboard()->text() == cropView.selectedText(), "Ctrl+C copies crop text");
+        }
+        // A click off the text opens the lightbox and clears the selection.
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        const int before = int(cropView.findChildren<QWidget *>(Qt::FindDirectChildrenOnly).size());
+        const QPointF blank = cropView.cropViewPoint(0, QPointF(380, 45));
+        send(QEvent::MouseButtonPress, blank);
+        send(QEvent::MouseButtonRelease, blank);
+        check(!cropView.hasSelection(), "a click off crop text clears the selection");
+        check(cropView.findChildren<QWidget *>(Qt::FindDirectChildrenOnly).size() == before + 1,
+              "a click off crop text opens the figure");
+    }
+
+    // Liquid Ctrl+F: every match highlighted, the current one selected; next
+    // and previous wrap.
+    {
+        const QPair<int, int> first = liquid.findStep(QStringLiteral("a"), 0);
+        check(first.second > 1 && first.first >= 0, "liquid find counts matches");
+        check(liquid.highlightCount() == first.second + 1, "liquid find highlights every match");
+        check(liquid.selectedText().compare(QStringLiteral("a"), Qt::CaseInsensitive) == 0,
+              "liquid find selects the current match");
+        const QPair<int, int> back = liquid.findStep(QStringLiteral("a"), -1);
+        check(back.first == (first.first + first.second - 1) % first.second, "liquid find previous wraps");
+        const QPair<int, int> none = liquid.findStep(QStringLiteral("zzzz"), 0);
+        check(none.first == -1 && none.second == 0, "liquid find with no match");
+        liquid.clearFind();
     }
 
     liquid.resize(600, 60);

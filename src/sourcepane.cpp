@@ -26,6 +26,13 @@
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QPlainTextEdit>
+
+#include <atomic>
+#include <cstdio>
+#include <memory>
+#include <QThread>
+#include <QTimer>
+#include <QElapsedTimer>
 #include <QSignalBlocker>
 #include <QStandardPaths>
 #include <QScrollBar>
@@ -42,6 +49,63 @@ namespace {
 
 
 } // namespace
+
+// Ctrl+F page scanning, off the GUI thread. One QPdfDocument per source,
+// created and used only here; page text is read once per document.
+class SourcePane::FindWorker : public QObject
+{
+    Q_OBJECT
+public:
+    explicit FindWorker(std::shared_ptr<std::atomic<quint64>> latest)
+        : m_latest(std::move(latest))
+    {
+    }
+    void scan(quint64 serial, const QString &path, const QString &query)
+    {
+        if (path != m_path) {
+            m_path = path;
+            m_texts.clear();
+            m_document.reset(new QPdfDocument);
+            m_document->load(path);
+            m_texts = QVector<QString>(qMax(0, m_document->pageCount()));
+        }
+        QVector<int> batch;
+        QElapsedTimer sent;
+        sent.start();
+        for (int page = 0; page < m_texts.size(); ++page) {
+            if (m_latest->load() != serial) return; // a newer query took over
+            QString &text = m_texts[page];
+            if (text.isNull()) {
+                text = m_document->getAllText(page).text();
+                if (text.isNull()) text = QStringLiteral("");
+            }
+            for (qsizetype at = text.indexOf(query, 0, Qt::CaseInsensitive);
+                 at >= 0 && batch.size() < 15000;
+                 at = text.indexOf(query, at + query.size(), Qt::CaseInsensitive)) {
+                batch << page << int(at) << int(query.size());
+            }
+            // Report early and then every ~50 ms: the first match shows at
+            // once, the count grows as the scan goes.
+            if (!batch.isEmpty() && (sent.elapsed() > 50 || m_reported == 0)) {
+                emit hits(serial, batch, false);
+                m_reported += batch.size();
+                batch.clear();
+                sent.restart();
+            }
+        }
+        emit hits(serial, batch, true);
+        m_reported = 0;
+    }
+signals:
+    void hits(quint64 serial, const QVector<int> &triples, bool done);
+
+private:
+    std::shared_ptr<std::atomic<quint64>> m_latest;
+    QString m_path;
+    std::unique_ptr<QPdfDocument> m_document;
+    QVector<QString> m_texts;
+    qsizetype m_reported = 0;
+};
 
 SourcePane::SourcePane(QWidget *parent)
     : QWidget(parent)
@@ -211,7 +275,14 @@ SourcePane::SourcePane(QWidget *parent)
     m_removeButton->hide();
 }
 
-SourcePane::~SourcePane() = default;
+SourcePane::~SourcePane()
+{
+    if (m_findThread) {
+        m_findLatest->store(0);
+        m_findThread->quit();
+        m_findThread->wait();
+    }
+}
 
 void SourcePane::setLiquidMode(bool enabled)
 {
@@ -511,6 +582,7 @@ void SourcePane::clearView()
     m_liquidTarget = {};
     m_pendingLiquidPage = m_pendingLiquidOffset = -1;
     m_liquidView->setPdfDocument(nullptr);
+    m_liquidView->setSourcePath(QString());
     m_liquidView->setBlocks({});
     m_pdfDocument = nullptr;
     m_pdfQuote.clear();
@@ -833,6 +905,7 @@ void SourcePane::select(int index)
             m_pdfView->setSourcePath(path);
         }
         m_liquidView->setPdfDocument(m_pdfDocument);
+        m_liquidView->setSourcePath(path);
         if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
             navigator->jump(0, QPointF());
         }
@@ -841,6 +914,7 @@ void SourcePane::select(int index)
     } else {
         // Previous PDF must not leak into a text source's liquid crops.
         m_liquidView->setPdfDocument(nullptr);
+        m_liquidView->setSourcePath(QString());
         m_pdfDocument = nullptr;
         if (!sameDocument) {
             m_pageTexts.clear();
@@ -1495,6 +1569,158 @@ bool SourcePane::showParagraph(const QString &path, int page, int start, int end
     return true;
 }
 
+QWidget *SourcePane::findHost() const
+{
+    return m_stack;
+}
+
+QString SourcePane::selectedTextForFind() const
+{
+    if (m_liquidMode && m_stack->currentWidget() == m_liquidView) return m_liquidView->selectedText();
+    if (m_stack->currentWidget() == m_pdfView) return m_pdfView->selectedText();
+    if (m_stack->currentWidget() == m_plainView) return m_plainView->textCursor().selectedText();
+    if (m_stack->currentWidget() == mTextView) return mTextView->textCursor().selectedText();
+    return {};
+}
+
+void SourcePane::clearFind()
+{
+    if (m_findLatest) m_findLatest->store(++m_findSerial); // cancels a running scan
+    const bool had = !m_findQuery.isEmpty();
+    m_findQuery.clear();
+    m_findHits.clear();
+    m_findIndex = -1;
+    m_findSearching = false;
+    m_liquidView->clearFind();
+    if (had) clearParagraphHighlight();
+}
+
+void SourcePane::find(const QString &query, int direction)
+{
+    if (query.isEmpty() || m_index < 0) {
+        clearFind();
+        emit findCount(-1, query.isEmpty() ? -1 : 0, false);
+        return;
+    }
+    // Liquid: the reflowed blocks are in memory.
+    if (m_liquidMode && m_stack->currentWidget() == m_liquidView) {
+        m_findQuery = query;
+        const QPair<int, int> r = m_liquidView->findStep(query, direction);
+        emit findCount(r.first, r.second, false);
+        return;
+    }
+    // Text sources: QTextDocument::find from the caret, wrapping.
+    if (m_stack->currentWidget() == m_plainView || m_stack->currentWidget() == mTextView) {
+        m_findQuery = query;
+        QTextDocument *doc = m_stack->currentWidget() == m_plainView ? m_plainView->document()
+                                                                     : mTextView->document();
+        const QTextCursor current = m_stack->currentWidget() == m_plainView ? m_plainView->textCursor()
+                                                                            : mTextView->textCursor();
+        const bool backward = direction < 0;
+        QTextDocument::FindFlags flags;
+        if (backward) flags |= QTextDocument::FindBackward;
+        QTextCursor from(doc);
+        from.setPosition(direction == 0 || backward ? current.selectionStart() : current.selectionEnd());
+        QTextCursor hit = doc->find(query, from, flags);
+        if (hit.isNull()) {
+            from.setPosition(backward ? doc->characterCount() - 1 : 0);
+            hit = doc->find(query, from, flags);
+        }
+        int index = -1;
+        int total = 0;
+        if (!hit.isNull()) {
+            for (QTextCursor scan = doc->find(query, 0); !scan.isNull() && total < 5000;
+                 scan = doc->find(query, scan)) {
+                if (scan.selectionStart() == hit.selectionStart()) index = total;
+                ++total;
+            }
+            if (m_stack->currentWidget() == m_plainView) {
+                m_plainView->setTextCursor(hit);
+                m_plainView->ensureCursorVisible();
+            } else {
+                mTextView->setTextCursor(hit);
+                mTextView->ensureCursorVisible();
+            }
+        }
+        emit findCount(index, total, false);
+        return;
+    }
+    if (!m_pdfDocument) {
+        emit findCount(-1, 0, false);
+        return;
+    }
+    // PDF: pages are read and searched on the find thread (its own
+    // QPdfDocument, page text cached per document); hits come back in page
+    // order. A newer query cancels an older scan between pages.
+    if (query != m_findQuery || direction == 0 || m_findSerial == 0) {
+        m_findQuery = query;
+        m_findHits.clear();
+        m_findIndex = -1;
+        m_findSearching = true;
+        const QPdfPageNavigator *navigator = m_pdfView->pageNavigator();
+        m_findStartPage = navigator ? navigator->currentPage() : 0;
+        if (!m_findThread) {
+            m_findThread = new QThread(this);
+            m_findWorker = new FindWorker(m_findLatest);
+            m_findWorker->moveToThread(m_findThread);
+            connect(m_findThread, &QThread::finished, m_findWorker, &QObject::deleteLater);
+            connect(m_findWorker, &FindWorker::hits, this, &SourcePane::onFindHits);
+            m_findThread->start();
+        }
+        const quint64 serial = ++m_findSerial;
+        m_findLatest->store(serial);
+        const QString path = m_loadedPath;
+        QMetaObject::invokeMethod(m_findWorker, [worker = m_findWorker, serial, path, query] {
+            worker->scan(serial, path, query);
+        }, Qt::QueuedConnection);
+        emit findCount(-1, 0, true);
+        return;
+    }
+    if (m_findHits.isEmpty()) return;
+    const int n = int(m_findHits.size());
+    m_findIndex = ((m_findIndex < 0 ? 0 : m_findIndex) + (direction < 0 ? n - 1 : 1)) % n;
+    showFindHit();
+    emit findCount(m_findIndex, n, m_findSearching);
+}
+
+void SourcePane::onFindHits(quint64 serial, const QVector<int> &triples, bool done)
+{
+    if (serial != m_findSerial || m_findQuery.isEmpty()) return; // stale scan
+    for (int k = 0; k + 2 < triples.size(); k += 3) {
+        m_findHits.append({triples.at(k), triples.at(k + 1), triples.at(k + 2)});
+    }
+    m_findSearching = !done;
+    if (m_findIndex < 0 && !m_findHits.isEmpty()) {
+        // First match on or after the page being read, else wrap to the top.
+        for (int k = 0; k < m_findHits.size(); ++k) {
+            if (m_findHits.at(k).page >= m_findStartPage) {
+                m_findIndex = k;
+                break;
+            }
+        }
+        if (m_findIndex < 0 && done) m_findIndex = 0;
+        if (m_findIndex >= 0) showFindHit();
+    }
+    emit findCount(m_findIndex, int(m_findHits.size()), !done);
+}
+
+void SourcePane::showFindHit()
+{
+    if (m_findIndex < 0 || m_findIndex >= m_findHits.size()) return;
+    const FindHit &hit = m_findHits.at(m_findIndex);
+    QColor color = Theme::Warning;
+    color.setAlpha(150);
+    m_pdfView->setHighlight(hit.page, hit.start, hit.length, color, true);
+    m_pdfView->selectSpan(hit.page, hit.start, hit.length);
+    if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+        const auto selection = m_pdfView->selectionAt(hit.page, hit.start, hit.length);
+        const QPointF location = !selection || selection->boundingRectangle().isEmpty()
+            ? QPointF()
+            : selection->boundingRectangle().topLeft() - QPointF(0, 80);
+        navigator->jump(hit.page, location);
+    }
+}
+
 SourceBlockRules::AnchorMigration SourcePane::migrateAnchorToActive(const Anchor &anchor) const
 {
     if (m_currentBlocks.isEmpty() || m_blockDocSha != anchor.sourceSha256) {
@@ -1571,3 +1797,5 @@ void SourcePane::clearTransientHighlightUnlessInside(QWidget *clicked)
     }
     clearParagraphHighlight();
 }
+
+#include "sourcepane.moc"

@@ -199,7 +199,7 @@ QTextTable *MarkdownEditor::insertCodeTable(QTextCursor &cursor, int firstLine, 
                                             bool fence, int *holderBlock,
                                             QVector<int> *lineBlocks)
 {
-    qreal width = m_columnWidth;
+    qreal content = 0;
     // The font the code is actually drawn in: the code format's family on
     // the document's size.
     const QFontMetricsF codeMetrics(m_codeFormat.font().resolve(document()->defaultFont()));
@@ -213,8 +213,9 @@ QTextTable *MarkdownEditor::insertCodeTable(QTextCursor &cursor, int firstLine, 
         } else {
             shown = shown.mid(m_decor.at(line).stripChars);
         }
-        width = qMax(width, codeMetrics.horizontalAdvance(shown) + 2 * kCodePadding + 8);
+        content = qMax(content, codeMetrics.horizontalAdvance(shown) + 2 * kCodePadding + 8);
     }
+    const qreal width = qMax(visibleColumn(), content);
 
     *holderBlock = cursor.blockNumber();
     QTextTableFormat format;
@@ -231,14 +232,6 @@ QTextTable *MarkdownEditor::insertCodeTable(QTextCursor &cursor, int firstLine, 
     format.setLeftMargin(-m_columnInset);
     QTextTable *table = cursor.insertTable(1, 1, format);
     m_codeTables.insert(table);
-    // The band is the cell's background, so it covers the inner padding
-    // too (block backgrounds would stop at the text).
-    {
-        QTextTableCell cell = table->cellAt(0, 0);
-        QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
-        cellFormat.setBackground(m_codeBackground);
-        cell.setFormat(cellFormat);
-    }
 
     QTextCursor inside(table->cellAt(0, 0).firstCursorPosition());
     inside.setCharFormat(QTextCharFormat());
@@ -277,11 +270,24 @@ QTextTable *MarkdownEditor::insertCodeTable(QTextCursor &cursor, int firstLine, 
         m_renderedBlockFormats.insert(line, inside.blockFormat());
     }
 
+    // The band is the cell's background, so it covers the inner padding
+    // too (block backgrounds would stop at the text). Set last: the cell's
+    // format lives in its first block's char format, which the fence line's
+    // setBlockCharFormat above replaces (that hid every fenced band).
+    {
+        QTextTableCell cell = table->cellAt(0, 0);
+        QTextTableCellFormat cellFormat = cell.format().toTableCellFormat();
+        cellFormat.setBackground(m_codeBackground);
+        cell.setFormat(cellFormat);
+    }
+
     // Leave the outer cursor on the empty block after the table, so the next
     // construct continues there instead of inside the code cell.
     cursor = QTextCursor(document());
     cursor.setPosition(table->lastPosition() + 1);
-    m_scrollBlocks.append({table, firstLine, lastLine, width, true});
+    ScrollBlock block{table, firstLine, lastLine, width, true};
+    block.content = content;
+    m_scrollBlocks.append(block);
     return table;
 }
 
@@ -358,11 +364,17 @@ void MarkdownEditor::fitTableColumns(ScrollBlock &block) const
     // Natural (capped) column widths: long cells wrap at the cap, and a
     // table wider than the space right of the text scrolls sideways. A
     // narrow table still spans the text column.
-    if (!block.table || block.natural.isEmpty()) return;
+    if (!block.table) return;
+    const qreal column = visibleColumn();
+    if (block.code) {
+        // The band spans the shown column; only longer lines scroll.
+        block.width = qMax(column, block.content);
+        return;
+    }
+    if (block.natural.isEmpty()) return;
     QVector<qreal> widths = block.natural;
     qreal sum = 0;
     for (qreal w : std::as_const(widths)) sum += w;
-    const qreal column = qMin(m_columnWidth, qMax<qreal>(160, viewport()->width() - 48));
     if (sum < column) {
         widths.last() += column - sum;
         sum = column;
@@ -398,6 +410,13 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     // inside their own block, so the editor itself never scrolls sideways.
     setLineWrapMode(QTextEdit::WidgetWidth);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    // A table or code band wider than the pane makes the document wider
+    // than the viewport; that width is scrolled inside the block, never by
+    // the editor (a trackpad swipe or the caret would otherwise shift
+    // everything sideways).
+    connect(horizontalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) {
+        if (max != 0) horizontalScrollBar()->setRange(0, 0);
+    });
     document()->setDocumentMargin(24);
     measureColumn();
 
@@ -424,7 +443,101 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
                 }
             });
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::onCursorMoved);
+    connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::followCaretInBlock);
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::formatStateChanged);
+}
+
+void MarkdownEditor::followCaretInBlock()
+{
+    if (m_scrollBlocks.isEmpty() || m_rebuilding) return;
+    const int position = textCursor().position();
+    for (int i = 0; i < m_scrollBlocks.size(); ++i) {
+        const ScrollBlock &block = m_scrollBlocks.at(i);
+        if (!block.table || position < block.table->firstPosition()
+            || position > block.table->lastPosition()) continue;
+        if (scrollMaximum(block) <= 0.5) return;
+        const QRect caret = cursorRect();
+        const qreal left = blockX(block) + 8;
+        const qreal right = blockX(block) + visibleWidth(block) - 16;
+        if (caret.x() < left) scrollBlockBy(i, caret.x() - left);
+        else if (caret.x() > right) scrollBlockBy(i, caret.x() - right);
+        return;
+    }
+}
+
+QPair<int, int> MarkdownEditor::findStep(const QString &query, int direction)
+{
+    if (query.isEmpty()) {
+        clearFind();
+        return {-1, 0};
+    }
+    QTextDocument *doc = document();
+    auto visible = [](const QTextCursor &match) {
+        // Markup hidden in rendered mode is transparent: not a match.
+        QTextCursor probe(match.document());
+        probe.setPosition(match.selectionStart() + 1);
+        return probe.charFormat().foreground().color().alpha() != 0;
+    };
+    auto findFrom = [&](int position, bool backward) {
+        QTextDocument::FindFlags flags;
+        if (backward) flags |= QTextDocument::FindBackward;
+        QTextCursor from(doc);
+        from.setPosition(position);
+        for (int guard = 0; guard < 10000; ++guard) {
+            const QTextCursor hit = doc->find(query, from, flags);
+            if (hit.isNull() || visible(hit)) return hit;
+            from.setPosition(backward ? hit.selectionStart() : hit.selectionEnd());
+        }
+        return QTextCursor();
+    };
+    const QTextCursor current = textCursor();
+    const bool backward = direction < 0;
+    int start = direction == 0 ? current.selectionStart()
+              : backward ? current.selectionStart() : current.selectionEnd();
+    QTextCursor hit = findFrom(start, backward);
+    if (hit.isNull()) hit = findFrom(backward ? doc->characterCount() - 1 : 0, backward); // wrap
+    if (hit.isNull()) {
+        clearFind();
+        return {-1, 0};
+    }
+    // The match's text: entering its paragraph may re-render it raw (the
+    // markup appears), so find it again by text after the caret moves.
+    const int at = hit.selectionStart();
+    setTextCursor(hit);
+    QTextCursor selected = textCursor();
+    if (selected.selectedText().compare(query, Qt::CaseInsensitive) != 0) {
+        QTextCursor again = findFrom(qMax(0, qMin(at, selected.position()) - query.size() - 8), false);
+        if (!again.isNull()) setTextCursor(again);
+    }
+    ensureCursorVisible();
+    // Every match, highlighted; the current one is the selection itself.
+    QList<QTextEdit::ExtraSelection> extras;
+    QTextCharFormat format;
+    QColor fill = Theme::Warning; // amber; the current match is the selection
+    fill.setAlpha(60);
+    format.setBackground(fill);
+    int index = -1;
+    const int selectedStart = textCursor().selectionStart();
+    QTextCursor scan(doc);
+    for (int guard = 0; guard < 5000; ++guard) {
+        scan = doc->find(query, scan);
+        if (scan.isNull()) break;
+        if (!visible(scan)) continue;
+        if (scan.selectionStart() == selectedStart) index = int(extras.size());
+        extras.append({scan, format});
+    }
+    setExtraSelections(extras);
+    return {index, int(extras.size())};
+}
+
+void MarkdownEditor::clearFind()
+{
+    if (!extraSelections().isEmpty()) setExtraSelections({});
+}
+
+qreal MarkdownEditor::visibleColumn() const
+{
+    return qMin(m_columnWidth, qMax<qreal>(160, viewport()->width() - 48));
 }
 
 void MarkdownEditor::measureColumn()

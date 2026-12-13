@@ -48,6 +48,13 @@ public:
     };
     void toggleInline(Inline style);
     void setBlockStyle(BlockStyle style, int headingLevel = 0); // toggles back to paragraph
+
+    // Ctrl+F. direction 0 = from the current match (typing refines it),
+    // 1 = next, -1 = previous; wraps. Selects the match (the caret moves
+    // there) and highlights every match. Returns {index, total}; index -1
+    // when nothing matches. Hidden markup never matches.
+    QPair<int, int> findStep(const QString &query, int direction);
+    void clearFind();
     void insertLink(const QString &url);
     void insertCodeBlock();
     void insertTable(int rows = 2, int columns = 3);
@@ -112,7 +119,13 @@ private:
         qreal width = 0;
         bool code = false;
         QVector<qreal> natural; // tables: capped natural column widths
+        qreal content = 0;      // code: widest line plus padding
     };
+    // The prose column actually shown: the reading measure, or less in a
+    // narrow pane. Blocks are at least this wide and scroll only past it.
+    qreal visibleColumn() const;
+    // Scroll the code/table block holding the caret so the caret is shown.
+    void followCaretInBlock();
 
     // Per-source-line rendering facts, computed once per rebuild so that
     // painting never parses Markdown (paintEvent runs on every scroll).

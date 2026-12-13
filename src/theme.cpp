@@ -96,7 +96,7 @@ public:
             Q_FALLTHROUGH();
         case TopBar:
             p.fillRect(0, w->height() - 1, w->width(), 1,
-                       roleOf(w) == TopBar ? QColor(0x3a, 0x38, 0x35) : Border);
+                       roleOf(w) == TopBar ? SidebarBg : Border); // neutral hairline
             break;
         case Pill:
             p.setRenderHint(QPainter::Antialiasing);
@@ -435,7 +435,7 @@ void apply(QApplication &app)
     p.setColor(QPalette::ButtonText, Text);
     p.setColor(QPalette::BrightText, Text);
     p.setColor(QPalette::Highlight, Violet);
-    p.setColor(QPalette::HighlightedText, Text); // cream on slate blue, as in the reference
+    p.setColor(QPalette::HighlightedText, Text); // near white on slate blue
     p.setColor(QPalette::Link, Link);
     p.setColor(QPalette::ToolTipBase, Raised);
     p.setColor(QPalette::ToolTipText, Text);
