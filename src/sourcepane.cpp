@@ -78,6 +78,10 @@ public:
             if (text.isNull()) {
                 text = m_document->getAllText(page).text();
                 if (text.isNull()) text = QStringLiteral("");
+                // QtPdf serialises all its documents on one lock: step aside
+                // between pages so the GUI (rendering, the first match's
+                // geometry) is never starved by back-to-back page reads.
+                QThread::usleep(500);
             }
             for (qsizetype at = text.indexOf(query, 0, Qt::CaseInsensitive);
                  at >= 0 && batch.size() < 15000;

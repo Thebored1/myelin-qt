@@ -19,6 +19,7 @@
 #include <QScrollBar>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -74,6 +75,7 @@ PdfSelectionView::PdfSelectionView(QWidget *parent)
         clearSelection();
         clearHighlight();
         m_marks.clear();
+        m_holdPage = -1;
     });
 }
 
@@ -132,6 +134,38 @@ void PdfSelectionView::ensureLayout() const
             y += size.height() + pageSpacing();
         }
     }
+}
+
+void PdfSelectionView::resizeEvent(QResizeEvent *event)
+{
+    // Fit-to-width rescales every page on a resize; QPdfView keeps the old
+    // pixel offset, so the text under the reader drifts. Hold the page and
+    // the fraction into it instead (from the layout that was on screen).
+    const bool multi = pageMode() == QPdfView::PageMode::MultiPage;
+    if (multi && m_holdPage < 0 && !m_layout.isEmpty()) {
+        const qreal y = verticalScrollBar()->value();
+        int page = 0;
+        while (page + 1 < m_layout.size() && m_layout.at(page + 1).top() <= y) ++page;
+        const QRectF rect = m_layout.at(page);
+        m_holdPage = page;
+        m_holdFraction = rect.height() > 0 ? (y - rect.top()) / rect.height() : 0;
+    }
+    m_holding = true;
+    QPdfView::resizeEvent(event);
+    if (multi && m_holdPage >= 0) {
+        ensureLayout(); // the new size's page rects (cached until the next change)
+        if (m_holdPage < m_layout.size()) {
+            const QRectF rect = m_layout.at(m_holdPage);
+            verticalScrollBar()->setValue(qRound(rect.top() + m_holdFraction * rect.height()));
+        }
+    }
+    m_holding = false;
+}
+
+void PdfSelectionView::scrollContentsBy(int dx, int dy)
+{
+    if (!m_holding) m_holdPage = -1; // the reader scrolled (or jumped)
+    QPdfView::scrollContentsBy(dx, dy);
 }
 
 QRectF PdfSelectionView::pageRect(int page) const
@@ -284,11 +318,81 @@ void PdfSelectionView::paintSelection(QPainter &painter, int page,
     QTransform transform;
     transform.translate(rect.left(), rect.top());
     transform.scale(rect.width() / points.width(), rect.height() / points.height());
+
+    // QPdfSelection returns one tight box per glyph. Drawing each box on its
+    // own leaves white seams between letters and words, and darker seams
+    // where boxes overlap under Multiply. Merge each text line into a single
+    // band first, like the export's quote rectangles.
+    QVector<QRectF> glyphs;
+    glyphs.reserve(selection.bounds().size());
+    for (const QPolygonF &polygon : selection.bounds()) {
+        const QRectF box = polygon.boundingRect();
+        if (!box.isEmpty()) glyphs.append(box);
+    }
+    if (glyphs.isEmpty()) {
+        return;
+    }
+    std::sort(glyphs.begin(), glyphs.end(), [](const QRectF &a, const QRectF &b) {
+        const qreal ay = a.center().y();
+        const qreal by = b.center().y();
+        if (!qFuzzyCompare(ay, by)) return ay < by;
+        return a.left() < b.left();
+    });
+
+    struct Line
+    {
+        QVector<QRectF> glyphs;
+        QRectF bounds;
+    };
+    QVector<Line> lines;
+    for (const QRectF &glyph : std::as_const(glyphs)) {
+        Line *same = nullptr;
+        for (Line &line : lines) {
+            const qreal overlap = std::min(line.bounds.bottom(), glyph.bottom())
+                - std::max(line.bounds.top(), glyph.top());
+            const qreal height = qMax(line.bounds.height(), glyph.height());
+            if (overlap > 0.3 * qMin(line.bounds.height(), glyph.height())
+                && qAbs(line.bounds.center().y() - glyph.center().y()) < 0.7 * height) {
+                same = &line;
+                break;
+            }
+        }
+        if (!same) {
+            lines.append({{glyph}, glyph});
+            continue;
+        }
+        same->glyphs.append(glyph);
+        same->bounds = same->bounds.united(glyph);
+    }
+
     painter.setPen(Qt::NoPen);
     painter.setBrush(color);
-    for (const QPolygonF &polygon : selection.bounds()) {
-        // Glyph boxes are tight; pad a little so it reads as a highlighter.
-        painter.drawRoundedRect(transform.map(polygon).boundingRect().adjusted(-1, -2, 1, 2), 2, 2);
+    QVector<QRectF> bands;
+    for (Line &line : lines) {
+        std::sort(line.glyphs.begin(), line.glyphs.end(),
+                  [](const QRectF &a, const QRectF &b) { return a.left() < b.left(); });
+        // One band per text line. Word spaces close up; a wide gap (a table
+        // column or a second PDF column) starts a new band.
+        const qreal maxGap = qMax<qreal>(12, 2.0 * line.bounds.height());
+        QRectF band;
+        bool haveBand = false;
+        for (const QRectF &glyph : std::as_const(line.glyphs)) {
+            if (!haveBand) {
+                band = glyph;
+                haveBand = true;
+            } else if (glyph.left() - band.right() <= maxGap) {
+                band = band.united(glyph);
+            } else {
+                bands.append(band);
+                band = glyph;
+            }
+        }
+        if (haveBand) bands.append(band);
+    }
+
+    for (QRectF band : std::as_const(bands)) {
+        band = transform.mapRect(band.adjusted(-1, -1, 1, 1));
+        painter.drawRoundedRect(band, 2, 2);
     }
 }
 

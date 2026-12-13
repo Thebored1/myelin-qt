@@ -120,6 +120,8 @@ public:
     // (Theme::ReadingColumnPx at the current zoom), before the pane clamp.
     qreal readingColumnWidth() const { return m_columnMeasure; }
     qreal contentHeight() const { return m_tops.isEmpty() ? 0 : m_tops.last(); }
+    // Test hook: {block, first character on the top line} of the view.
+    QPair<int, int> topTextPosition() const;
     // Test hook: where a page point of a crop is in viewport coordinates.
     QPointF cropViewPoint(int blockIndex, const QPointF &pagePoint) const;
     bool hasCropSelection() const { return m_cropBlock >= 0 && m_cropAnchor != m_cropFocus; }
@@ -157,6 +159,8 @@ private:
     void measure(int index);
     void rebuildTops();
     void relayout();
+    void captureHold();
+    qreal heldScroll();
     void makeVisibleExact();
     void refineSome();
     int indexAtY(qreal y) const;      // content y -> block index (clamped)
@@ -208,6 +212,15 @@ private:
     QTimer *m_refineTimer = nullptr;
     int m_refineCursor = 0;
     bool m_adjusting = false;
+    // Reading position held across a resize (see captureHold()).
+    struct Hold
+    {
+        int block = -1;
+        int character = -1;   // first character on the top line (text blocks)
+        qreal fraction = 0;   // into that line, or into a figure
+        qreal above = 0;      // pixels above the block's text (margin)
+    };
+    Hold m_hold;
 
     QPointer<QPdfDocument> m_pdf;
     QPdfPageRenderer *m_renderer = nullptr;

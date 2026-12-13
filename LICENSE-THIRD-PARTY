@@ -107,3 +107,18 @@ simdutf, fast_float, dragonbox, agg, llvm-libc) are permissively licensed;
 their texts are in third_party/pdfium/licenses/. No copyleft component is
 linked. Ship libpdfium.so next to the myelin-notes executable together with
 those licence files.
+
+================================================================================
+Fonts (resources/fonts) — interface, notes and code typefaces
+================================================================================
+
+NotoMono-Regular.ttf: Noto Mono, Copyright 2007 Google Inc.
+Poppins-*.ttf: Poppins, Copyright 2020 The Poppins Project Authors
+(https://github.com/itfoundry/Poppins); from github.com/google/fonts.
+JetBrainsMono-*.ttf: JetBrains Mono, Copyright 2020 The JetBrains Mono
+Project Authors (https://github.com/JetBrains/JetBrainsMono).
+
+All are licensed under the SIL Open Font License, Version 1.1: the full text
+is in resources/fonts/OFL.txt, with each project's own copy in
+Poppins-OFL.txt and JetBrainsMono-OFL.txt. They are embedded unmodified in
+the binary's resources and registered at startup.

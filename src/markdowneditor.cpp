@@ -3,7 +3,6 @@
 #include "markdownrenderer.h"
 
 #include <QAbstractTextDocumentLayout>
-#include <QFontDatabase>
 #include <QFontMetricsF>
 
 #include "theme.h"
@@ -396,11 +395,11 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     setAcceptDrops(false);
     setTabChangesFocus(false);
     setCursorWidth(0); // draw our own caret in paintEvent()
-    // Notes read in the app's text face (as the liquid view does), not the
-    // desktop default, which may be monospace; code keeps the fixed font.
-    QFont noteFont(Theme::UiFamily);
-    noteFont.setFamilies({Theme::UiFamily, QStringLiteral("Noto Sans"), QStringLiteral("DejaVu Sans")});
-    noteFont.setPointSizeF(Theme::UiPointSize + 1.0);
+    // Notes read in the shared interface face (Inter), not the desktop
+    // default, which may be monospace; code is JetBrains Mono.
+    QFont noteFont(Theme::NoteFamily);
+    noteFont.setFamilies(Theme::noteFamilies());
+    noteFont.setPointSizeF(Theme::NotePointSize);
     // Skip OpenType shaping (kerning/ligatures) for Latin text: re-wrapping a
     // long note on resize is ~4x faster (22 -> 5.5 ms in perf-bench), and the
     // difference is invisible at body size. Complex scripts still shape.
@@ -425,7 +424,9 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     m_hiddenFormat.setFontPointSize(1);
 
     m_codeBackground = palette().color(QPalette::AlternateBase);
-    m_codeFormat.setFontFamilies({QFontDatabase::systemFont(QFontDatabase::FixedFont).family()});
+    m_codeFormat.setFontFamilies({Theme::CodeFamily});
+    // Code sits a little smaller than the Inter body.
+    m_codeFormat.setFontPointSize(Theme::NotePointSize * 0.88);
     m_codeFormat.setForeground(Theme::Code);
 
     m_markupFormat = QTextCharFormat();
@@ -951,6 +952,13 @@ QString MarkdownEditor::markdownSource() const
     return m_source;
 }
 
+void MarkdownEditor::setPlaceholderText(const QString &text)
+{
+    m_placeholder = text;
+    QTextEdit::setPlaceholderText(QString()); // drawn at the caret in paintEvent
+    viewport()->update();
+}
+
 QString MarkdownEditor::sentenceAtCursor() const
 {
     const QTextCursor cursor = textCursor();
@@ -1251,8 +1259,7 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
                    1, linkFormat);
 
     if (headingLevel > 0) {
-        QTextCharFormat format;
-        format.setFontWeight(QFont::Bold);
+        QTextCharFormat format; // regular weight: headings read by size
         const qreal baseSize = document()->defaultFont().pointSizeF();
         if (baseSize > 0) {
             format.setFontPointSize(baseSize * kHeadingScale[qBound(0, headingLevel, 6)]);
@@ -2434,6 +2441,18 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
     }
 
     paintScrollBars(painter);
+
+    // The hint belongs at the writing position, not the frame edge: Qt's
+    // placeholder would sit left of the centred column.
+    if (document()->isEmpty() && !m_placeholder.isEmpty()) {
+        // An empty document has no block inside the centred frame, so its
+        // cursor rect still sits at the frame margin. Use the column origin.
+        const QRect caret = cursorRect(QTextCursor(document()));
+        painter.setFont(document()->defaultFont());
+        const QFontMetrics fm = painter.fontMetrics();
+        painter.setPen(palette().color(QPalette::PlaceholderText));
+        painter.drawText(QPointF(24 + m_columnInset, caret.top() + fm.ascent()), m_placeholder);
+    }
 
     // Qt narrows the caret to ~1px when it sits on the hidden 1pt markup
     // characters. Draw it ourselves at a constant width and height.

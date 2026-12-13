@@ -8,14 +8,14 @@
   :root { color-scheme: dark; --bg:#1e1e1e; --raised:#262626; --border:#303030; --text:#e5e5e5;
           --dim:#a3a3a3; --muted:#737373; --ok:#4ac26b; --warn:#e5b53e; --bad:#ef5b5b; --link:#c792ea; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 system-ui, sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 Inter, system-ui, sans-serif; }
   .layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); height:100vh; }
   main { overflow:auto; padding:40px 48px; border-right:1px solid var(--border); }
   main > * { max-width:720px; }
   aside { display:flex; flex-direction:column; min-height:0; }
   h1,h2,h3 { font-weight:600; } a { color:var(--link); }
-  code,pre { font-family:ui-monospace, monospace; background:var(--raised); border:1px solid var(--border);
-             border-radius:6px; padding:1px 5px; } pre { padding:12px; }
+  code,pre { font-family:'JetBrains Mono', ui-monospace, monospace; background:var(--raised); border:1px solid var(--border);
+             border-radius:4px; padding:1px 5px; } pre { padding:12px; }
   table { border-collapse:collapse; } td,th { border:1px solid var(--border); padding:4px 8px; }
 
   .anchor { cursor:pointer; border-radius:4px; padding:0 2px; background:rgba(255,214,64,.12);
@@ -27,7 +27,7 @@
   .anchor[data-state=unverified] { border-bottom-style:dashed; }
 
   .viewer-head { padding:14px 16px; border-bottom:1px solid var(--border); }
-  .viewer-head .name { font-weight:600; }
+  .viewer-head .name { font-weight:400; }
   .viewer-head .status { color:var(--dim); font-size:13px; margin-top:4px; }
   .status .ok { color:var(--ok); } .status .warn { color:var(--warn); } .status .bad { color:var(--bad); }
   .viewer-body { flex:1; min-height:0; position:relative; display:flex; flex-direction:column; }
@@ -36,10 +36,10 @@
   .crop img { display:block; max-width:100%; height:auto; background:#fff; }
   .crop figcaption { font-size:12px; color:var(--dim); margin-top:6px; }
   .placeholder { padding:24px; color:var(--dim); }
-  .placeholder a.button { display:inline-block; margin-top:10px; padding:6px 12px; border-radius:6px;
+  .placeholder a.button { display:inline-block; margin-top:10px; padding:6px 12px; border-radius:4px;
                           background:var(--raised); border:1px solid var(--border); text-decoration:none; }
 
-  .drop { margin:12px 16px 16px; padding:12px; border:1px dashed var(--border); border-radius:8px;
+  .drop { margin:12px 16px 16px; padding:12px; border:1px dashed var(--border); border-radius:6px;
           color:var(--dim); font-size:13px; }
   .drop.over { border-color:var(--link); color:var(--text); }
   .drop ul { margin:6px 0 0; padding-left:18px; }

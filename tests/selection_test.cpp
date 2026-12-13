@@ -5,6 +5,8 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QColor>
+#include <QImage>
 #include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -116,6 +118,38 @@ int main(int argc, char **argv)
     }
     check(view.hasSelection(), "Ctrl+A selects the page");
     check(view.selectedText() == pageText, "Ctrl+A selects all page text");
+
+    // The selection is one band per text line: no white seams between the
+    // glyph boxes the PDF engine returns.
+    {
+        const QImage img = view.viewport()->grab().toImage();
+        int bands = 0;
+        int seamed = 0;
+        for (int y = 0; y < img.height(); ++y) {
+            int first = -1, last = -1, tinted = 0;
+            for (int x = 0; x < img.width(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                if (c.blue() > c.red() + 8 && c.blue() > 150) {
+                    ++tinted;
+                    if (first < 0) first = x;
+                    last = x;
+                }
+            }
+            if (tinted < 20 || last - first < 40) continue;
+            int white = 0;
+            bool seam = false;
+            for (int x = first + 1; x < last; ++x) {
+                if (qGray(img.pixelColor(x, y).rgb()) > 252) {
+                    if (++white > 3) seam = true;
+                } else {
+                    white = 0;
+                }
+            }
+            if (seam) ++seamed;
+            else ++bands;
+        }
+        check(bands > 0 && seamed == 0, "selection paints continuous line bands");
+    }
 
     // Ctrl+= / Ctrl+- zoom, Ctrl+0 restores fit-to-width.
     view.setZoomMode(QPdfView::ZoomMode::FitToWidth);
@@ -440,6 +474,105 @@ int main(int argc, char **argv)
         QApplication::sendEvent(&liquid, &key);
     }
     check(liquid.verticalScrollBar()->value() > 0, "PageDown scrolls the liquid view");
+
+    // Resizing holds the reading position: a drag-resize (many events,
+    // narrower then back) keeps the same text at the top of the liquid view
+    // and the same spot of the same page in the PDF view.
+    {
+        QVector<SourceBlock> longBlocks;
+        for (int i = 0; i < 120; ++i) {
+            SourceBlock block;
+            block.docSha256 = QByteArray(32, 'r');
+            block.recipe = QStringLiteral("text");
+            block.page = i / 10;
+            block.order = i;
+            block.box = QRectF(72, 72 + (i % 10) * 60, 450, 50);
+            block.kind = QStringLiteral("paragraph");
+            block.text = QStringLiteral("Paragraph %1. ").arg(i)
+                + QStringLiteral("Words that wrap across several lines of the column when it narrows. ").repeated(4);
+            block.textStart = (i % 10) * 400;
+            block.textEnd = block.textStart + int(block.text.size());
+            block.id = SourceBlockRules::makeTextId(block.docSha256, block.page, block.box, block.text, 3);
+            longBlocks.append(block);
+        }
+        LiquidView reader;
+        reader.resize(700, 500);
+        reader.setZoom(1.0);
+        reader.show();
+        reader.setBlocks(longBlocks);
+        QApplication::processEvents();
+        reader.verticalScrollBar()->setValue(reader.verticalScrollBar()->maximum() / 2 + 37);
+        QApplication::processEvents();
+        // Start mid-paragraph: a line well past the block's first.
+        for (int k = 0; k < 60 && reader.topTextPosition().second < 120; ++k) {
+            reader.verticalScrollBar()->setValue(reader.verticalScrollBar()->value() + 7);
+            QApplication::processEvents();
+        }
+        const QPair<int, int> before = reader.topTextPosition();
+        bool steady = true;
+        for (int step = 0; step < 20; ++step) {
+            reader.resize(700 - step * 15, 500);
+            QApplication::processEvents();
+            const QPair<int, int> now = reader.topTextPosition();
+            // The held character stays on the top line (its line start may
+            // move back as the text rewraps).
+            if (now.first != before.first || now.second > before.second || before.second - now.second > 70) {
+                if (steady) std::printf("  drift at step %d: %d:%d -> %d:%d\n", step, before.first, before.second, now.first, now.second);
+                steady = false;
+            }
+        }
+        for (int step = 19; step >= 0; --step) {
+            reader.resize(700 - step * 15, 500);
+            QApplication::processEvents();
+        }
+        QTest::qWait(50); // idle refinement of off-screen heights must not move it either
+        const QPair<int, int> after = reader.topTextPosition();
+        check(before.second >= 120, "liquid resize test starts mid-paragraph");
+        check(steady, "liquid keeps the top line's text while the width changes");
+        check(after == before, "liquid returns to the exact line after a resize drag");
+        if (after != before) std::printf("  before %d:%d after %d:%d\n", before.first, before.second, after.first, after.second);
+
+        const QString pagesPdf = dir.filePath(QStringLiteral("pages.pdf"));
+        {
+            QPdfWriter writer(pagesPdf);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter p(&writer);
+            for (int page = 0; page < 12; ++page) {
+                if (page) writer.newPage();
+                p.drawText(QPointF(50, 60), QStringLiteral("Page %1").arg(page));
+            }
+        }
+        QPdfDocument pagesDoc;
+        pagesDoc.load(pagesPdf);
+        TestPdfView pdf;
+        pdf.resize(800, 600);
+        pdf.setDocument(&pagesDoc);
+        pdf.setPageMode(QPdfView::PageMode::MultiPage);
+        pdf.setZoomMode(QPdfView::ZoomMode::FitToWidth);
+        pdf.show();
+        QApplication::processEvents();
+        auto spot = [&] {
+            for (int page = 0; page < pagesDoc.pageCount(); ++page) {
+                const QRectF r = pdf.pageRect(page);
+                if (r.bottom() > 0) return qMakePair(page, r.height() > 0 ? -r.top() / r.height() : 0.0);
+            }
+            return qMakePair(-1, 0.0);
+        };
+        const QRectF six = pdf.pageRect(6);
+        pdf.verticalScrollBar()->setValue(pdf.verticalScrollBar()->value() + int(six.top() + six.height() * 0.3));
+        QApplication::processEvents();
+        const auto pdfBefore = spot();
+        bool pdfSteady = true;
+        for (int step = 0; step < 20; ++step) {
+            pdf.resize(800 - step * 20, 600);
+            QApplication::processEvents();
+            const auto now = spot();
+            if (now.first != pdfBefore.first || qAbs(now.second - pdfBefore.second) > 0.01) pdfSteady = false;
+        }
+        check(pdfBefore.first == 6, "PDF scrolled into page 7");
+        check(pdfSteady, "PDF keeps the same spot of the same page while the width changes");
+    }
 
     std::printf("%s (%d failures)\n",
                 failures ? "selection tests FAILED" : "selection tests ok", failures);

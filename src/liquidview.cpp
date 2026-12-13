@@ -370,7 +370,7 @@ qreal LiquidView::columnLeft() const
 QFont LiquidView::fontFor(const QString &kind) const
 {
     if (kind == QLatin1String("code")) {
-        QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        QFont mono(Theme::CodeFamily);
         mono.setPointSizeF(Theme::UiPointSize * m_zoom);
         return mono;
     }
@@ -553,10 +553,13 @@ void LiquidView::rebuildTops()
     }
     m_tops[m_blocks.size()] = y + kMarginY;
     const int maximum = qMax(0, int(std::ceil(m_tops.last())) - viewport()->height());
+    // Restore, not clear: callers that are themselves adjusting (holding the
+    // reading position) must stay so, or their scroll looks like the user's.
+    const bool adjusting = m_adjusting;
     m_adjusting = true;
     verticalScrollBar()->setRange(0, maximum);
     verticalScrollBar()->setPageStep(viewport()->height());
-    m_adjusting = false;
+    m_adjusting = adjusting;
 }
 
 int LiquidView::indexAtY(qreal y) const
@@ -596,6 +599,7 @@ void LiquidView::setBlocks(const QVector<SourceBlock> &blocks)
     m_pendingCrops.clear();
     m_cropRequested.clear();
     m_cropChars.clear();
+    m_hold = {};
     clearFind();
     m_cropBlock = -1;
     m_cropSelecting = false;
@@ -645,20 +649,77 @@ void LiquidView::setPlaceholder(const QString &text)
     viewport()->update();
 }
 
+QPair<int, int> LiquidView::topTextPosition() const
+{
+    if (m_blocks.isEmpty()) return {-1, -1};
+    const qreal y = verticalScrollBar()->value();
+    const int index = indexAtY(y);
+    if (isVisual(index)) return {index, -1};
+    const qreal localY = y - textTop(index);
+    QTextLayout *l = layout(index);
+    for (int i = 0; i < l->lineCount(); ++i) {
+        const QTextLine line = l->lineAt(i);
+        if (localY < line.y() + line.height() || i == l->lineCount() - 1) return {index, line.textStart()};
+    }
+    return {index, 0};
+}
+
+void LiquidView::captureHold()
+{
+    // The reading position as content, not pixels: the first character on
+    // the top line (or a fraction of a figure). Held for a whole resize
+    // drag, so per-event rounding never accumulates; a user scroll drops it.
+    m_hold = {};
+    if (m_blocks.isEmpty() || m_tops.size() != m_blocks.size() + 1) return;
+    const qreal y = verticalScrollBar()->value();
+    const int index = indexAtY(y);
+    m_hold.block = index;
+    const qreal localY = y - textTop(index);
+    if (localY < 0 || isVisual(index)) {
+        // In the margin above the block, or inside a figure.
+        m_hold.above = localY;
+        m_hold.fraction = isVisual(index) && m_heights.at(index) > 0 ? localY / m_heights.at(index) : 0;
+        return;
+    }
+    QTextLayout *l = layout(index);
+    for (int i = 0; i < l->lineCount(); ++i) {
+        const QTextLine line = l->lineAt(i);
+        if (localY < line.y() + line.height() || i == l->lineCount() - 1) {
+            m_hold.character = line.textStart();
+            m_hold.fraction = line.height() > 0 ? (localY - line.y()) / line.height() : 0;
+            return;
+        }
+    }
+}
+
+qreal LiquidView::heldScroll()
+{
+    const int index = m_hold.block;
+    measure(index); // exact height for the held block before placing it
+    rebuildTops();
+    if (isVisual(index)) return textTop(index) + m_hold.fraction * m_heights.at(index);
+    if (m_hold.character < 0) return textTop(index) + m_hold.above;
+    QTextLayout *l = layout(index);
+    for (int i = 0; i < l->lineCount(); ++i) {
+        const QTextLine line = l->lineAt(i);
+        if (m_hold.character < line.textStart() + line.textLength() || i == l->lineCount() - 1) {
+            // Whole pixels that stay on this line: rounding a spot near
+            // its bottom must not tip the view onto the next line.
+            const qreal top = textTop(index) + line.y();
+            const qreal low = std::ceil(top);
+            const qreal high = std::max(low, std::ceil(top + line.height()) - 1);
+            return qBound(low, qreal(qRound(top + m_hold.fraction * line.height())), high);
+        }
+    }
+    return textTop(index);
+}
+
 void LiquidView::relayout()
 {
     // Keyed on the viewport width: figures use the whole pane, so they
     // change size even when the text column is at its maximum.
     const qreal width = viewport()->width();
-    // Hold the reading position: the block at the top and how far into it.
-    int anchor = -1;
-    qreal into = 0;
-    if (!m_tops.isEmpty() && m_tops.size() == m_blocks.size() + 1 && !m_blocks.isEmpty()) {
-        const qreal y = verticalScrollBar()->value();
-        anchor = indexAtY(y);
-        const qreal height = qMax<qreal>(1, m_tops.at(anchor + 1) - m_tops.at(anchor));
-        into = (y - m_tops.at(anchor)) / height;
-    }
+    if (m_hold.block < 0 || m_hold.block >= m_blocks.size()) captureHold();
     if (width != m_width) {
         m_width = width;
         qDeleteAll(m_layouts);
@@ -671,10 +732,9 @@ void LiquidView::relayout()
         for (int i = 0; i < m_blocks.size(); ++i) m_heights[i] = estimateHeight(i);
     }
     rebuildTops();
-    if (anchor >= 0) {
+    if (m_hold.block >= 0 && m_hold.block < m_blocks.size()) {
         m_adjusting = true;
-        verticalScrollBar()->setValue(int(m_tops.at(anchor)
-                                          + into * (m_tops.at(anchor + 1) - m_tops.at(anchor))));
+        verticalScrollBar()->setValue(qRound(heldScroll()));
         m_adjusting = false;
     }
     makeVisibleExact();
@@ -703,7 +763,8 @@ void LiquidView::makeVisibleExact()
     if (changed) {
         rebuildTops();
         m_adjusting = true;
-        verticalScrollBar()->setValue(int(m_tops.at(first) + anchorOffset));
+        verticalScrollBar()->setValue(m_hold.block >= 0 ? qRound(heldScroll())
+                                                        : int(m_tops.at(first) + anchorOffset));
         m_adjusting = false;
     }
 }
@@ -729,7 +790,8 @@ void LiquidView::refineSome()
     if (changed) {
         rebuildTops();
         m_adjusting = true;
-        verticalScrollBar()->setValue(int(m_tops.at(anchor) + anchorOffset));
+        verticalScrollBar()->setValue(m_hold.block >= 0 ? qRound(heldScroll())
+                                                        : int(m_tops.at(anchor) + anchorOffset));
         m_adjusting = false;
         viewport()->update();
     }
@@ -744,7 +806,10 @@ void LiquidView::resizeEvent(QResizeEvent *event)
 
 void LiquidView::scrollContentsBy(int, int)
 {
-    if (!m_adjusting) makeVisibleExact();
+    if (!m_adjusting) {
+        m_hold = {}; // the reader scrolled: the next resize holds the new spot
+        makeVisibleExact();
+    }
     viewport()->update();
 }
 
@@ -824,6 +889,7 @@ LiquidView::Position LiquidView::topPosition() const
 
 void LiquidView::scrollToPosition(const Position &position)
 {
+    m_hold = {}; // a jump: hold the new place on the next resize
     if (position.page < 0 || m_blocks.isEmpty()) return;
     int target = -1;
     for (int i = 0; i < m_blocks.size(); ++i) {

@@ -27,12 +27,88 @@ namespace Theme {
 
 QString monoStack()
 {
-    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+    return MonoFamily; // small interface chrome, not code
 }
 
 void framePane(QWidget *)
 {
     // Flat layout: panes are separated by 1px splitter lines, not boxed.
+}
+
+namespace {
+class CornerCap : public QWidget
+{
+public:
+    CornerCap(QWidget *panel, Qt::Corner corner, const QColor &outside, int radius)
+        : QWidget(panel), m_corner(corner), m_outside(outside), m_radius(radius)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TranslucentBackground);
+        resize(radius, radius);
+    }
+    void place()
+    {
+        const QWidget *panel = parentWidget();
+        const int x = (m_corner == Qt::TopRightCorner || m_corner == Qt::BottomRightCorner)
+            ? panel->width() - m_radius : 0;
+        const int y = (m_corner == Qt::BottomLeftCorner || m_corner == Qt::BottomRightCorner)
+            ? panel->height() - m_radius : 0;
+        move(x, y);
+        raise();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const qreal r = m_radius;
+        // The arc's centre is the cap's inner corner.
+        const QPointF centre((m_corner == Qt::TopLeftCorner || m_corner == Qt::BottomLeftCorner) ? r : 0,
+                             (m_corner == Qt::TopLeftCorner || m_corner == Qt::TopRightCorner) ? r : 0);
+        QPainterPath outside;
+        outside.addRect(QRectF(0, 0, r, r));
+        QPainterPath round;
+        round.addEllipse(centre, r, r);
+        p.fillPath(outside.subtracted(round), m_outside);
+    }
+
+private:
+    Qt::Corner m_corner;
+    QColor m_outside;
+    int m_radius;
+};
+
+class CornerKeeper : public QObject
+{
+public:
+    using QObject::QObject;
+    QVector<CornerCap *> caps;
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (event->type() == QEvent::Resize || event->type() == QEvent::Show
+            || event->type() == QEvent::ChildAdded) {
+            for (CornerCap *cap : std::as_const(caps)) cap->place();
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+} // namespace
+
+void roundCorners(QWidget *panel, const QColor &outside, int radius)
+{
+    auto *keeper = new CornerKeeper(panel);
+    for (Qt::Corner corner : {Qt::TopLeftCorner, Qt::TopRightCorner, Qt::BottomLeftCorner,
+                              Qt::BottomRightCorner}) {
+        keeper->caps.append(new CornerCap(panel, corner, outside, radius));
+    }
+    panel->installEventFilter(keeper);
+}
+
+QStringList noteFamilies()
+{
+    return {NoteFamily};
 }
 
 void tint(QWidget *pane, const QColor &surface)
@@ -92,17 +168,16 @@ public:
         QPainter p(w);
         switch (roleOf(w)) {
         case PaneHeader:
-            p.fillRect(w->rect(), QColor(0, 0, 0, 40)); // a shade under its pane
-            Q_FALLTHROUGH();
+            // A shade under its pane; no rule: tone differences separate areas.
+            p.fillRect(w->rect(), QColor(0, 0, 0, 40));
+            break;
         case TopBar:
-            p.fillRect(0, w->height() - 1, w->width(), 1,
-                       roleOf(w) == TopBar ? SidebarBg : Border); // neutral hairline
             break;
         case Pill:
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(Qt::NoPen);
             p.setBrush(VioletBg);
-            p.drawRoundedRect(QRectF(w->rect()), 4, 4);
+            p.drawRoundedRect(QRectF(w->rect()), RadiusControl, RadiusControl);
             break;
         default:
             break;
@@ -138,11 +213,10 @@ public:
             button->setAttribute(Qt::WA_Hover, true);
             QPalette pal = button->palette();
             QFont font = button->font();
-            font.setWeight(role == Ghost ? QFont::Normal : QFont::Medium);
             QColor text = chrome ? ChromeText : Text;
             if (role == Ghost) text = chrome ? ChromeTextDim : TextDim;
             if (role == SourceTab) text = TextMuted;
-            if (role == Primary) { text = Text; font.setWeight(QFont::DemiBold); }
+            if (role == Primary) { text = Text; }
             if (role == Accent) text = AccentInk;
             pal.setColor(QPalette::ButtonText, text);
             pal.setColor(QPalette::Disabled, QPalette::ButtonText, TextMuted);
@@ -167,18 +241,18 @@ public:
             QFont font = label->font();
             QColor text = chrome ? ChromeText : Text;
             switch (role) {
-            case TabChip: font.setWeight(QFont::Medium); label->setContentsMargins(4, 3, 4, 3); break;
-            case TabChipIdle: text = TextMuted; font.setWeight(QFont::Medium);
+            case TabChip: font.setFamily(monoStack()); label->setContentsMargins(4, 3, 4, 3); break;
+            case TabChipIdle: text = TextMuted; font.setFamily(monoStack());
                               label->setContentsMargins(6, 3, 6, 3); break;
             case Section: text = TextMuted; font.setFamily(monoStack()); font.setPixelSize(11);
                           font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6); break; // mono caps label
             case Card: text = TextDim; label->setContentsMargins(6, 4, 6, 4); break;
             case StatusMono: text = TextDim; font.setFamily(monoStack()); font.setPixelSize(11); break;
-            case Pill: text = AccentInk; font.setPixelSize(10);
-                       font.setWeight(QFont::Medium); label->setContentsMargins(5, 1, 5, 1);
+            case Pill: text = AccentInk; font.setFamily(monoStack()); font.setPixelSize(10);
+                       label->setContentsMargins(5, 1, 5, 1);
                        label->installEventFilter(decorator()); break;
             case AppMark: text = Brand; break;
-            case AppName: font.setWeight(QFont::Medium); break;
+            case AppName: font.setFamily(monoStack()); break;
             default:
                 if (!chrome) return; // plain label: inherit app palette/font
                 break;
@@ -212,10 +286,11 @@ public:
             }
             p->save();
             p->setRenderHint(QPainter::Antialiasing);
-            p->setPen(QPen((opt->state & State_HasFocus) ? BorderHi : Border, 1));
+            // Fill only; a focused field gets a soft outline, never a rule.
+            p->setPen((opt->state & State_HasFocus) ? QPen(BorderHi, 1) : QPen(Qt::NoPen));
             p->setBrush(Raised);
             p->drawRoundedRect(QRectF(opt->rect).adjusted(0.5, 0.5, -0.5, -0.5),
-                               RadiusCard, RadiusCard);
+                               RadiusControl, RadiusControl);
             p->restore();
             return;
         case PE_FrameLineEdit:
@@ -227,7 +302,7 @@ public:
                 p->setPen(Qt::NoPen);
                 p->setBrush((opt->state & State_Selected) ? Selected : Hover);
                 p->drawRoundedRect(QRectF(opt->rect).adjusted(0, 1, 0, -1),
-                                   RadiusControl, RadiusControl);
+                                   RadiusCard, RadiusCard);
                 p->restore();
             }
             return;
@@ -363,7 +438,7 @@ public:
                 p->setRenderHint(QPainter::Antialiasing);
                 p->setPen(Qt::NoPen);
                 p->setBrush(hot ? TextMuted : BorderHi);
-                p->drawRoundedRect(QRectF(slider), 3, 3);
+                p->drawRoundedRect(QRectF(slider), 2, 2);
                 p->restore();
             }
             return;
@@ -398,12 +473,10 @@ private:
             break;
         case Accent:
             fill = (enabled && hover) ? QColor(0x34, 0x40, 0x5a) : VioletBg;
-            border = QColor(0x45, 0x54, 0x7a);
-            radius = 12;
+            radius = RadiusControl;
             break;
         default:
             fill = down ? Selected : (enabled && hover) ? Hover : Raised;
-            border = (enabled && hover) ? BorderHi : Border;
             break;
         }
         if (!fill.isValid() && !border.isValid()) {
@@ -423,6 +496,20 @@ private:
 void apply(QApplication &app)
 {
     app.setStyle(new Style); // the app takes ownership
+
+    // The code face is bundled so literal values look the same everywhere.
+    // Inter is the one interface/reading face; it is expected from the system.
+    static const bool loaded = [] {
+        for (const char *file : {"NotoMono-Regular", "JetBrainsMono-Regular", "JetBrainsMono-Italic",
+                                 "JetBrainsMono-Bold"}) {
+            QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(QLatin1String(file)));
+        }
+        return true;
+    }();
+    Q_UNUSED(loaded);
+    QFont interfaceFont(InterfaceFamily);
+    interfaceFont.setPointSizeF(InterfacePointSize);
+    app.setFont(interfaceFont);
 
     QPalette p;
     p.setColor(QPalette::Window, Surface);

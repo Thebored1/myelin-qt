@@ -51,7 +51,6 @@ public:
         const int width = r.width() - 24;
 
         QFont headFont = option.font;
-        headFont.setWeight(QFont::Medium);
         p->setFont(headFont);
         p->setPen(Theme::Text);
         const QString kind = index.data(kRoleKind).toString();
@@ -72,7 +71,6 @@ public:
             if (c == QChar(2)) { start = int(text.size()); continue; }
             if (c == QChar(3) && start >= 0) {
                 QTextCharFormat f;
-                f.setFontWeight(QFont::DemiBold);
                 f.setForeground(Theme::Text);
                 ranges.append({start, int(text.size()) - start, f});
                 start = -1;

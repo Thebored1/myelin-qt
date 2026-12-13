@@ -27,6 +27,10 @@ public:
 
     void setMarkdownSource(const QString &markdown);
     QString markdownSource() const;
+    // The hint is drawn in paintEvent at the caret's own position: Qt's
+    // built-in placeholder sits at the frame's left edge, outside the
+    // centred reading column, so it is kept empty and mirrored here.
+    void setPlaceholderText(const QString &text);
     QString currentLineSource() const;
     // Sentence around the caret, cleaned of Markdown markers. Used to seed
     // the Ctrl+K paragraph finder.
@@ -214,6 +218,7 @@ private:
     void placeCursor(int line, int column);
 
     QString m_source;
+    QString m_placeholder;
     QString m_sourceAtRegionStart;
     int m_rawFirstLine = -1;
     int m_rawLastLine = -1;

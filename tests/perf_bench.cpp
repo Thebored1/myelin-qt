@@ -111,6 +111,7 @@ int main(int argc, char **argv)
     MainWindow window;
     window.resize(1360, 860);
     window.show();
+    window.showNoteScreen(); // the app opens on Home; measure the note screen
     QApplication::processEvents();
 
     auto *pane = window.findChild<SourcePane *>();

@@ -41,6 +41,17 @@ QString MarkdownRenderer::toQtHtml(const QString &markdown)
         html.replace(QLatin1String("<del>"), QLatin1String("<s>"));
         html.replace(QLatin1String("</del>"), QLatin1String("</s>"));
     }
+    if (html.contains(QLatin1String("<h"))) {
+        // Headings read by size, not weight: regular weight on the <hN>
+        // itself, so **bold** inside a heading stays bold.
+        static const QRegularExpression heading(QStringLiteral("<h([1-6])(?=[\\s>])"));
+        html.replace(heading, QStringLiteral("<h\\1 style=\"font-weight:400\""));
+    }
+    if (html.contains(QLatin1String("<code>"))) {
+        // Inline code in the bundled code face, a little smaller than the body.
+        html.replace(QLatin1String("<code>"),
+                     QLatin1String("<code style=\"font-family:'JetBrains Mono';font-size:small\">"));
+    }
     if (html.contains(QLatin1String("<img"))) {
         static const QRegularExpression image(QStringLiteral("<img[^>]*\\balt=\"([^\"]*)\"[^>]*>"));
         html.replace(image, QStringLiteral("<span style=\"color:#7c7c82\">[image: \\1]</span>"));

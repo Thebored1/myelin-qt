@@ -9,7 +9,8 @@
 // The source switcher: a small tab rising from the bottom edge of the source
 // pane with one coloured dot per attached document (colour = file type).
 // Hovering a dot widens just that one to show the name; holding Ctrl puts
-// each source's number on its dot (Ctrl+N switches), without names. Item
+// each source's number on its dot (Ctrl+N switches) and shows the names of
+// all the other sources (the open one is named in the header). Item
 // rectangles are laid out once per state change, never per mouse move or
 // paint.
 class SourceDock : public QWidget
@@ -22,7 +23,7 @@ public:
     void setDetails(const QVector<QString> &details); // tooltip text per source
     void setKinds(const QVector<QString> &kinds);     // "pdf", "epub", "html", "md", "txt"
     void setCurrent(int index);
-    void setExpanded(bool expanded); // Ctrl held: numbers on the dots
+    void setExpanded(bool expanded); // Ctrl held: numbers, and the other sources' names
     // Width the dock wants for its current state; `available` caps it.
     int preferredWidth(int available) const;
     int count() const { return int(m_names.size()); }
@@ -51,6 +52,7 @@ private:
     void setHovered(int index);
     void relayout();
     int itemWidth(int index) const;
+    bool showsName(int index) const;
 
     QVector<QString> m_names;
     QVector<QString> m_details;

@@ -12,6 +12,8 @@
 #include <QToolTip>
 #include <QtMath>
 
+#include <algorithm>
+
 namespace {
 constexpr qreal kShoulder = 10;  // concave fillet where the tab meets the edge
 constexpr qreal kCorner = 10;    // rounded top corners
@@ -31,7 +33,7 @@ QFont numberFont(const QWidget *w)
 {
     QFont f = w->font();
     f.setPixelSize(10);
-    f.setWeight(QFont::DemiBold);
+    f.setFamilies({Theme::InterfaceMonoFamily});
     return f;
 }
 } // namespace
@@ -88,12 +90,20 @@ void SourceDock::setExpanded(bool expanded)
 {
     if (expanded == m_expanded) return;
     m_expanded = expanded;
-    update(); // numbers replace the dots; the layout does not change
+    relayout(); // numbers on the dots, and the other sources' names
+    emit geometryWanted();
+}
+
+bool SourceDock::showsName(int index) const
+{
+    // Hover names one source; Ctrl names every source but the open one
+    // (its name is already in the header).
+    return index == m_hovered || (m_expanded && index != m_current);
 }
 
 int SourceDock::itemWidth(int index) const
 {
-    if (index != m_hovered) return int(kDot);
+    if (!showsName(index)) return int(kDot);
     const QFontMetricsF metrics(labelFont(this));
     const qreal text = qMin(kNameMax, metrics.horizontalAdvance(m_names.value(index)));
     return qCeil(kDot + 2 + text + 8) + 1; // round up: a name that fits is never elided
@@ -124,9 +134,22 @@ void SourceDock::relayout()
         total += widths[i];
     }
     const qreal body = width() - 2 * (kShoulder + kPad) - kGap * (n - 1);
-    if (total > body && body > 0 && m_hovered >= 0) {
-        // Not enough room for the hovered name: it takes what is left.
-        widths[m_hovered] = qMax<qreal>(kDot, body - kDot * (n - 1));
+    if (total > body && body > 0) {
+        // Not enough room for every name: named items share what is left
+        // fairly (short names keep their width, long ones are elided).
+        QVector<int> named;
+        qreal room = body;
+        for (int i = 0; i < n; ++i) {
+            if (showsName(i)) named.append(i);
+            else room -= kDot;
+        }
+        std::sort(named.begin(), named.end(), [&](int a, int b) { return widths[a] < widths[b]; });
+        for (int k = 0; k < named.size(); ++k) {
+            const qreal share = room / (named.size() - k);
+            const int i = named.at(k);
+            widths[i] = qMax<qreal>(kDot, qMin(widths[i], share));
+            room -= widths[i];
+        }
     }
     qreal x = kShoulder + kPad;
     const qreal y = (height() - kItemHeight) / 2 + 2; // optically centred in the tab body
@@ -189,7 +212,7 @@ void SourceDock::paintEvent(QPaintEvent *)
         if (hovered && r.width() > kDot + 8) {
             p.setPen(Qt::NoPen);
             p.setBrush(Theme::Hover);
-            p.drawRoundedRect(r, 6, 6);
+            p.drawRoundedRect(r, Theme::RadiusControl, Theme::RadiusControl);
         }
         QColor colour = kindColor(m_kinds.value(i));
         if (!active && !hovered) colour.setAlphaF(0.75);
@@ -212,9 +235,9 @@ void SourceDock::paintEvent(QPaintEvent *)
             const qreal radius = active ? 4.5 : 3.5;
             p.drawEllipse(d.center(), radius, radius);
         }
-        if (hovered && r.width() > kDot + 8) {
+        if (showsName(i) && r.width() > kDot + 8) {
             p.setFont(label);
-            p.setPen(Theme::Text);
+            p.setPen(hovered ? Theme::Text : Theme::TextDim);
             const QRectF text = r.adjusted(kDot + 2, 0, -8, 0);
             p.drawText(text, Qt::AlignVCenter | Qt::AlignLeft,
                        labelMetrics.elidedText(m_names.value(i), Qt::ElideRight, text.width()));

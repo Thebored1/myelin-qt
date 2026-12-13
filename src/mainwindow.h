@@ -81,6 +81,12 @@ private:
     void switchToNote(const QString &id);
     void loadNoteIntoEditor(const QString &id);
     void loadPendingSources();
+    void rebuildRecent();
+public:
+    // Home: the notes sidebar and recent notes. Note screen: sources + editor.
+    void showHome();
+    void showNoteScreen();
+private:
     void updateEditorState();
     void saveCurrentEditor();
     void pushSourceLabels(const Note &note);
@@ -110,6 +116,16 @@ private:
     SearchIndex *m_index = nullptr;
     ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
+    class QStackedWidget *m_screens = nullptr;
+    QWidget *m_homeScreen = nullptr;
+    QPushButton *m_homeButton = nullptr;
+    QWidget *m_noteScreen = nullptr;
+    QWidget *m_homeSidebar = nullptr;
+    class WorkspaceCard *m_workspaceCard = nullptr;
+    class NavItem *m_navHome = nullptr;
+    class SegmentedTabs *m_homeTabs = nullptr;
+    class NotesTable *m_notesTable = nullptr;
+    QLabel *m_crumb = nullptr;
     class FindBar *m_noteFind = nullptr;
     class FindBar *m_sourceFind = nullptr;
     SourcePane *m_sources = nullptr;

@@ -4,6 +4,7 @@
 #include "activitybar.h"
 #include "exporter.h"
 #include "findbar.h"
+#include "homewidgets.h"
 #include "paperfetch.h"
 #include "paragraphindex.h"
 #include "searchindex.h"
@@ -16,6 +17,14 @@
 #include "windowchrome.h"
 
 #include <QAction>
+#include <QResizeEvent>
+#include <functional>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QLocale>
+#include <QGridLayout>
+#include <QScrollArea>
+#include <QStackedWidget>
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
@@ -112,6 +121,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildUi();
     connectSignals();
     refreshList();
+    rebuildRecent(); // the app opens on Home
 
     // Catch up the index: notes are cheap; sources skip unless size/mtime changed.
     for (const Note &note : m_store->notes()) {
@@ -199,6 +209,8 @@ void MainWindow::buildUi()
     top->addWidget(mark);
     top->addWidget(name);
     top->addSpacing(18);
+    m_homeButton = ghost(tr("Home"), topBar, tr("Home: all notes (Alt+Home)"));
+    top->addWidget(m_homeButton);
     auto *exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
     auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
     auto *settingsButton = ghost(tr("Settings"), topBar);
@@ -211,58 +223,135 @@ void MainWindow::buildUi()
     WindowChrome::install(this, topBar, top);
     canvasLayout->addWidget(topBar);
 
-    auto *splitter = new QSplitter(Qt::Horizontal, canvas);
+    // Two screens: Home (sidebar and the notes table) and the note screen
+    // (sources and editor). Only one is shown, so the hidden one costs
+    // nothing to paint. Panels are rounded (Theme::RadiusPane) and float on
+    // the frame with 8 px gaps.
+    m_screens = new QStackedWidget(canvas);
+    canvasLayout->addWidget(m_screens, 1);
+
+    auto *home = new QWidget(m_screens);
+    auto *homeLayout = new QHBoxLayout(home);
+    homeLayout->setContentsMargins(0, 0, 8, 8);
+    homeLayout->setSpacing(0);
+
+    auto *noteScreen = new QWidget(m_screens);
+    auto *noteLayout = new QVBoxLayout(noteScreen);
+    noteLayout->setContentsMargins(8, 0, 8, 8);
+    auto *splitter = new QSplitter(Qt::Horizontal, noteScreen);
+    noteLayout->addWidget(splitter);
     m_splitter = splitter;
     splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(8); // near-black gaps between the cards
-    auto *splitHost = new QWidget(canvas);
-    auto *splitLayout = new QVBoxLayout(splitHost);
-    splitLayout->setContentsMargins(0, 0, 0, 0);
-    splitLayout->addWidget(splitter);
-    canvasLayout->addWidget(splitHost, 1);
+    splitter->setHandleWidth(8); // frame-coloured gaps between the panels
+    m_screens->addWidget(home);
+    m_screens->addWidget(noteScreen);
+    m_homeScreen = home;
+    m_noteScreen = noteScreen;
 
-    // Notes pane
-    auto *sidebar = makePane(splitter);
-    Theme::tint(sidebar, Theme::SidebarBg);
-    // Small minimums so the window fits half (or a third) of the screen;
-    // window managers refuse to snap a window wider than the snap area.
-    sidebar->setMinimumWidth(170);
+    // Home sidebar: part of the frame. Workspace card, navigation, notes.
+    auto *sidebar = new QWidget(home);
+    // 248 px wide, but no width floor: it hides under 900 px (see
+    // eventFilter), and a floor would stop the window snapping narrow.
+    sidebar->setMinimumWidth(1);
+    sidebar->setMaximumWidth(248);
+    sidebar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     auto *sidebarLayout = new QVBoxLayout(sidebar);
-    sidebarLayout->setContentsMargins(0, 0, 0, 10);
-    sidebarLayout->setSpacing(8);
-    QHBoxLayout *sideHeader = nullptr;
-    sidebarLayout->addWidget(makeHeader(sidebar, &sideHeader));
-    auto *notesChip = new QLabel(tr("Notes"), sidebar);
-    notesChip->setObjectName(QStringLiteral("TabChip"));
-    sideHeader->addWidget(notesChip);
-    sideHeader->addStretch(1);
-    m_newButton = new QPushButton(tr("+ New"), sidebar);
-    m_newButton->setObjectName(QStringLiteral("Primary"));
-    m_newButton->setCursor(Qt::PointingHandCursor);
-    m_newButton->setToolTip(tr("New note (Ctrl+N)"));
-    sideHeader->addWidget(m_newButton);
-    m_deleteButton = ghost(tr("Delete"), sidebar, tr("Delete the selected note"));
-    m_deleteButton->setObjectName(QStringLiteral("Ghost"));
-    sideHeader->addWidget(m_deleteButton);
-
-    auto *sideBody = new QVBoxLayout;
-    sideBody->setContentsMargins(8, 0, 8, 0);
-    sideBody->setSpacing(8);
-    m_search = new QLineEdit(sidebar);
-    m_search->setPlaceholderText(tr("Search notes…"));
-    m_search->setClearButtonEnabled(true);
-    sideBody->addWidget(m_search);
-    auto *section = new QLabel(tr("ALL NOTES"), sidebar);
+    sidebarLayout->setContentsMargins(12, 4, 12, 12);
+    sidebarLayout->setSpacing(2);
+    m_workspaceCard = new WorkspaceCard(sidebar);
+    sidebarLayout->addWidget(m_workspaceCard);
+    sidebarLayout->addSpacing(14);
+    m_navHome = new NavItem(QStringLiteral("⌂"), tr("Home"), QString(), sidebar);
+    m_navHome->setSelected(true);
+    auto *navSearch = new NavItem(QStringLiteral("⌕"), tr("Search"), tr("Ctrl+K"), sidebar);
+    auto *navNew = new NavItem(QStringLiteral("+"), tr("New note"), tr("Ctrl+N"), sidebar);
+    navSearch->clicked = [this] { m_palette->open(); };
+    navNew->clicked = [this] { createNote(); };
+    sidebarLayout->addWidget(m_navHome);
+    sidebarLayout->addWidget(navSearch);
+    sidebarLayout->addWidget(navNew);
+    sidebarLayout->addSpacing(18);
+    auto *section = new QLabel(tr("NOTES"), sidebar);
     section->setObjectName(QStringLiteral("Section"));
-    section->setContentsMargins(4, 4, 0, 0);
-    sideBody->addWidget(section);
+    section->setContentsMargins(10, 0, 0, 6);
+    sidebarLayout->addWidget(section);
     m_list = new QListWidget(sidebar);
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFrameShape(QFrame::NoFrame);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_list->setTextElideMode(Qt::ElideRight);
-    sideBody->addWidget(m_list, 1);
-    sidebarLayout->addLayout(sideBody, 1);
+    {
+        QPalette pal = m_list->palette();
+        pal.setColor(QPalette::Base, Theme::Canvas);
+        m_list->setPalette(pal);
+    }
+    sidebarLayout->addWidget(m_list, 1);
+    homeLayout->addWidget(sidebar);
+
+    // Home panel: breadcrumb, filter tabs, search, actions, the notes table.
+    auto *homeMain = makePane(home);
+    Theme::tint(homeMain, Theme::Surface);
+    Theme::roundCorners(homeMain, Theme::Canvas);
+    auto *homeMainLayout = new QVBoxLayout(homeMain);
+    homeMainLayout->setContentsMargins(0, 0, 0, 8);
+    homeMainLayout->setSpacing(0);
+    auto *crumbRow = new QHBoxLayout;
+    crumbRow->setContentsMargins(18, 7, 18, 12);
+    crumbRow->setSpacing(8);
+    auto *crumbRoot = new QLabel(tr("Home"), homeMain);
+    {
+        QPalette pal = crumbRoot->palette();
+        pal.setColor(QPalette::WindowText, Theme::TextMuted);
+        crumbRoot->setPalette(pal);
+    }
+    auto *crumbSep = new QLabel(QStringLiteral("›"), homeMain);
+    crumbSep->setPalette(crumbRoot->palette());
+    m_crumb = new QLabel(tr("All notes"), homeMain);
+    crumbRow->addWidget(crumbRoot);
+    crumbRow->addWidget(crumbSep);
+    crumbRow->addWidget(m_crumb);
+    crumbRow->addStretch(1);
+    // Actions sit on the breadcrumb row and the search on the tabs row, so
+    // Home stays narrow enough for the window to snap to a third/half of
+    // the screen (window managers refuse to snap a wider window).
+    m_deleteButton = ghost(tr("Delete"), homeMain, tr("Delete the selected note"));
+    crumbRow->addWidget(m_deleteButton);
+    m_newButton = new QPushButton(tr("+ New note"), homeMain);
+    m_newButton->setObjectName(QStringLiteral("Primary"));
+    m_newButton->setCursor(Qt::PointingHandCursor);
+    m_newButton->setToolTip(tr("New note (Ctrl+N)"));
+    crumbRow->addWidget(m_newButton);
+    homeMainLayout->addLayout(crumbRow);
+    auto *toolRow = new QHBoxLayout;
+    toolRow->setContentsMargins(16, 4, 16, 12);
+    toolRow->setSpacing(8);
+    m_homeTabs = new SegmentedTabs({tr("All notes"), tr("With sources"), tr("Drafts")}, homeMain);
+    toolRow->addWidget(m_homeTabs);
+    toolRow->addStretch(1);
+    m_search = new QLineEdit(homeMain);
+    m_search->setPlaceholderText(tr("Search notes…"));
+    m_search->setClearButtonEnabled(true);
+    m_search->setMinimumWidth(110);
+    m_search->setMaximumWidth(240);
+    m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_search->setFixedHeight(32);
+    toolRow->addWidget(m_search);
+    homeMainLayout->addLayout(toolRow);
+    m_notesTable = new NotesTable(homeMain);
+    homeMainLayout->addWidget(m_notesTable, 1);
+    homeLayout->addWidget(homeMain, 1);
+    // Narrow window: the sidebar steps aside (the table lists every note).
+    m_homeSidebar = sidebar;
+    home->installEventFilter(this);
+    m_notesTable->activated = [this](const QString &id) {
+        switchToNote(id);
+        showNoteScreen();
+    };
+    m_homeTabs->changed = [this](int index) {
+        static const char *names[] = {"All notes", "With sources", "Drafts"};
+        m_crumb->setText(tr(names[qBound(0, index, 2)]));
+        rebuildRecent();
+    };
 
     // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);
@@ -271,12 +360,14 @@ void MainWindow::buildUi()
     });
     Theme::framePane(m_sources);
     Theme::tint(m_sources, Theme::SourceBg);
+    Theme::roundCorners(m_sources, Theme::Canvas);
     m_sources->hide();
 
     // Editor pane. Keep it wide enough for the Ctrl+K citation picker to fit
     // inside the note pane even when the source pane is wide.
     auto *editor = makePane(splitter);
     Theme::tint(editor, Theme::EditorBg);
+    Theme::roundCorners(editor, Theme::Canvas);
     editor->setMinimumWidth(300); // the toolbar overflows instead of forcing width
     auto *editorLayout = new QVBoxLayout(editor);
     editorLayout->setContentsMargins(0, 0, 0, 0);
@@ -289,7 +380,6 @@ void MainWindow::buildUi()
     m_title->setPlaceholderText(tr("Untitled"));
     QFont titleFont = m_title->font();
     titleFont.setPointSizeF(titleFont.pointSizeF() + 1);
-    titleFont.setBold(true);
     m_title->setFont(titleFont);
     m_title->setFrame(false);
     editorHeader->addWidget(m_title, 1);
@@ -323,16 +413,14 @@ void MainWindow::buildUi()
     footer->addWidget(autosave);
     editorLayout->addLayout(footer);
 
-    splitter->addWidget(sidebar);
     splitter->addWidget(m_sources);
     splitter->addWidget(editor);
     splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 0);
-    splitter->setStretchFactor(2, 1);
-    splitter->setSizes({260, m_sourcePaneWidth, 640});
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({m_sourcePaneWidth, 900});
     connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
         if (m_sources->isVisible()) {
-            const int width = m_splitter->sizes().value(1);
+            const int width = m_splitter->sizes().value(0);
             if (width > 0) {
                 m_sourcePaneWidth = width;
                 m_uiStateTimer->start();
@@ -340,6 +428,7 @@ void MainWindow::buildUi()
         }
     });
 
+    connect(m_homeButton, &QPushButton::clicked, this, &MainWindow::showHome);
     connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
     connect(helpButton, &QPushButton::clicked, this, [this] {
@@ -352,18 +441,28 @@ void MainWindow::buildUi()
 
     setCentralWidget(canvas);
     resize(1360, 860);
+    // The app opens on Home.
+    m_screens->setCurrentWidget(m_homeScreen);
+    m_homeButton->setEnabled(false);
 }
 
 void MainWindow::connectSignals()
 {
     connect(m_search, &QLineEdit::textChanged, this, &MainWindow::refreshList);
+    connect(m_search, &QLineEdit::textChanged, this, [this] { rebuildRecent(); });
     connect(m_list, &QListWidget::currentRowChanged, this, [this] { onSelectionChanged(); });
+    // Picking a note on Home opens it on the note screen.
+    connect(m_list, &QListWidget::itemClicked, this, [this] { showNoteScreen(); });
+    connect(m_list, &QListWidget::itemActivated, this, [this] { showNoteScreen(); });
     connect(m_newButton, &QPushButton::clicked, this, &MainWindow::createNote);
     connect(m_deleteButton, &QPushButton::clicked, this, &MainWindow::deleteCurrentNote);
     connect(m_title, &QLineEdit::textEdited, this, &MainWindow::onEditorChanged);
     connect(m_body, &MarkdownEditor::sourceChanged, this, &MainWindow::onEditorChanged);
     connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::flushPendingSave);
     connect(m_store, &NoteStore::notesChanged, this, &MainWindow::refreshList);
+    connect(m_store, &NoteStore::notesChanged, this, [this] {
+        if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
+    });
     connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
     connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
     connect(m_sources, &SourcePane::quotesPinned, this, &MainWindow::onQuotesPinned);
@@ -419,6 +518,12 @@ void MainWindow::connectSignals()
     newAction->setShortcutContext(Qt::WindowShortcut);
     connect(newAction, &QAction::triggered, this, &MainWindow::createNote);
     addAction(newAction);
+
+    auto *homeAction = new QAction(this);
+    homeAction->setShortcut(QKeySequence(QStringLiteral("Alt+Home")));
+    homeAction->setShortcutContext(Qt::WindowShortcut);
+    connect(homeAction, &QAction::triggered, this, &MainWindow::showHome);
+    addAction(homeAction);
 
     auto *saveAction = new QAction(this);
     saveAction->setShortcut(QKeySequence::Save);
@@ -530,6 +635,7 @@ void MainWindow::connectSignals()
                "  Arrows, Home/End    Move cursor (hold Shift to select)\n"
                "\nNotes\n"
                "  Ctrl+N              New note\n"
+               "  Alt+Home            Home: all notes and recent notes\n"
                "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
                "  Ctrl+F              Find in the note or source (whichever has focus)\n"
                "                      (Enter / Shift+Enter: next / previous)\n"
@@ -687,6 +793,55 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
     updateEditorState();
 }
 
+void MainWindow::showHome()
+{
+    flushPendingSave();
+    rebuildRecent();
+    m_screens->setCurrentWidget(m_homeScreen);
+    m_homeButton->setEnabled(false);
+    m_notesTable->setFocus();
+}
+
+void MainWindow::showNoteScreen()
+{
+    if (m_screens->currentWidget() == m_noteScreen) return;
+    m_screens->setCurrentWidget(m_noteScreen);
+    m_homeButton->setEnabled(true);
+    applySourcePaneWidth();
+    if (!m_title->hasFocus()) m_body->setFocus();
+}
+
+void MainWindow::rebuildRecent()
+{
+    // Home's table: filtered by the tab and the search, newest first. Built
+    // only while Home is shown (or about to be); rows are plain data.
+    const QString filter = m_search->text().trimmed();
+    const int tab = m_homeTabs->current();
+    QVector<NotesTable::Row> rows;
+    rows.reserve(m_store->notes().size());
+    static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
+    int total = 0;
+    for (const Note &note : m_store->notes()) {
+        ++total;
+        const int sources = int(note.documents.size());
+        if ((tab == 1 && sources == 0) || (tab == 2 && sources > 0)) continue;
+        if (!filter.isEmpty() && !note.title.contains(filter, Qt::CaseInsensitive)
+            && !note.body.contains(filter, Qt::CaseInsensitive)) {
+            continue;
+        }
+        QString preview = note.body.left(240);
+        preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(), sources,
+                     note.modified});
+    }
+    std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
+        return a.modified > b.modified;
+    });
+    m_notesTable->setRows(rows);
+    m_notesTable->setCurrentId(m_currentId);
+    m_workspaceCard->setSubtitle(total == 1 ? tr("1 note") : tr("%1 notes").arg(total));
+}
+
 void MainWindow::loadPendingSources()
 {
     // Runs after the switched-to note has painted, or at once when a search
@@ -799,6 +954,7 @@ void MainWindow::createNote()
 
     const Note note = m_store->createNote();
     switchToNote(note.id);
+    showNoteScreen();
     m_title->setFocus();
     m_title->selectAll();
 }
@@ -1284,6 +1440,7 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
     }
     switchToNote(noteId);
     loadPendingSources(); // the hit's source must be loaded before it is shown
+    showNoteScreen();
     if (!path.isEmpty()) {
         const int index = static_cast<int>(m_sources->documents().indexOf(path));
         if (index >= 0) {
@@ -1305,6 +1462,7 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
     }
     switchToNote(hit.noteId);
     loadPendingSources(); // the hit's source must be loaded before it is shown
+    showNoteScreen();
     m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
     m_sources->setFocus();
 }
@@ -1370,7 +1528,7 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
     // Google Docs-style toolbar. Every button edits the Markdown source the
     // same way typing the symbols would, so both ways of writing coexist.
     auto *bar = new QWidget(parent);
-    bar->setObjectName(QStringLiteral("PaneHeader")); // hairline below, like the header
+    bar->setObjectName(QStringLiteral("PaneHeader")); // same shade as the header
     bar->setAttribute(Qt::WA_StyledBackground, true);
     auto *rows = new QVBoxLayout(bar);
     rows->setContentsMargins(8, 4, 8, 4);
@@ -1408,12 +1566,7 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
         auto *holder = new QWidget(bar);
         holder->setFixedSize(9, 18);
         holder->setProperty("_separator", true);
-        auto *line = new QFrame(holder);
-        line->setGeometry(4, 0, 1, 18);
-        line->setAutoFillBackground(true);
-        QPalette pal = line->palette();
-        pal.setColor(QPalette::Window, Theme::Border);
-        line->setPalette(pal);
+        // Space only: groups read by the gap, no divider line.
         row->addWidget(holder);
     };
 
@@ -1455,14 +1608,14 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
     using B = MarkdownEditor::BlockStyle;
     separator();
     add("bold", QStringLiteral("B"), tr("Bold"), QKeySequence(QStringLiteral("Ctrl+B")), true,
-        [](QFont &f) { f.setBold(true); }, [this] { m_body->toggleInline(I::Bold); });
+        [](QFont &f) { Q_UNUSED(f); }, [this] { m_body->toggleInline(I::Bold); });
     add("italic", QStringLiteral("I"), tr("Italic"), QKeySequence(QStringLiteral("Ctrl+I")), true,
-        [](QFont &f) { f.setItalic(true); f.setFamily(QStringLiteral("serif")); },
+        [](QFont &f) { f.setItalic(true); },
         [this] { m_body->toggleInline(I::Italic); });
     add("strike", QStringLiteral("S"), tr("Strikethrough"), QKeySequence(QStringLiteral("Alt+Shift+5")), true,
         [](QFont &f) { f.setStrikeOut(true); }, [this] { m_body->toggleInline(I::Strike); });
     add("code", QStringLiteral("</>"), tr("Inline code"), QKeySequence(QStringLiteral("Ctrl+E")), true,
-        [](QFont &f) { f.setFamily(QFontDatabase::systemFont(QFontDatabase::FixedFont).family()); },
+        [](QFont &f) { f.setFamily(Theme::CodeFamily); },
         [this] { m_body->toggleInline(I::Code); });
     add("link", tr("Link"), tr("Insert link"), QKeySequence(QStringLiteral("Ctrl+Shift+K")), false, nullptr, [this] {
         bool ok = false;
@@ -1831,6 +1984,16 @@ void MainWindow::onSourceChanged(int index)
 
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
+    if (obj == m_homeScreen && event->type() == QEvent::Resize && m_homeSidebar) {
+        // Hide the sidebar under 900 px so Home (and the window) can be
+        // narrow; the notes table still lists every note.
+        const bool wide = static_cast<QResizeEvent *>(event)->size().width() >= 900;
+        if (wide != m_homeSidebar->isVisible()) {
+            m_homeSidebar->setVisible(wide);
+            // Without the sidebar the panel keeps an 8 px frame gap on the left.
+            m_homeScreen->layout()->setContentsMargins(wide ? 0 : 8, 0, 8, 8);
+        }
+    }
     if (obj == m_formatBar && event->type() == QEvent::Resize) {
         layoutFormatBar();
         return false;
@@ -1929,12 +2092,9 @@ void MainWindow::applySourcePaneWidth()
         QTimer::singleShot(0, this, &MainWindow::applySourcePaneWidth);
         return;
     }
-    const QList<int> current = m_splitter->sizes();
-    const int sidebar = qMax(220, current.value(0));
-    const int width = qBound(160, m_sourcePaneWidth,
-                             qMax(160, total - sidebar - 280));
-    const int editor = qMax(280, total - sidebar - width);
-    m_splitter->setSizes({sidebar, width, editor});
+    const int width = qBound(160, m_sourcePaneWidth, qMax(160, total - 280));
+    const int editor = qMax(280, total - width);
+    m_splitter->setSizes({width, editor});
 }
 
 void MainWindow::saveUiState()
@@ -1943,7 +2103,7 @@ void MainWindow::saveUiState()
         return;
     }
     if (m_sources->isVisible()) {
-        const int width = m_splitter->sizes().value(1);
+        const int width = m_splitter->sizes().value(0);
         if (width > 0) {
             m_sourcePaneWidth = width;
         }

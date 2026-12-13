@@ -1,5 +1,7 @@
 #include "windowchrome.h"
 
+#include <QApplication>
+
 #include "theme.h"
 
 #include <QDir>
@@ -244,24 +246,46 @@ public:
 
     bool eventFilter(QObject *, QEvent *event) override
     {
-        if (event->type() == QEvent::MouseButtonDblClick) {
+        // The window manager takes the pointer once a system move starts, so
+        // starting it on press would swallow the second click of a double
+        // click (or tap). Start it only when the held pointer moves.
+        switch (event->type()) {
+        case QEvent::MouseButtonDblClick: {
             auto *mouse = static_cast<QMouseEvent *>(event);
-            if (mouse->button() == Qt::LeftButton) {
-                m_window->isMaximized() ? m_window->showNormal() : m_window->showMaximized();
-                return true;
-            }
-        } else if (event->type() == QEvent::MouseButtonPress) {
-            auto *mouse = static_cast<QMouseEvent *>(event);
-            if (mouse->button() == Qt::LeftButton && m_window->windowHandle()) {
-                m_window->windowHandle()->startSystemMove();
-                return true;
-            }
+            if (mouse->button() != Qt::LeftButton) return false;
+            m_pressed = false;
+            m_window->isMaximized() ? m_window->showNormal() : m_window->showMaximized();
+            return true;
         }
-        return false;
+        case QEvent::MouseButtonPress: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() != Qt::LeftButton) return false;
+            m_pressed = true;
+            m_pressAt = mouse->globalPosition();
+            return true;
+        }
+        case QEvent::MouseMove: {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (!m_pressed || !(mouse->buttons() & Qt::LeftButton)) return false;
+            if ((mouse->globalPosition() - m_pressAt).manhattanLength() < QApplication::startDragDistance()) {
+                return true;
+            }
+            m_pressed = false;
+            if (m_window->windowHandle()) m_window->windowHandle()->startSystemMove();
+            return true;
+        }
+        case QEvent::MouseButtonRelease:
+            m_pressed = false;
+            return false;
+        default:
+            return false;
+        }
     }
 
 private:
     QMainWindow *m_window;
+    bool m_pressed = false;
+    QPointF m_pressAt;
 };
 
 // Invisible strip on a window edge or corner: press to resize there. A few

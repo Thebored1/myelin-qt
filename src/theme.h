@@ -2,42 +2,44 @@
 
 #include <QColor>
 #include <QString>
+#include <QStringList>
 
 class QApplication;
 class QWidget;
 
-// Design tokens: three neutral tones. Pure black frame and top bar, a grey
-// notes pane, and a middle tone for the editor and source cards; neutral
-// white/grey text, a muted slate blue as the one accent.
+// Design tokens: a dark frame (#121212, also the sidebar) holding lighter
+// rounded panels (#1a1a1a); fields and code sit darker inside panels.
+// Radii: panels 10, cards and rows 8, controls 6. Neutral text, a muted
+// slate blue as the one accent.
 namespace Theme {
 
 // Surfaces
-inline const QColor Canvas    {0x00, 0x00, 0x00}; // pure black: frame / gaps between cards
-inline const QColor Surface   {0x14, 0x14, 0x14}; // default card
-inline const QColor Raised    {0x26, 0x26, 0x26}; // inputs, table header, code band
-inline const QColor Hover     {0x2a, 0x2a, 0x2a};
-inline const QColor Selected  {0x30, 0x30, 0x30};
-inline const QColor Border    {0x26, 0x26, 0x26}; // hairline rule
-inline const QColor BorderHi  {0x3a, 0x3a, 0x3a}; // stronger rule
+inline const QColor Canvas    {0x12, 0x12, 0x12}; // frame, gaps, sidebar
+inline const QColor Surface   {0x1a, 0x1a, 0x1a}; // default card
+inline const QColor Raised    {0x14, 0x14, 0x14}; // fields, table header, code band: darker than a panel
+inline const QColor Hover     {0x1f, 0x1f, 0x1f};
+inline const QColor Selected  {0x24, 0x24, 0x24};
+inline const QColor Border    {0x21, 0x21, 0x21}; // hairline rule
+inline const QColor BorderHi  {0x33, 0x33, 0x33}; // stronger rule
 
 // Per-area surfaces: each region gets its own tone so the layout reads at a
 // glance. Set once as the pane's palette (children inherit), so painting
 // costs nothing extra.
-inline const QColor ChromeBg  {0x00, 0x00, 0x00}; // top bar
-inline const QColor SidebarBg {0x1d, 0x1d, 0x1d}; // notes list: the grey
-inline const QColor SourceBg  {0x14, 0x14, 0x14}; // sources: the middle tone
-inline const QColor EditorBg  {0x14, 0x14, 0x14}; // note editor: the middle tone
+inline const QColor ChromeBg  {0x12, 0x12, 0x12}; // top bar
+inline const QColor SidebarBg {0x12, 0x12, 0x12}; // Home sidebar: part of the frame
+inline const QColor SourceBg  {0x1a, 0x1a, 0x1a}; // sources panel
+inline const QColor EditorBg  {0x1a, 0x1a, 0x1a}; // note editor panel
 
 // Text
 inline const QColor Text      {0xf5, 0xf5, 0xf5}; // near white
 inline const QColor TextDim   {0xa3, 0xa3, 0xa3};
 inline const QColor TextMuted {0x73, 0x73, 0x73};
 inline const QColor Sand      {0xad, 0xad, 0xa3}; // warm grey: the quiet second accent
-inline const QColor Ink       {0x00, 0x00, 0x00}; // text on warm grey
+inline const QColor Ink       {0x12, 0x12, 0x12}; // text on warm grey
 // Text on the top bar
 inline const QColor ChromeText    {0xf5, 0xf5, 0xf5};
 inline const QColor ChromeTextDim {0xa3, 0xa3, 0xa3};
-inline const QColor ChromeHover   {0x1d, 0x1d, 0x1d};
+inline const QColor ChromeHover   {0x1f, 0x1f, 0x1f};
 
 // Accents
 inline const QColor Brand     {0x51, 0x64, 0x8a}; // slate blue
@@ -52,19 +54,35 @@ inline const QColor Danger    {0xe0, 0x73, 0x6a};
 inline const QColor Code      {0xc9, 0xc7, 0xba}; // literal values in code: warm grey
 inline const QColor Link      {0x93, 0xa9, 0xd2}; // slate blue, lifted to read on graphite
 
-// Type
-inline const QString UiFamily   = QStringLiteral("Inter");
+// Type: one interface/reading face and one code face, nowhere else.
+// Inter is the interface and note body; JetBrains Mono is code and monospace
+// labels. Liquid sources use the same two faces.
+inline const QString InterfaceFamily = QStringLiteral("Inter");
+inline const QString UiFamily = InterfaceFamily;
+inline const QString NoteFamily = InterfaceFamily;
+// Noto Mono is reserved for small interface chrome: section labels, tabs,
+// table headers, status and shortcut hints. Code uses JetBrains Mono.
+inline const QString InterfaceMonoFamily = QStringLiteral("Noto Mono");
+inline const QString CodeFamily = QStringLiteral("JetBrains Mono");
+inline const QString MonoFamily = InterfaceMonoFamily;
+constexpr qreal InterfacePointSize = 10;
+QStringList noteFamilies(); // {Inter}
+constexpr qreal NotePointSize = 11.5;
 // Reading measure for prose (notes and liquid sources), in pixels.
 inline constexpr qreal ReadingColumnPx = 720;
-inline const QString MonoFamily = QStringLiteral("JetBrains Mono");
 constexpr int UiPixelSize = 13;
 constexpr int UiPointSize = 10; // editor body base
 
 // Radii (px)
-constexpr int RadiusPane = 10;
-constexpr int RadiusCard = 8;
-constexpr int RadiusControl = 6;
-constexpr int RadiusPill = 999;
+constexpr int RadiusPane = 8;
+constexpr int RadiusCard = 6;
+constexpr int RadiusControl = 4;
+constexpr int RadiusPill = 4;
+
+// Round a panel's corners (radius RadiusPane): four tiny antialiased caps
+// in the frame colour sit over the corners, above whatever the panel's
+// children paint. No masks (jagged) and no per-paint clipping.
+void roundCorners(QWidget *panel, const QColor &outside, int radius = RadiusPane);
 
 QString monoStack();
 

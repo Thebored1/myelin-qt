@@ -125,7 +125,8 @@ void FindBar::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen(Theme::BorderHi, 1));
+    p.setPen(Qt::NoPen); // the raised fill is enough against the pane
     p.setBrush(Theme::Raised);
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5),
+                      Theme::RadiusCard, Theme::RadiusCard);
 }

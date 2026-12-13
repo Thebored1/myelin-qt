@@ -62,6 +62,8 @@ qt_add_library(myelin-core STATIC
     src/sourcedock.cpp
     src/findbar.h
     src/findbar.cpp
+    src/homewidgets.h
+    src/homewidgets.cpp
     src/windowchrome.h
     src/windowchrome.cpp
     src/activitybar.cpp
@@ -80,6 +82,15 @@ qt_add_resources(myelin-core "publish"
     BASE resources
     FILES resources/verify.py resources/reader.js resources/reader.html
           resources/harrier-model.json
+)
+
+# Bundled font (SIL Open Font License 1.1): the JetBrains Mono code face.
+# Inter is the single interface/reading face and is taken from the system.
+qt_add_resources(myelin-core "fonts"
+    PREFIX "/fonts"
+    BASE resources/fonts
+    FILES resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-Italic.ttf
+          resources/fonts/JetBrainsMono-Bold.ttf resources/fonts/NotoMono-Regular.ttf
 )
 
 target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR})

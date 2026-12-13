@@ -82,8 +82,15 @@ protected:
     void wheelEvent(QWheelEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void scrollContentsBy(int dx, int dy) override;
 
 private:
+    // Reading position held across a resize drag: the page at the top of
+    // the view and how far into it. Dropped when the reader scrolls.
+    int m_holdPage = -1;
+    qreal m_holdFraction = 0;
+    bool m_holding = false;
     int pageAt(QPointF viewPoint) const;
     // Document-space page rects, rebuilt only when size/zoom/document change.
     void ensureLayout() const;

@@ -3,6 +3,9 @@
 #include "windowchrome.h"
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
+#include <QVBoxLayout>
+#include <QHBoxLayout>
+#include <QMainWindow>
 #include <QFontMetricsF>
 #include <QMouseEvent>
 #include <QScrollBar>
@@ -262,4 +265,33 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
      ok = b.style()!=Qt::NoBrush && b.color()==n.palette().color(QPalette::AlternateBase); }
    if(!ok) fails++;
    printf("%s fenced code block keeps its background band\n", ok?"ok  ":"FAIL"); }
+ // Double-click on the title bar maximises and restores: a press must not
+ // hand the pointer to the window manager before the second click.
+ { QMainWindow win; auto *central=new QWidget(&win); auto *col=new QVBoxLayout(central);
+   auto *bar=new QWidget(central); bar->setFixedHeight(40); auto *row=new QHBoxLayout(bar);
+   col->addWidget(bar); col->addStretch(1); win.setCentralWidget(central);
+   WindowChrome::install(&win, bar, row); win.resize(800,500); win.show(); QApplication::processEvents();
+   const QPoint at(300,20);
+   auto send=[&](QEvent::Type t){ QMouseEvent ev(t, QPointF(at), bar->mapToGlobal(QPointF(at)), Qt::LeftButton,
+       t==QEvent::MouseButtonRelease?Qt::NoButton:Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(bar,&ev); };
+   auto dbl=[&]{ send(QEvent::MouseButtonPress); send(QEvent::MouseButtonRelease); send(QEvent::MouseButtonDblClick); send(QEvent::MouseButtonRelease); QApplication::processEvents(); };
+   dbl(); const bool max=win.isMaximized(); dbl(); const bool back=!win.isMaximized();
+   const bool ok=max&&back; if(!ok) fails++;
+   printf("%s title bar double-click maximises and restores (%d %d)\n", ok?"ok  ":"FAIL", max, back); }
+ // The placeholder is drawn where the caret starts: inside the centred
+ // reading column, not at the frame's left edge.
+ { MarkdownEditor n; n.resize(900,500); n.show(); n.setMarkdownSource("H"); QApplication::processEvents();
+   const QImage typed=n.grab().toImage();
+   n.setMarkdownSource(""); n.setPlaceholderText("H"); QApplication::processEvents();
+   const QImage hint=n.grab().toImage();
+   auto ink=[&](const QImage &img, bool placeholder){ QRect box; int x0=img.width(),y0=img.height(),x1=-1,y1=-1;
+     for(int y=0;y<img.height();++y) for(int x=0;x<img.width();++x){ const QColor c=img.pixelColor(x,y);
+       const bool hit=placeholder ? (qAbs(c.red()-c.green())<4&&qAbs(c.green()-c.blue())<4&&c.red()>=95&&c.red()<=160)
+                                  : (c.red()>200&&c.green()>200&&c.blue()>200);
+       if(hit){x0=qMin(x0,x);y0=qMin(y0,y);x1=qMax(x1,x);y1=qMax(y1,y);} }
+     if(x1>=0) box=QRect(QPoint(x0,y0),QPoint(x1,y1)); return box; };
+   const QRect t=ink(typed,false), h=ink(hint,true);
+   const bool ok=!t.isNull() && !h.isNull() && qAbs(t.x()-h.x())<=2 && qAbs(t.y()-h.y())<=2;
+   if(!ok) fails++;
+   printf("%s placeholder starts at the writing position (%d,%d vs %d,%d)\n", ok?"ok  ":"FAIL", h.x(),h.y(),t.x(),t.y()); }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }
