@@ -12,6 +12,7 @@
 
 #include "anchor.h"
 #include "sourceblock.h"
+#include "sourcemark.h"
 
 class LiquidView;
 class SourceDock;
@@ -48,6 +49,10 @@ public:
     void setKnownAnchors(const QVector<Anchor> &anchors);
     // Background: delete superseded blocks no anchor in `referenced` uses.
     void pruneBlocks(const QSet<QByteArray> &referenced);
+    // Background GC: drop blocks and marks for documents no longer reachable
+    // from the current notes/documents.
+    void pruneOrphanedContent(const QVector<QString> &liveSourcePaths,
+                              const QVector<QByteArray> &keepDocs);
     // Background: find the block of anchors pinned before blocks existed.
     void assignBlocks(const QVector<BlockAssignment> &assignments);
     // Short labels ("arXiv 2301.01234") shown in tab tooltips.
@@ -75,8 +80,8 @@ public:
 
     // Ctrl+F in the shown source (PDF, liquid or text view). direction 0 =
     // new query (first match from the current page / view), 1 / -1 = next
-    // / previous. PDF pages are scanned in small slices off the input path
-    // (page text cached per document), so typing never waits for a scan.
+    // / previous. PDF pages and text sources are scanned on the worker
+    // thread, so typing never waits for a scan.
     void find(const QString &query, int direction);
     void clearFind();
     // The widget the find bar floats over (the views, below the header).
@@ -84,6 +89,10 @@ public:
     QString selectedTextForFind() const;
     void clearTransientHighlightUnlessInside(QWidget *clicked);
     ResolveResult resolveAnchor(const Anchor &anchor);
+    void saveSourceView();
+    void restoreSourceView();
+    void exportPdf();
+    bool exportPdfTo(const QString &path, QString *error = nullptr);
     void setLiquidMode(bool enabled);
     bool liquidMode() const { return m_liquidMode; }
 
@@ -108,6 +117,7 @@ signals:
     void findCount(int current, int total, bool searching);
     void addArxivRequested();
     void addDoiRequested();
+    void findRequested();
     // The pane hides itself when the note has no sources.
     void hasDocumentsChanged(bool hasDocuments);
 
@@ -117,6 +127,7 @@ private slots:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
     QVector<QString> m_paths;
@@ -150,6 +161,9 @@ private:
     QVector<FindHit> m_findHits;
     int m_findIndex = -1;
     int m_findStartPage = 0;
+    int m_findStartOffset = 0;
+    bool m_findTextMode = false;
+    QString m_findPath;
     bool m_findSearching = false;
     quint64 m_findSerial = 0;
     std::shared_ptr<std::atomic<quint64>> m_findLatest = std::make_shared<std::atomic<quint64>>(0);
@@ -180,6 +194,61 @@ private:
     bool m_paragraphHighlightActive = false;
     LiquidView *m_liquidView = nullptr;
     SourceBlockIndex *m_blockIndex = nullptr;
+    SourceMarkStore *m_markStore = nullptr;
+    QString m_markStorePath;
+    QByteArray m_markSha;
+    QWidget *m_pdfTools = nullptr;
+    QLabel *m_pageLabel = nullptr;
+    QPushButton *m_pagePrev = nullptr;
+    QPushButton *m_pageNext = nullptr;
+    QPushButton *m_zoomOut = nullptr;
+    QPushButton *m_zoomIn = nullptr;
+    QPushButton *m_fitWidth = nullptr;
+    QPushButton *m_markupButton = nullptr;
+    QPushButton *m_undoButton = nullptr;
+    QPushButton *m_redoButton = nullptr;
+    QPushButton *m_deleteMarkButton = nullptr;
+    QPushButton *m_zoomRegionButton = nullptr;
+    QPushButton *m_cropButton = nullptr;
+    QPushButton *m_saveRegionButton = nullptr;
+    QPushButton *m_colorButton = nullptr;
+    QWidget *m_navigator = nullptr;
+    class QTabWidget *m_navTabs = nullptr;
+    class QListWidget *m_thumbnails = nullptr;
+    class QTreeView *m_outline = nullptr;
+    class QPdfBookmarkModel *m_bookmarkModel = nullptr;
+    class QPdfPageRenderer *m_thumbRenderer = nullptr;
+    QHash<quint64, int> m_thumbRequests;
+    QPushButton *m_navigatorButton = nullptr;
+    // Toolbar groups collapse into a "⋯" line when the pane is narrow, the
+    // same way the note format bar does.
+    QWidget *m_readToolRow = nullptr;
+    QWidget *m_readToolOverflow = nullptr;
+    QPushButton *m_readToolMore = nullptr;
+    QVector<QWidget *> m_readToolItems;
+    int m_readToolLayoutWidth = -1;
+    QWidget *m_markToolRow = nullptr;
+    QWidget *m_markToolOverflow = nullptr;
+    QPushButton *m_markToolMore = nullptr;
+    QVector<QWidget *> m_markToolItems;
+    int m_markToolLayoutWidth = -1;
+    int m_regionPage = -1;
+    QRectF m_regionRect;
+    void updateNavigator();
+    void layoutSourceTools();
+    class QButtonGroup *m_toolGroup = nullptr;
+    class QSpinBox *m_widthSpin = nullptr;
+    QTimer *m_viewSaveTimer = nullptr;
+    bool m_restoringView = false;
+    void loadSourceMarks();
+    void saveSourceMarks();
+    // Persist the current PDF's page/zoom/markup before the source list or
+    // current index changes; cancels the debounce timer so it can never fire
+    // against the next source.
+    void persistCurrentView();
+    void applyLiquidState(bool enabled);
+    void updatePageLabel();
+    void updateMarkButtons();
     QPushButton *m_liquidButton = nullptr;
     bool m_liquidMode = false;
     QString m_blockPath;

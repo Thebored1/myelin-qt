@@ -1091,6 +1091,7 @@ void MarkdownEditor::insertMarkdownAtCursor(const QString &markdown)
     m_rawFirstLine = -1;
     m_rawLastLine = -1;
     openRegionForLine(line, column + int(markdown.size()));
+    emit sourceEdited(-1, 0, 0);
     emit sourceChanged();
 }
 
@@ -1980,6 +1981,7 @@ void MarkdownEditor::applyDocumentChange(int position, int charsRemoved, int cha
             }
         }
 
+        emit sourceEdited(sourcePosition, charsRemoved, int(added.size()));
         emit sourceChanged();
         return;
     }
@@ -2021,11 +2023,14 @@ void MarkdownEditor::applyDocumentChange(int position, int charsRemoved, int cha
         m_rebuilding = true;
         rebuild();
         m_rebuilding = false;
+        emit sourceEdited(-1, 0, 0);
         emit sourceChanged();
         return;
     }
-    m_source.replace(sourceStart + (position - rawDocStart), charsRemoved, added);
+    const int sourcePosition = sourceStart + (position - rawDocStart);
+    m_source.replace(sourcePosition, charsRemoved, added);
     m_rawDocEnd += charsAdded - charsRemoved;
+    emit sourceEdited(sourcePosition, charsRemoved, int(added.size()));
     emit sourceChanged();
 }
 
@@ -2133,6 +2138,8 @@ void MarkdownEditor::mergeWithPreviousLine()
     m_rawFirstLine = -1;
     m_rawLastLine = -1;
     openRegionForLine(joinLine, previousLength);
+    emit sourceEdited(-1, 0, 0);
+    emit sourceChanged();
 }
 
 void MarkdownEditor::mergeWithNextLine()
@@ -2150,6 +2157,8 @@ void MarkdownEditor::mergeWithNextLine()
     m_rawFirstLine = -1;
     m_rawLastLine = -1;
     openRegionForLine(line, joinColumn);
+    emit sourceEdited(-1, 0, 0);
+    emit sourceChanged();
 }
 
 bool MarkdownEditor::isEditKey(QKeyEvent *event) const
@@ -2216,6 +2225,8 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event)
             m_rawLastLine = snapshot.line;
             rebuild();
             placeCursor(snapshot.line, snapshot.column);
+            emit sourceEdited(-1, 0, 0);
+            emit sourceChanged();
         }
         event->accept();
         return;
@@ -2233,6 +2244,8 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event)
             m_rawLastLine = snapshot.line;
             rebuild();
             placeCursor(snapshot.line, snapshot.column);
+            emit sourceEdited(-1, 0, 0);
+            emit sourceChanged();
         }
         event->accept();
         return;
@@ -2629,6 +2642,7 @@ void MarkdownEditor::commitFormatting(const QString &source, int selectFrom, int
         cursor.setPosition(documentPosition(line2, col2), QTextCursor::KeepAnchor);
     }
     setTextCursor(cursor);
+    emit sourceEdited(-1, 0, 0);
     emit sourceChanged();
     emit formatStateChanged();
 }

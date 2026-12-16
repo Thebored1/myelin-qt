@@ -71,6 +71,10 @@ public:
 
 signals:
     void sourceChanged();
+    // Precise source edit (typing in the raw line or a table cell), so
+    // listeners such as anchor reference tracking never rescan the whole
+    // note on a keystroke. A negative start means "unknown/full change".
+    void sourceEdited(int sourcePosition, int removedLength, int addedLength);
     void formatStateChanged();
 
 protected:

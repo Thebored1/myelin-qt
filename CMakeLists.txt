@@ -37,10 +37,14 @@ qt_add_library(myelin-core STATIC
     src/note.cpp
     src/notestore.h
     src/notestore.cpp
+    src/documentstore.h
+    src/documentstore.cpp
     src/sourcepane.h
     src/sourcepane.cpp
     src/pdfselectionview.h
     src/pdfselectionview.cpp
+    src/sourcemark.h
+    src/sourcemark.cpp
     src/modelmanifest.h
     src/modelmanifest.cpp
     src/paragraphsplit.h

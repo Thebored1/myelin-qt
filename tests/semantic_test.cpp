@@ -1,4 +1,5 @@
 #include "anchor.h"
+#include "documentstore.h"
 #include "exporter.h"
 #include "note.h"
 #include "markdowneditor.h"
@@ -7,6 +8,7 @@
 #include "paragraphsplit.h"
 #include "pdfiumlib.h"
 #include "sourceblock.h"
+#include "sourcemark.h"
 
 #include <QDir>
 #include <QFile>
@@ -40,6 +42,8 @@ static void check(bool condition, const char *what)
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
+    QTemporaryDir appData; // documents live under AppDataLocation
+    qputenv("XDG_DATA_HOME", appData.path().toUtf8());
     QApplication app(argc, argv);
 
     // The package pin: a model with different bytes must never load.
@@ -299,6 +303,24 @@ int main(int argc, char **argv)
         check(store.blockById(v5.id, &old), "active block is kept");
         check(store.activeIds(docSha) == QVector<QByteArray>{v5.id}, "activeIds lists the active set");
         check(store.pruneSuperseded({}, &storeError) == 1, "dropping the anchor frees its block");
+
+        const QByteArray otherDocSha(32, 'Y');
+        SourceBlock otherDoc = v5;
+        otherDoc.docSha256 = otherDocSha;
+        otherDoc.id = SourceBlockRules::makeTextId(otherDocSha, 0, box,
+                                                   QStringLiteral("other doc block"), 5);
+        otherDoc.text = QStringLiteral("other doc block");
+        check(store.ingest(otherDocSha, QStringLiteral("text"), 5, {otherDoc}, &storeError),
+              "second document ingests");
+        int removedBlocks = 0;
+        check(store.pruneDocumentsExcept({docSha}, &removedBlocks, &storeError)
+                  && removedBlocks == 1
+                  && store.activeBlocks(otherDocSha, QStringLiteral("text")).isEmpty()
+                  && store.activeBlocks(docSha, QStringLiteral("text")).size() == 1,
+              "orphan document blocks and rows are pruned");
+        check(store.ingest(otherDocSha, QStringLiteral("text"), 5, {otherDoc}, &storeError)
+                  && store.activeBlocks(otherDocSha, QStringLiteral("text")).size() == 1,
+              "a pruned document can be ingested again");
     }
 
     // Tables that fill a page: three booktabs rules spanning most of the
@@ -354,6 +376,44 @@ int main(int argc, char **argv)
             if (block.recipe == QLatin1String("visual")) ++proseVisuals;
         }
         check(proseVisuals == 0, "prose boxed by rules stays text");
+    }
+
+    // Source marks are page-space annotations in their own store, keyed by
+    // doc_sha; they never modify the PDF.
+    {
+        QTemporaryDir dir;
+        SourceMarkStore marks(dir.filePath(QStringLiteral("marks.sqlite")));
+        QString markError;
+        check(marks.open(&markError), "source mark store opens");
+        SourceMark mark;
+        mark.id = QStringLiteral("mark-1");
+        mark.docSha256 = docSha;
+        mark.page = 2;
+        mark.kind = SourceMarkKind::Box;
+        mark.rect = QRectF(10, 20, 100, 60);
+        mark.color = QColor(255, 120, 40);
+        mark.width = 3.5;
+        mark.created = mark.modified = QDateTime::currentDateTime();
+        check(mark.isValid(), "source mark is valid");
+        check(marks.replaceAll(docSha, {mark}, &markError), "source marks save");
+        const QVector<SourceMark> loaded = marks.load(docSha);
+        check(loaded.size() == 1 && loaded.first().kind == SourceMarkKind::Box
+                  && qAbs(loaded.first().rect.width() - 100) < 0.01
+                  && loaded.first().page == 2,
+              "source marks round-trip");
+        const QByteArray otherSha(32, 'Z');
+        SourceMark other = mark;
+        other.id = QStringLiteral("mark-2");
+        other.docSha256 = otherSha;
+        other.page = 0;
+        check(marks.replaceAll(otherSha, {other}, &markError), "second document marks save");
+        int removedMarks = 0;
+        check(marks.pruneDocumentsExcept({docSha}, &removedMarks, &markError)
+                  && removedMarks == 1 && marks.load(otherSha).isEmpty()
+                  && marks.load(docSha).size() == 1,
+              "orphan marks are pruned, live marks stay");
+        check(marks.replaceAll(docSha, {}, &markError) && marks.load(docSha).isEmpty(),
+              "source marks can be cleared");
     }
 
     // PDF extraction, pdfplumber-style through pdfium: a two-column page with
@@ -541,6 +601,43 @@ int main(int argc, char **argv)
                 }
             }
         }
+    }
+
+    // Documents are independent work, stored and reopened like notes.
+    {
+        const QString sourcePath = appData.filePath(QStringLiteral("paper.txt"));
+        {
+            QFile source(sourcePath);
+            check(source.open(QIODevice::WriteOnly), "document test source is writable");
+            source.write("A source document kept on its own.\n");
+        }
+        DocumentStore store;
+        QString error;
+        const SourceDocument document = store.createFromFile(sourcePath, &error);
+        check(!document.id.isEmpty(), "a document is created independently of any note");
+        check(document.title == QStringLiteral("paper"), "its title comes from the file");
+        check(QFileInfo(document.path).absolutePath().startsWith(store.documentsDirectory()),
+              "it keeps a private copy under documents/");
+        QFile copy(document.path);
+        check(copy.open(QIODevice::ReadOnly)
+                  && copy.readAll() == QByteArray("A source document kept on its own.\n"),
+              "the private copy holds the source bytes");
+
+        DocumentStore reopened;
+        const SourceDocument *loaded = reopened.document(document.id);
+        check(loaded != nullptr && loaded->path == document.path
+                  && loaded->title == document.title,
+              "documents persist and reload without a note");
+
+        check(store.remove(document.id), "a document can be removed");
+        check(store.document(document.id) == nullptr
+                  && !QFileInfo::exists(document.path),
+              "removing a document removes its copy");
+
+        error.clear();
+        const SourceDocument missing = store.createFromFile(
+            appData.filePath(QStringLiteral("missing.txt")), &error);
+        check(missing.id.isEmpty() && !error.isEmpty(), "a missing file is refused");
     }
 
     std::printf("%s (%d failures)\n", failures ? "semantic tests FAILED" : "semantic tests ok",

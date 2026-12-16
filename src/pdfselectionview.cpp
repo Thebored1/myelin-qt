@@ -6,13 +6,17 @@
 #include <QApplication>
 #include <QFile>
 #include <QClipboard>
+#include <QInputDialog>
+#include <QUuid>
 #include <QContextMenuEvent>
 #include <QDateTime>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QLineF>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPdfDocument>
 #include <QPdfPageNavigator>
 #include <QScreen>
@@ -75,6 +79,13 @@ PdfSelectionView::PdfSelectionView(QWidget *parent)
         clearSelection();
         clearHighlight();
         m_marks.clear();
+        m_annotations.clear();
+        m_annotationsByPage.clear();
+        m_undo.clear();
+        m_redo.clear();
+        m_selectedMark = -1;
+        m_drawingMark = false;
+        m_markDragging = false;
         m_holdPage = -1;
     });
 }
@@ -97,6 +108,264 @@ void PdfSelectionView::setTransientClearedCallback(std::function<void()> callbac
 void PdfSelectionView::setParagraphCallback(ParagraphCallback callback)
 {
     m_paragraph = std::move(callback);
+}
+
+void PdfSelectionView::setTool(Tool tool)
+{
+    if (m_tool == tool) return;
+    m_tool = tool;
+    m_drawingMark = false;
+    m_markDragging = false;
+    m_draftMark = SourceMark();
+    m_regionRect = QRectF();
+    m_regionPage = -1;
+    updateToolCursor();
+    viewport()->update();
+}
+
+void PdfSelectionView::updateToolCursor()
+{
+    viewport()->setCursor(m_tool == Tool::Text ? Qt::IBeamCursor
+                          : m_tool == Tool::Select ? Qt::ArrowCursor
+                          : m_tool == Tool::Pan ? Qt::OpenHandCursor
+                                               : Qt::CrossCursor);
+}
+
+void PdfSelectionView::setMarkColor(const QColor &color)
+{
+    if (!color.isValid()) return;
+    m_markColor = color;
+    if (m_selectedMark >= 0 && m_selectedMark < m_annotations.size()) {
+        pushAnnotationHistory();
+        m_annotations[m_selectedMark].color = color;
+        m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
+        commitAnnotations();
+    }
+}
+
+void PdfSelectionView::setMarkWidth(qreal width)
+{
+    m_markWidth = qBound<qreal>(0.5, width, 24.0);
+    if (m_selectedMark >= 0 && m_selectedMark < m_annotations.size()) {
+        pushAnnotationHistory();
+        m_annotations[m_selectedMark].width = m_markWidth;
+        m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
+        commitAnnotations();
+    }
+}
+
+void PdfSelectionView::setDocumentSha(const QByteArray &sha)
+{
+    if (m_docSha == sha) return;
+    m_docSha = sha;
+    m_selectionCacheKey = QString::fromLatin1(sha.toHex());
+    m_annotations.clear();
+    m_annotationsByPage.clear();
+    m_undo.clear();
+    m_redo.clear();
+    m_selectedMark = -1;
+    viewport()->update();
+}
+
+void PdfSelectionView::setAnnotations(const QVector<SourceMark> &marks)
+{
+    m_annotations = marks;
+    for (SourceMark &mark : m_annotations) {
+        if (mark.docSha256.isEmpty()) mark.docSha256 = m_docSha;
+    }
+    m_undo.clear();
+    m_redo.clear();
+    m_selectedMark = -1;
+    rebuildAnnotationIndex();
+    viewport()->update();
+}
+
+void PdfSelectionView::addAnnotation(const SourceMark &mark)
+{
+    if (!mark.isValid()) return;
+    pushAnnotationHistory();
+    m_annotations.append(mark);
+    m_selectedMark = int(m_annotations.size()) - 1;
+    commitAnnotations();
+}
+
+void PdfSelectionView::setAnnotationsChangedCallback(std::function<void()> callback)
+{
+    m_annotationsChanged = std::move(callback);
+}
+
+void PdfSelectionView::setSelectionChangedCallback(std::function<void()> callback)
+{
+    m_selectionChanged = std::move(callback);
+}
+
+void PdfSelectionView::setRegionSelectedCallback(
+    std::function<void(int, const QRectF &)> callback)
+{
+    m_regionSelected = std::move(callback);
+}
+
+void PdfSelectionView::setMarkupVisible(bool visible)
+{
+    m_markupVisible = visible;
+    viewport()->update();
+}
+
+void PdfSelectionView::zoomToRect(int page, const QRectF &rect)
+{
+    if (!document() || page < 0 || page >= document()->pageCount()
+        || rect.width() <= 1 || rect.height() <= 1) {
+        return;
+    }
+    const QRectF pageBounds = pageRect(page);
+    const QSizeF points = document()->pagePointSize(page);
+    if (pageBounds.isEmpty() || points.isEmpty()) return;
+    const qreal current = pageBounds.width() / points.width();
+    const qreal desired = (viewport()->width() * 0.92) / rect.width();
+    if (current > 0 && desired > 0) zoomBy(desired / current);
+    if (QPdfPageNavigator *navigator = pageNavigator()) {
+        navigator->jump(page, rect.topLeft());
+    }
+}
+
+void PdfSelectionView::pushAnnotationHistory()
+{
+    m_undo.append(m_annotations);
+    if (m_undo.size() > 100) m_undo.removeFirst();
+    m_redo.clear();
+}
+
+void PdfSelectionView::commitAnnotations()
+{
+    rebuildAnnotationIndex();
+    viewport()->update();
+    if (m_annotationsChanged) m_annotationsChanged();
+}
+
+void PdfSelectionView::rebuildAnnotationIndex()
+{
+    m_annotationsByPage.clear();
+    for (int i = 0; i < m_annotations.size(); ++i) {
+        const int page = m_annotations.at(i).page;
+        if (page >= 0) m_annotationsByPage[page].append(i);
+    }
+}
+
+void PdfSelectionView::deleteSelectedMark()
+{
+    if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
+    pushAnnotationHistory();
+    m_annotations.removeAt(m_selectedMark);
+    m_selectedMark = -1;
+    m_activeHandle = -1;
+    if (m_selectionChanged) m_selectionChanged();
+    commitAnnotations();
+}
+
+void PdfSelectionView::setSelectedMarkColor(const QColor &color)
+{
+    if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
+    if (!color.isValid()) return;
+    pushAnnotationHistory();
+    m_annotations[m_selectedMark].color = color;
+    m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
+    commitAnnotations();
+}
+
+void PdfSelectionView::setSelectedMarkWidth(qreal width)
+{
+    if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
+    pushAnnotationHistory();
+    m_annotations[m_selectedMark].width = qBound<qreal>(0.5, width, 24.0);
+    m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
+    commitAnnotations();
+}
+
+void PdfSelectionView::undo()
+{
+    if (m_undo.isEmpty()) return;
+    m_redo.append(m_annotations);
+    m_annotations = m_undo.takeLast();
+    m_selectedMark = -1;
+    m_activeHandle = -1;
+    commitAnnotations();
+}
+
+void PdfSelectionView::redo()
+{
+    if (m_redo.isEmpty()) return;
+    m_undo.append(m_annotations);
+    m_annotations = m_redo.takeLast();
+    m_selectedMark = -1;
+    m_activeHandle = -1;
+    commitAnnotations();
+}
+
+QTransform PdfSelectionView::pageTransform(int page) const
+{
+    const QRectF rect = pageRect(page);
+    const QSizeF points = document() ? document()->pagePointSize(page) : QSizeF();
+    QTransform transform;
+    if (rect.isEmpty() || points.isEmpty()) return transform;
+    transform.translate(rect.left(), rect.top());
+    transform.scale(rect.width() / points.width(), rect.height() / points.height());
+    return transform;
+}
+
+int PdfSelectionView::annotationAt(int page, QPointF point) const
+{
+    auto distance = [](const QPointF &p, const QPointF &a, const QPointF &b) {
+        const QPointF ab = b - a;
+        const qreal length = ab.x() * ab.x() + ab.y() * ab.y();
+        if (length <= 0) return QLineF(p, a).length();
+        const qreal t = qBound<qreal>(0, QPointF::dotProduct(p - a, ab) / length, 1);
+        return QLineF(p, a + t * ab).length();
+    };
+    const QVector<int> indices = m_annotationsByPage.value(page);
+    for (int k = indices.size() - 1; k >= 0; --k) {
+        const int i = indices.at(k);
+        const SourceMark &mark = m_annotations.at(i);
+        const qreal tolerance = qMax<qreal>(5, mark.width + 3);
+        switch (mark.kind) {
+        case SourceMarkKind::Highlight:
+        case SourceMarkKind::Label:
+        case SourceMarkKind::Box:
+        case SourceMarkKind::Ellipse:
+        case SourceMarkKind::Region:
+            if (mark.bounds().adjusted(-tolerance, -tolerance, tolerance, tolerance)
+                    .contains(point)) {
+                return i;
+            }
+            break;
+        case SourceMarkKind::Ink:
+        case SourceMarkKind::Line:
+        case SourceMarkKind::Arrow:
+            for (int k = 1; k < mark.points.size(); ++k) {
+                if (distance(point, mark.points.at(k - 1), mark.points.at(k)) <= tolerance) {
+                    return i;
+                }
+            }
+            break;
+        }
+    }
+    return -1;
+}
+
+int PdfSelectionView::handleAt(const SourceMark &mark, QPointF point) const
+{
+    if (mark.kind == SourceMarkKind::Line || mark.kind == SourceMarkKind::Arrow) {
+        if (mark.points.size() < 2) return -1;
+        const qreal tolerance = 8;
+        if (QLineF(point, mark.points.first()).length() <= tolerance) return 0;
+        if (QLineF(point, mark.points.last()).length() <= tolerance) return 1;
+        return -1;
+    }
+    const QRectF b = mark.bounds();
+    const QPointF corners[] = {b.topLeft(), b.topRight(), b.bottomRight(), b.bottomLeft()};
+    for (int i = 0; i < 4; ++i) {
+        if (QLineF(point, corners[i]).length() <= 8) return i;
+    }
+    return -1;
 }
 
 void PdfSelectionView::ensureLayout() const
@@ -396,6 +665,145 @@ void PdfSelectionView::paintSelection(QPainter &painter, int page,
     }
 }
 
+void PdfSelectionView::drawArrowHead(QPainter &painter, const QPointF &from,
+                                     const QPointF &to, qreal width) const
+{
+    const QLineF line(from, to);
+    if (line.length() <= 0.1) return;
+    const qreal angle = std::atan2(-line.dy(), line.dx());
+    const qreal size = qMax<qreal>(8, width * 3.5);
+    const QPointF a = to - QPointF(std::cos(angle - M_PI / 7) * size,
+                                   -std::sin(angle - M_PI / 7) * size);
+    const QPointF b = to - QPointF(std::cos(angle + M_PI / 7) * size,
+                                   -std::sin(angle + M_PI / 7) * size);
+    painter.drawLine(to, a);
+    painter.drawLine(to, b);
+}
+
+void PdfSelectionView::paintAnnotations(QPainter &painter)
+{
+    if (!m_markupVisible || !document()) return;
+    const QRect visible = viewport()->rect();
+    const QColor selectionColor = palette().color(QPalette::Highlight);
+
+    auto drawOne = [&](const SourceMark &mark, bool draft) {
+        if (mark.page < 0 || mark.page >= document()->pageCount()) return;
+        const QRectF page = pageRect(mark.page);
+        if (!page.intersects(visible)) return;
+        if (mark.kind == SourceMarkKind::Highlight) {
+            if (mark.end <= mark.start) return;
+            const auto selection = selectionAt(mark.page, mark.start, mark.end - mark.start);
+            if (!selection || !selection->isValid()) return;
+            QColor color = mark.color;
+            color.setAlpha(draft ? 70 : 100);
+            const auto previous = painter.compositionMode();
+            painter.setCompositionMode(QPainter::CompositionMode_Multiply);
+            paintSelection(painter, mark.page, *selection, color);
+            painter.setCompositionMode(previous);
+            return;
+        }
+
+        painter.save();
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.setTransform(pageTransform(mark.page));
+        QPen pen(mark.color, mark.width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        if (draft) pen.setStyle(Qt::DashLine);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        switch (mark.kind) {
+        case SourceMarkKind::Ink: {
+            if (mark.points.size() >= 2) {
+                QPainterPath path(mark.points.first());
+                for (int i = 1; i < mark.points.size(); ++i) path.lineTo(mark.points.at(i));
+                painter.drawPath(path);
+            }
+            break;
+        }
+        case SourceMarkKind::Label: {
+            QColor fill = mark.color;
+            fill.setAlpha(220);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(fill);
+            painter.drawRoundedRect(mark.rect, 3, 3);
+            QFont font = painter.font();
+            font.setPixelSize(11);
+            painter.setFont(font);
+            painter.setPen(Qt::white);
+            painter.drawText(mark.rect.adjusted(4, 2, -4, -2),
+                             Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignVCenter, mark.text);
+            break;
+        }
+        case SourceMarkKind::Box:
+            painter.drawRect(mark.rect);
+            break;
+        case SourceMarkKind::Ellipse:
+            painter.drawEllipse(mark.rect);
+            break;
+        case SourceMarkKind::Line:
+        case SourceMarkKind::Arrow:
+            if (mark.points.size() >= 2) {
+                const QPointF from = mark.points.first();
+                const QPointF to = mark.points.last();
+                painter.drawLine(from, to);
+                if (mark.kind == SourceMarkKind::Arrow) drawArrowHead(painter, from, to, mark.width);
+            }
+            break;
+        case SourceMarkKind::Region:
+            painter.drawRect(mark.rect);
+            break;
+        default:
+            break;
+        }
+        painter.restore();
+    };
+
+    const int pageCount = document()->pageCount();
+    for (auto it = m_annotationsByPage.cbegin(); it != m_annotationsByPage.cend(); ++it) {
+        const int page = it.key();
+        if (page < 0 || page >= pageCount || !pageRect(page).intersects(visible)) continue;
+        for (int index : it.value()) drawOne(m_annotations.at(index), false);
+    }
+    if (m_drawingMark) drawOne(m_draftMark, true);
+
+    if (m_regionRect.isValid() && m_regionPage >= 0) {
+        painter.save();
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.setTransform(pageTransform(m_regionPage));
+        QPen pen(Theme::Text, 1.5, Qt::DashLine);
+        painter.setPen(pen);
+        QColor fill = Theme::Violet;
+        fill.setAlpha(35);
+        painter.setBrush(fill);
+        painter.drawRect(m_regionRect);
+        painter.restore();
+    }
+
+    if (m_selectedMark >= 0 && m_selectedMark < m_annotations.size()) {
+        const SourceMark &mark = m_annotations.at(m_selectedMark);
+        painter.save();
+        painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        painter.setTransform(pageTransform(mark.page));
+        const QRectF b = mark.bounds();
+        QPen pen(Theme::Text, 1, Qt::DashLine);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(b);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(Theme::Text);
+        if (mark.kind == SourceMarkKind::Line || mark.kind == SourceMarkKind::Arrow) {
+            for (const QPointF &p : mark.points) {
+                painter.drawRect(QRectF(p.x() - 3, p.y() - 3, 6, 6));
+            }
+        } else {
+            const QPointF corners[] = {b.topLeft(), b.topRight(), b.bottomRight(), b.bottomLeft()};
+            for (const QPointF &p : corners) {
+                painter.drawRect(QRectF(p.x() - 3, p.y() - 3, 6, 6));
+            }
+        }
+        painter.restore();
+    }
+}
+
 void PdfSelectionView::paintEvent(QPaintEvent *event)
 {
     QPdfView::paintEvent(event);
@@ -417,6 +825,7 @@ void PdfSelectionView::paintEvent(QPaintEvent *event)
             paintSelection(painter, mark.page, *mark.selection, mark.color);
         }
     }
+    paintAnnotations(painter);
     if (m_highlightPage >= 0 && m_highlight && m_highlight->isValid()) {
         paintSelection(painter, m_highlightPage, *m_highlight, m_highlightColor);
     }
@@ -652,6 +1061,100 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
     setFocus(Qt::MouseFocusReason);
 
     const int page = pageAt(event->position());
+    if (m_tool == Tool::Pan) {
+        m_panning = true;
+        m_panPress = event->position();
+        m_panScroll = QPoint(horizontalScrollBar()->value(), verticalScrollBar()->value());
+        viewport()->setCursor(Qt::ClosedHandCursor);
+        event->accept();
+        return;
+    }
+    if (m_tool != Tool::Text && m_tool != Tool::Highlight) {
+        if (page < 0) {
+            m_selectedMark = -1;
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        const QPointF point = toPagePoint(event->position(), page);
+        if (m_tool == Tool::Select) {
+            const int hit = annotationAt(page, point);
+            m_selectedMark = hit;
+            m_activeHandle = hit >= 0 ? handleAt(m_annotations.at(hit), point) : -1;
+            m_markHistoryPushed = false;
+            if (hit >= 0) {
+                m_markBefore = m_annotations.at(hit);
+                m_markPress = point;
+                m_markDragging = true;
+            }
+            if (m_selectionChanged) m_selectionChanged();
+            viewport()->update();
+            event->accept();
+            return;
+        }
+        if (m_tool == Tool::Eraser) {
+            const int hit = annotationAt(page, point);
+            if (hit >= 0) {
+                pushAnnotationHistory();
+                m_annotations.removeAt(hit);
+                m_selectedMark = -1;
+                commitAnnotations();
+            }
+            event->accept();
+            return;
+        }
+        if (m_tool == Tool::Label) {
+            bool ok = false;
+            const QString text = QInputDialog::getText(this, tr("Text label"), tr("Label:"),
+                                                       QLineEdit::Normal, QString(), &ok);
+            if (ok && !text.trimmed().isEmpty()) {
+                SourceMark mark;
+                mark.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                mark.docSha256 = m_docSha;
+                mark.page = page;
+                mark.kind = SourceMarkKind::Label;
+                mark.color = m_markColor;
+                mark.width = m_markWidth;
+                mark.text = text.trimmed();
+                mark.rect = QRectF(point, QSizeF(qMax<qreal>(60, mark.text.size() * 6.0), 18));
+                mark.created = mark.modified = QDateTime::currentDateTime();
+                pushAnnotationHistory();
+                m_annotations.append(mark);
+                m_selectedMark = int(m_annotations.size()) - 1;
+                commitAnnotations();
+            }
+            event->accept();
+            return;
+        }
+        SourceMark draft;
+        draft.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        draft.docSha256 = m_docSha;
+        draft.page = page;
+        draft.kind = m_tool == Tool::Ink ? SourceMarkKind::Ink
+            : m_tool == Tool::Box ? SourceMarkKind::Box
+            : m_tool == Tool::Ellipse ? SourceMarkKind::Ellipse
+            : m_tool == Tool::Line ? SourceMarkKind::Line
+            : m_tool == Tool::Arrow ? SourceMarkKind::Arrow
+            : SourceMarkKind::Region;
+        draft.color = m_markColor;
+        draft.width = m_markWidth;
+        draft.created = draft.modified = QDateTime::currentDateTime();
+        if (draft.kind == SourceMarkKind::Ink) {
+            draft.points.append(point);
+        } else if (draft.kind == SourceMarkKind::Line || draft.kind == SourceMarkKind::Arrow) {
+            draft.points = {point, point};
+        } else {
+            draft.rect = QRectF(point, point);
+        }
+        m_draftMark = draft;
+        m_markPress = point;
+        m_drawingMark = true;
+        m_selectedMark = -1;
+        viewport()->update();
+        event->accept();
+        return;
+    }
+
     // Third click of a triple: the block/paragraph under the pointer. The
     // exact block makes this agree with LiquidView's triple-click.
     if (page >= 0
@@ -708,6 +1211,73 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
 
 void PdfSelectionView::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_panning) {
+        const QPointF delta = event->position() - m_panPress;
+        horizontalScrollBar()->setValue(m_panScroll.x() - qRound(delta.x()));
+        verticalScrollBar()->setValue(m_panScroll.y() - qRound(delta.y()));
+        event->accept();
+        return;
+    }
+    if (m_markDragging && m_selectedMark >= 0 && m_selectedMark < m_annotations.size()) {
+        if (!m_markHistoryPushed) {
+            pushAnnotationHistory();
+            m_markHistoryPushed = true;
+        }
+        SourceMark &mark = m_annotations[m_selectedMark];
+        const QPointF point = toPagePoint(event->position(), mark.page);
+        if (m_activeHandle >= 0) {
+            if (mark.kind == SourceMarkKind::Line || mark.kind == SourceMarkKind::Arrow) {
+                if (m_activeHandle < mark.points.size()) {
+                    mark.points[m_activeHandle] = point;
+                }
+            } else {
+                QRectF bounds = m_markBefore.bounds();
+                QRectF next = bounds;
+                if (m_activeHandle == 0) next.setTopLeft(point);
+                else if (m_activeHandle == 1) next.setTopRight(point);
+                else if (m_activeHandle == 2) next.setBottomRight(point);
+                else if (m_activeHandle == 3) next.setBottomLeft(point);
+                next = next.normalized();
+                if (next.width() < 2 || next.height() < 2) return;
+                if (mark.kind == SourceMarkKind::Ink) {
+                    mark.points.clear();
+                    for (const QPointF &p : m_markBefore.points) {
+                        const qreal fx = bounds.width() > 0 ? (p.x() - bounds.left()) / bounds.width() : 0;
+                        const qreal fy = bounds.height() > 0 ? (p.y() - bounds.top()) / bounds.height() : 0;
+                        mark.points.append(QPointF(next.left() + fx * next.width(),
+                                                   next.top() + fy * next.height()));
+                    }
+                } else {
+                    mark.rect = next;
+                }
+            }
+        } else {
+            const QPointF delta = point - m_markPress;
+            mark.rect = m_markBefore.rect.translated(delta);
+            mark.points.clear();
+            for (const QPointF &p : m_markBefore.points) mark.points.append(p + delta);
+        }
+        mark.modified = QDateTime::currentDateTime();
+        viewport()->update();
+        return;
+    }
+    if (m_drawingMark) {
+        const QPointF point = toPagePoint(event->position(), m_draftMark.page);
+        if (m_draftMark.kind == SourceMarkKind::Ink) {
+            if (m_draftMark.points.isEmpty()
+                || QLineF(m_draftMark.points.last(), point).length() > 0.8) {
+                m_draftMark.points.append(point);
+            }
+        } else if (m_draftMark.kind == SourceMarkKind::Line
+                   || m_draftMark.kind == SourceMarkKind::Arrow) {
+            if (m_draftMark.points.size() < 2) m_draftMark.points = {m_markPress, point};
+            else m_draftMark.points[1] = point;
+        } else {
+            m_draftMark.rect = QRectF(m_markPress, point).normalized();
+        }
+        viewport()->update();
+        return;
+    }
     if (m_wordDrag && (event->buttons() & Qt::LeftButton)) {
         m_queuedPoint = event->position();
         if (!m_selectionQueued) {
@@ -768,6 +1338,44 @@ void PdfSelectionView::updateWordSelection(QPointF to)
 
 void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (event->button() == Qt::LeftButton && m_panning) {
+        m_panning = false;
+        viewport()->setCursor(Qt::OpenHandCursor);
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && m_markDragging) {
+        m_markDragging = false;
+        m_activeHandle = -1;
+        if (m_markHistoryPushed) commitAnnotations();
+        m_markHistoryPushed = false;
+        event->accept();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && m_drawingMark) {
+        m_drawingMark = false;
+        const SourceMark draft = m_draftMark;
+        m_draftMark = SourceMark();
+        if (draft.kind == SourceMarkKind::Region) {
+            m_regionRect = draft.rect;
+            m_regionPage = draft.page;
+            if (m_regionSelected) m_regionSelected(draft.page, draft.rect);
+        } else {
+            bool valid = draft.isValid();
+            if (draft.kind == SourceMarkKind::Line || draft.kind == SourceMarkKind::Arrow) {
+                valid = valid && QLineF(draft.points.first(), draft.points.last()).length() > 2;
+            }
+            if (valid) {
+                pushAnnotationHistory();
+                m_annotations.append(draft);
+                m_selectedMark = int(m_annotations.size()) - 1;
+                commitAnnotations();
+            }
+        }
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_wordDrag) {
         m_wordDrag = false;
         if (hasSelection()) {
@@ -792,6 +1400,35 @@ void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
     updateSelection(event->position());
     if (hasSelection() && !m_selection->text().isEmpty()) {
         notify();
+        if (m_tool == Tool::Highlight) {
+            bool exists = false;
+            for (const SourceMark &mark : std::as_const(m_annotations)) {
+                if (mark.kind == SourceMarkKind::Highlight && mark.page == m_selectionPage
+                    && mark.start == m_selection->startIndex()
+                    && mark.end == m_selection->endIndex()) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                SourceMark mark;
+                mark.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+                mark.docSha256 = m_docSha;
+                mark.page = m_selectionPage;
+                mark.kind = SourceMarkKind::Highlight;
+                mark.color = m_markColor;
+                mark.width = m_markWidth;
+                mark.text = m_selection->text();
+                mark.start = m_selection->startIndex();
+                mark.end = m_selection->endIndex();
+                mark.rect = m_selection->boundingRectangle();
+                mark.created = mark.modified = QDateTime::currentDateTime();
+                pushAnnotationHistory();
+                m_annotations.append(mark);
+                m_selectedMark = int(m_annotations.size()) - 1;
+                commitAnnotations();
+            }
+        }
     }
 }
 
@@ -861,6 +1498,30 @@ void PdfSelectionView::wheelEvent(QWheelEvent *event)
 
 void PdfSelectionView::keyPressEvent(QKeyEvent *event)
 {
+    if (event->matches(QKeySequence::Undo)) {
+        undo();
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::Redo)
+        || (event->key() == Qt::Key_Z
+            && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))) {
+        redo();
+        event->accept();
+        return;
+    }
+    if ((event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace)
+        && m_selectedMark >= 0) {
+        deleteSelectedMark();
+        event->accept();
+        return;
+    }
+    if (event->key() == Qt::Key_Escape && m_selectedMark >= 0) {
+        m_selectedMark = -1;
+        viewport()->update();
+        event->accept();
+        return;
+    }
     if (event->matches(QKeySequence::Copy)) {
         copySelection();
         return;

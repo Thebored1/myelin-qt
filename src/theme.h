@@ -9,7 +9,7 @@ class QWidget;
 
 // Design tokens: a dark frame (#121212, also the sidebar) holding lighter
 // rounded panels (#1a1a1a); fields and code sit darker inside panels.
-// Radii: panels 10, cards and rows 8, controls 6. Neutral text, a muted
+// Radii: panels 8, cards and rows 6, controls 4. Neutral text, a muted
 // slate blue as the one accent.
 namespace Theme {
 

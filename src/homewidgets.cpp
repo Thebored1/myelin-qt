@@ -9,6 +9,8 @@
 #include <QPainter>
 #include <QScrollBar>
 
+#include <algorithm>
+
 namespace {
 QFont sized(const QWidget *w, int px)
 {
@@ -127,6 +129,103 @@ void NavItem::mouseReleaseEvent(QMouseEvent *event)
     }
 }
 
+// ---------------------------------------------------------------- ChoiceCard
+
+ChoiceCard::ChoiceCard(const QString &glyph, const QString &title, const QString &description,
+                       bool primary, QWidget *parent)
+    : QPushButton(parent)
+    , m_glyph(glyph)
+    , m_title(title)
+    , m_description(description)
+    , m_primary(primary)
+{
+    setText(title); // accessible name and keyboard mnemonic source
+    setAccessibleName(title);
+    setAccessibleDescription(description);
+    setToolTip(description);
+    setCursor(Qt::PointingHandCursor);
+    setFocusPolicy(Qt::StrongFocus);
+    setAttribute(Qt::WA_Hover);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+QSize ChoiceCard::sizeHint() const
+{
+    return {560, 86};
+}
+
+QSize ChoiceCard::minimumSizeHint() const
+{
+    return {320, 86};
+}
+
+void ChoiceCard::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    QColor fill = m_primary ? Theme::Brand : Theme::Raised;
+    if (isDown()) {
+        fill = m_primary ? Theme::BrandDeep : Theme::Selected;
+    } else if (underMouse() || hasFocus()) {
+        fill = m_primary ? Theme::BrandHi : Theme::Hover;
+    }
+
+    const QRectF body = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+    p.setPen(Qt::NoPen);
+    p.setBrush(fill);
+    p.drawRoundedRect(body, Theme::RadiusCard, Theme::RadiusCard);
+
+    constexpr int tileSize = 38;
+    const QRectF tile(16, (height() - tileSize) / 2.0, tileSize, tileSize);
+    p.setPen(Qt::NoPen);
+    p.setBrush(m_primary ? Theme::BrandDeep : Theme::Surface);
+    p.drawRoundedRect(tile, Theme::RadiusControl, Theme::RadiusControl);
+
+    QFont glyphFont = font();
+    glyphFont.setPixelSize(18);
+    p.setFont(glyphFont);
+    p.setPen(m_primary ? Theme::Text : Theme::TextDim);
+    p.drawText(tile, Qt::AlignCenter, m_glyph);
+
+    const int textX = int(tile.right()) + 14;
+    const int arrowWidth = 22;
+    const int textWidth = qMax(40, width() - textX - arrowWidth - 14);
+
+    QFont titleFont = font();
+    titleFont.setPixelSize(14);
+    p.setFont(titleFont);
+    p.setPen(Theme::Text);
+    p.drawText(QRect(textX, 15, textWidth, 20), Qt::AlignLeft | Qt::AlignVCenter, m_title);
+
+    QFont descriptionFont = font();
+    descriptionFont.setPixelSize(12);
+    p.setFont(descriptionFont);
+    p.setPen(m_primary ? Theme::AccentInk : Theme::TextMuted);
+    p.drawText(QRect(textX, 37, textWidth, height() - 44),
+               Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, m_description);
+
+    QFont arrowFont = font();
+    arrowFont.setPixelSize(16);
+    p.setFont(arrowFont);
+    p.setPen(m_primary ? Theme::Text : Theme::TextMuted);
+    p.drawText(QRect(width() - arrowWidth - 10, 0, arrowWidth, height()),
+               Qt::AlignCenter, QStringLiteral("→"));
+}
+
+void ChoiceCard::enterEvent(QEnterEvent *) { update(); }
+void ChoiceCard::leaveEvent(QEvent *) { update(); }
+
+void ChoiceCard::keyPressEvent(QKeyEvent *event)
+{
+    if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        click();
+        event->accept();
+        return;
+    }
+    QPushButton::keyPressEvent(event);
+}
+
 // ---------------------------------------------------------------- SegmentedTabs
 
 SegmentedTabs::SegmentedTabs(const QStringList &labels, QWidget *parent)
@@ -230,10 +329,82 @@ NotesTable::NotesTable(QWidget *parent)
     verticalScrollBar()->setSingleStep(kRow / 2);
 }
 
+NotesTable::Columns NotesTable::columns(int w) const
+{
+    Columns c;
+    const int pad = 16;
+    c.showModified = w >= 640;
+    c.showPreview = w >= 460;
+    c.modifiedW = c.showModified ? 150 : 0;
+    c.sourcesW = 64;
+    c.kindW = 62;
+    c.xKind = pad + 10;
+    c.xModified = w - pad - c.modifiedW;
+    c.xSources = c.xModified - c.sourcesW;
+    c.xNote = c.xKind + c.kindW + 8;
+    c.noteW = c.showPreview
+        ? qBound(140, (c.xSources - c.xNote) * 2 / 5, 360)
+        : c.xSources - c.xNote;
+    c.xPreview = c.xNote + c.noteW;
+    c.previewW = c.showPreview ? qMax(0, c.xSources - c.xPreview - 16) : 0;
+    return c;
+}
+
+void NotesTable::applySort()
+{
+    std::sort(m_rows.begin(), m_rows.end(), [this](const Row &a, const Row &b) {
+        int cmp = 0;
+        switch (m_sortColumn) {
+        case KindColumn:
+            cmp = a.document == b.document ? 0 : (a.document ? -1 : 1);
+            break;
+        case ItemColumn:
+            cmp = QString::compare(a.title, b.title, Qt::CaseInsensitive);
+            break;
+        case PreviewColumn:
+            cmp = QString::compare(a.preview, b.preview, Qt::CaseInsensitive);
+            break;
+        case SourcesColumn:
+            cmp = a.sources - b.sources;
+            break;
+        case ModifiedColumn:
+            cmp = a.modified == b.modified ? 0 : (a.modified < b.modified ? -1 : 1);
+            break;
+        }
+        if (cmp == 0) cmp = QString::compare(a.title, b.title, Qt::CaseInsensitive);
+        if (cmp == 0) cmp = QString::compare(a.id, b.id, Qt::CaseInsensitive);
+        return m_sortAscending ? cmp < 0 : cmp > 0;
+    });
+}
+
+void NotesTable::sortBy(SortColumn column)
+{
+    const QString focusId = m_focus >= 0 && m_focus < m_rows.size()
+        ? m_rows.at(m_focus).id : m_currentId;
+    if (column == m_sortColumn) {
+        m_sortAscending = !m_sortAscending;
+    } else {
+        m_sortColumn = column;
+        m_sortAscending = column == KindColumn || column == ItemColumn
+            || column == PreviewColumn;
+    }
+    applySort();
+    m_focus = -1;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows.at(i).id == focusId) {
+            m_focus = i;
+            break;
+        }
+    }
+    viewport()->update();
+}
+
 void NotesTable::setRows(const QVector<Row> &rows)
 {
     m_rows = rows;
+    applySort();
     m_hover = -1;
+    m_headerHover = -1;
     m_focus = -1;
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).id == m_currentId) m_focus = i;
@@ -274,25 +445,26 @@ int NotesTable::rowAt(const QPoint &point) const
     return row < m_rows.size() ? row : -1;
 }
 
+int NotesTable::headerAt(const QPoint &point) const
+{
+    if (point.y() < 0 || point.y() >= kHeader) return -1;
+    const Columns c = columns(viewport()->width());
+    const int x = point.x();
+    if (x >= c.xKind && x < c.xKind + c.kindW) return KindColumn;
+    if (x >= c.xNote && x < c.xNote + c.noteW) return ItemColumn;
+    if (c.showPreview && x >= c.xPreview && x < c.xPreview + c.previewW) return PreviewColumn;
+    if (x >= c.xSources && x < c.xSources + c.sourcesW) return SourcesColumn;
+    if (c.showModified && x >= c.xModified && x < c.xModified + c.modifiedW) return ModifiedColumn;
+    return -1;
+}
+
 void NotesTable::paintEvent(QPaintEvent *)
 {
     QPainter p(viewport());
     p.setRenderHint(QPainter::Antialiasing);
     const int w = viewport()->width();
     const int pad = 16;
-    // Columns: Note | Preview | Sources | Modified. Narrow tables drop
-    // Modified (under 640 px) and then Preview (under 460 px), so a title
-    // never runs into the next column.
-    const bool showModified = w >= 640;
-    const bool showPreview = w >= 460;
-    const int modifiedW = showModified ? 150 : 0;
-    const int sourcesW = 64;
-    const int xModified = w - pad - modifiedW;
-    const int xSources = xModified - sourcesW;
-    const int xNote = pad + 10;
-    const int noteW = showPreview ? qBound(140, (xSources - xNote) * 2 / 5, 360) : xSources - xNote;
-    const int xPreview = xNote + noteW;
-    const int previewW = showPreview ? qMax(0, xSources - xPreview - 16) : 0;
+    const Columns c = columns(w);
 
     const int scroll = verticalScrollBar()->value();
     const QFont regular = sized(this, 13);
@@ -314,45 +486,71 @@ void NotesTable::paintEvent(QPaintEvent *)
             p.setBrush(current ? Theme::Selected : Theme::Hover);
             p.drawRoundedRect(band, Theme::RadiusCard, Theme::RadiusCard);
         }
+        p.setFont(monoSmall);
+        p.setPen(Theme::TextMuted);
+        p.drawText(QRect(c.xKind, y, c.kindW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
+                   row.document ? tr("DOC") : tr("NOTE"));
         p.setFont(regular);
         p.setPen(Theme::Text);
-        p.drawText(QRect(xNote, y, noteW - 16, kRow), Qt::AlignLeft | Qt::AlignVCenter,
-                   fmRegular.elidedText(row.title, Qt::ElideRight, noteW - 16));
-        if (showPreview) {
+        p.drawText(QRect(c.xNote, y, c.noteW - 16, kRow), Qt::AlignLeft | Qt::AlignVCenter,
+                   fmRegular.elidedText(row.title, Qt::ElideRight, c.noteW - 16));
+        if (c.showPreview) {
             p.setFont(regular);
             p.setPen(Theme::TextDim);
-            p.drawText(QRect(xPreview, y, previewW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
-                       fmRegular.elidedText(row.preview, Qt::ElideRight, previewW));
+            p.drawText(QRect(c.xPreview, y, c.previewW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
+                       fmRegular.elidedText(row.preview, Qt::ElideRight, c.previewW));
         }
         p.setFont(monoSmall);
         p.setPen(row.sources > 0 ? Theme::TextDim : Theme::TextMuted);
-        p.drawText(QRect(xSources, y, sourcesW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
+        p.drawText(QRect(c.xSources, y, c.sourcesW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
                    row.sources > 0 ? QString::number(row.sources) : QStringLiteral("—"));
-        if (showModified) {
+        if (c.showModified) {
             p.setPen(Theme::TextDim);
-            p.drawText(QRect(xModified, y, modifiedW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
+            p.drawText(QRect(c.xModified, y, c.modifiedW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
                        fmSmall.elidedText(QLocale().toString(row.modified, QStringLiteral("MMMM d, yyyy")),
-                                          Qt::ElideRight, modifiedW));
+                                          Qt::ElideRight, c.modifiedW));
         }
     }
-    // Header last: rows scroll under it.
+
+    // Header last: rows scroll under it. Click a label to sort; the active
+    // column shows an arrow and the others stay quiet.
     p.fillRect(QRect(0, 0, w, kHeader), palette().color(QPalette::Window));
-    p.setFont(monoSmall);
-    p.setPen(Theme::TextMuted);
-    p.drawText(QRect(xNote, 0, noteW, kHeader), Qt::AlignLeft | Qt::AlignVCenter, tr("Note"));
-    if (showPreview) p.drawText(QRect(xPreview, 0, previewW, kHeader), Qt::AlignLeft | Qt::AlignVCenter, tr("Preview"));
-    p.drawText(QRect(xSources, 0, sourcesW, kHeader), Qt::AlignLeft | Qt::AlignVCenter, tr("Sources"));
-    if (showModified) p.drawText(QRect(xModified, 0, modifiedW, kHeader), Qt::AlignLeft | Qt::AlignVCenter, tr("Modified"));
+    const QFontMetrics fmMono(monoSmall);
+    auto drawHeader = [&](SortColumn column, const QString &label, int x, int width) {
+        if (column == m_headerHover && column != m_sortColumn) {
+            p.fillRect(QRect(x, 0, width, kHeader), Theme::Hover);
+        }
+        p.setFont(monoSmall);
+        p.setPen(column == m_sortColumn ? Theme::Text
+                                        : column == m_headerHover ? Theme::TextDim
+                                                                  : Theme::TextMuted);
+        p.drawText(QRect(x, 0, width, kHeader), Qt::AlignLeft | Qt::AlignVCenter, label);
+        if (column == m_sortColumn) {
+            const int arrowX = x + fmMono.horizontalAdvance(label) + 6;
+            p.setPen(Theme::TextMuted);
+            p.drawText(QRect(arrowX, 0, qMax(0, width - (arrowX - x)), kHeader),
+                       Qt::AlignLeft | Qt::AlignVCenter,
+                       m_sortAscending ? QStringLiteral("↑") : QStringLiteral("↓"));
+        }
+    };
+    drawHeader(KindColumn, tr("Kind"), c.xKind, c.kindW);
+    drawHeader(ItemColumn, tr("Item"), c.xNote, c.noteW);
+    if (c.showPreview) drawHeader(PreviewColumn, tr("Preview"), c.xPreview, c.previewW);
+    drawHeader(SourcesColumn, tr("Sources"), c.xSources, c.sourcesW);
+    if (c.showModified) drawHeader(ModifiedColumn, tr("Modified"), c.xModified, c.modifiedW);
     if (m_rows.isEmpty()) {
         p.setFont(regular);
-        p.drawText(QRect(0, kHeader, w, 80), Qt::AlignCenter, tr("No notes here yet."));
+        p.drawText(QRect(0, kHeader, w, 80), Qt::AlignCenter, tr("No work here yet."));
     }
 }
 
 void NotesTable::mouseMoveEvent(QMouseEvent *event)
 {
-    const int hover = rowAt(event->position().toPoint());
-    if (hover != m_hover) {
+    const QPoint pos = event->position().toPoint();
+    const int header = headerAt(pos);
+    const int hover = header < 0 ? rowAt(pos) : -1;
+    if (header != m_headerHover || hover != m_hover) {
+        m_headerHover = header;
         m_hover = hover;
         viewport()->update();
     }
@@ -360,16 +558,24 @@ void NotesTable::mouseMoveEvent(QMouseEvent *event)
 
 void NotesTable::leaveEvent(QEvent *)
 {
-    if (m_hover >= 0) {
+    if (m_hover >= 0 || m_headerHover >= 0) {
         m_hover = -1;
+        m_headerHover = -1;
         viewport()->update();
     }
 }
 
 void NotesTable::mouseReleaseEvent(QMouseEvent *event)
 {
-    const int row = rowAt(event->position().toPoint());
-    if (event->button() == Qt::LeftButton && row >= 0 && activated) activated(m_rows.at(row).id);
+    if (event->button() != Qt::LeftButton) return;
+    const QPoint pos = event->position().toPoint();
+    const int header = headerAt(pos);
+    if (header >= 0) {
+        sortBy(SortColumn(header));
+        return;
+    }
+    const int row = rowAt(pos);
+    if (row >= 0 && activated) activated(m_rows.at(row).id);
 }
 
 void NotesTable::keyPressEvent(QKeyEvent *event)

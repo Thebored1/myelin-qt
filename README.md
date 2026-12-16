@@ -1,30 +1,41 @@
 # Myelin Notes
 
-A small desktop notes app built with Qt Widgets.
+A desktop workspace for notes and source documents, built with Qt Widgets.
+Notes are one kind of work, not the only one.
 
 ## Features
 
 - Create, edit and delete notes
-- Search across titles and note content
+- Open a PDF, EPUB, HTML, Markdown or text file as its own **document**, with no note attached
+- **+ New work** opens a screen to choose: create a note, or open a document
+- Home lists both: **All**, **Notes**, **Documents**, and Recents mixes them
+- Search across note titles and content, and across every attached or standalone source
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)
 - Each note is a workspace bound to a small set of source documents
-- A source pane sits to the left of the note: PDF, EPUB, HTML and text files
+- A source pane sits to the left of the note or document: PDF, EPUB, HTML and text files
 - **Liquid** reflows any source into a responsive reading column using
   deterministic content-addressed blocks: columns, paragraphs, headings,
   footnotes and figures (as page crops) come from real PDF geometry (pdfium).
   Everything the original view does works in liquid and vice versa: selection,
   copy, Pin quote, permanent marks, anchor status highlights and Ctrl+K
   previews (see docs/liquid-sources.md)
+- Every note and document keeps its own source-pane width; every source keeps its own Liquid mode, page, zoom and markup visibility
 - Cursor-driven anchors select and jump within the source pane; dots at the bottom-left show which source is active
 - One JSON file per note, saved atomically
 
 ## Source documents
 
-Use **+ Source** above the source pane to attach a PDF, EPUB, HTML, Markdown or
-text file. Each note takes a private copy of the file into its own sources
-folder, so later edits to the original cannot silently invalidate citations.
-Use **Remove** to detach the current source.
+A document can exist on its own: **+ New work → Open document** imports a file
+into `AppDataLocation/documents`, opens it in the source pane, and keeps it in
+Home with notes. It is independent of every note, has its own read-only copy,
+and is deleted from Home like any other work.
+
+Use **+ Source** above a note's source pane to attach a PDF, EPUB, HTML,
+Markdown or text file to that note. Each note takes a private copy of the file
+into its own sources folder, so later edits to the original cannot silently
+invalidate citations. Use **Remove** to detach the current source from the
+note.
 
 Instead of PDF-style tabs, put anchors in the note and let the cursor drive
 the source pane:
@@ -90,6 +101,26 @@ Anchors carry their own hash and page, so a note can draw on any number of
 sources independently; there is no note-wide "current source" in the data
 model. The viewer shows the source for the anchor under the cursor. One
 anchor is one span — a multi-sentence claim is several anchors.
+
+## Page annotations
+
+PDF sources also carry their own page-level annotations, independent of
+note anchors: text highlights, pen strokes, text labels, boxes, ellipses,
+lines, arrows and rectangular regions. Use the mark toolbar above the PDF
+(view, select/edit, pan, highlight, pen, label, box, ellipse, line, arrow,
+region, eraser), click a mark with the select tool to move/resize/recolor it,
+and use undo/redo or Delete. Marks live in
+`AppDataLocation/sourcemarks.sqlite` keyed by the source's SHA-256 bytes —
+identical copies share annotations, the PDF itself is never modified, and
+removing a note or document garbage-collects unreferenced marks and blocks on
+a background worker. **Show or hide marks** toggles display per source; the
+PDF toolbar’s export button writes a flattened PDF with all marks rendered
+onto the pages (off the GUI thread).
+
+View state — Liquid mode, page, zoom and markup visibility — is stored per
+source path, so every note and standalone document keeps its own opening
+view, including separate copies of the same paper. Source marks are
+content-addressed by document bytes instead, so they follow the file.
 
 ## Publishing
 

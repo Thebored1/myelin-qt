@@ -3,6 +3,7 @@
 #include "anchor.h"
 #include "paragraphsplit.h"
 #include "pdfiumlib.h"
+#include "sourcemark.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -1242,6 +1243,8 @@ bool SourceBlockStore::open(QString *error)
     sqlite3_busy_timeout(m_db, 2000);
     if (sqlite3_exec(m_db, kSchema, nullptr, nullptr, nullptr) != SQLITE_OK) {
         if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
+        sqlite3_close(m_db);
+        m_db = nullptr;
         return false;
     }
     // Added after the first release of the store; fails harmlessly if present.
@@ -1544,6 +1547,60 @@ bool SourceBlockStore::assign(BlockAssignment &a) const
     return false;
 }
 
+bool SourceBlockStore::pruneDocumentsExcept(const QSet<QByteArray> &keep, int *removed,
+                                            QString *error)
+{
+    if (!m_db) {
+        if (error) *error = QStringLiteral("Block store is not open.");
+        return false;
+    }
+    const auto fail = [&] {
+        if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
+        sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+        return false;
+    };
+    if (sqlite3_exec(m_db,
+            "CREATE TEMP TABLE IF NOT EXISTS keep_block_docs(sha BLOB PRIMARY KEY);"
+            "BEGIN IMMEDIATE;"
+            "DELETE FROM keep_block_docs;", nullptr, nullptr, nullptr) != SQLITE_OK) {
+        if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
+        return false;
+    }
+    sqlite3_stmt *insert = nullptr;
+    if (sqlite3_prepare_v2(m_db, "INSERT OR IGNORE INTO keep_block_docs(sha) VALUES (?1)",
+                           -1, &insert, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    for (const QByteArray &sha : keep) {
+        sqlite3_bind_blob(insert, 1, sha.constData(), int(sha.size()), SQLITE_TRANSIENT);
+        if (sqlite3_step(insert) != SQLITE_DONE) {
+            sqlite3_finalize(insert);
+            return fail();
+        }
+        sqlite3_reset(insert);
+        sqlite3_clear_bindings(insert);
+    }
+    sqlite3_finalize(insert);
+    const int beforeChanges = sqlite3_total_changes(m_db);
+    if (sqlite3_exec(m_db,
+            "DELETE FROM blocks WHERE doc_sha NOT IN (SELECT sha FROM keep_block_docs);",
+            nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    const int deleted = sqlite3_total_changes(m_db) - beforeChanges;
+    if (sqlite3_exec(m_db,
+            "DELETE FROM documents WHERE doc_sha NOT IN (SELECT sha FROM keep_block_docs);",
+            nullptr, nullptr, nullptr) != SQLITE_OK) {
+        return fail();
+    }
+    if (sqlite3_exec(m_db, "COMMIT; DELETE FROM keep_block_docs;", nullptr, nullptr, nullptr)
+        != SQLITE_OK) {
+        return fail();
+    }
+    if (removed) *removed = deleted;
+    return true;
+}
+
 int SourceBlockStore::pruneSuperseded(const QSet<QByteArray> &referenced, QString *error)
 {
     if (!m_db) return -1;
@@ -1767,6 +1824,41 @@ public:
         }
     }
 
+    void pruneOrphanedContent(const QVector<QString> &liveSourcePaths,
+                              const QVector<QByteArray> &keepDocs,
+                              const QString &markDatabasePath)
+    {
+        if (m_stop || !m_openError.isEmpty()) return;
+        QSet<QByteArray> keep;
+        keep.reserve(liveSourcePaths.size() + keepDocs.size());
+        for (const QByteArray &sha : keepDocs) {
+            if (sha.size() == 32) keep.insert(sha);
+        }
+        for (const QString &path : liveSourcePaths) {
+            if (m_stop) return;
+            if (path.isEmpty() || !QFileInfo::exists(path)) continue;
+            const QByteArray sha = AnchorResolver::cachedFileSha256(path);
+            if (sha.size() == 32) keep.insert(sha);
+        }
+        QString error;
+        int removedBlocks = 0;
+        if (!m_store.pruneDocumentsExcept(keep, &removedBlocks, &error)) {
+            qWarning("source blocks: orphan prune failed: %s", qPrintable(error));
+        } else if (removedBlocks > 0) {
+            SourceBlockStore::compact(m_store.handle());
+            qInfo("source blocks: pruned %d orphan blocks", removedBlocks);
+        }
+        SourceMarkStore marks(markDatabasePath);
+        if (!markDatabasePath.isEmpty() && marks.open(&error)) {
+            int removedMarks = 0;
+            if (!marks.pruneDocumentsExcept(keep, &removedMarks, &error)) {
+                qWarning("source marks: orphan prune failed: %s", qPrintable(error));
+            } else if (removedMarks > 0) {
+                qInfo("source marks: pruned %d orphan marks", removedMarks);
+            }
+        }
+    }
+
     void assignBlocks(QVector<BlockAssignment> assignments)
     {
         if (m_stop || !m_openError.isEmpty()) return;
@@ -1840,6 +1932,16 @@ void SourceBlockIndex::prune(const QSet<QByteArray> &referencedBlockIds)
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, referencedBlockIds] {
         worker->prune(referencedBlockIds);
     }, Qt::QueuedConnection);
+}
+
+void SourceBlockIndex::pruneOrphanedContent(const QVector<QString> &liveSourcePaths,
+                                            const QVector<QByteArray> &keepDocs,
+                                            const QString &markDatabasePath)
+{
+    QMetaObject::invokeMethod(m_worker,
+        [worker = m_worker, liveSourcePaths, keepDocs, markDatabasePath] {
+            worker->pruneOrphanedContent(liveSourcePaths, keepDocs, markDatabasePath);
+        }, Qt::QueuedConnection);
 }
 
 void SourceBlockIndex::assignBlocks(const QVector<BlockAssignment> &assignments)

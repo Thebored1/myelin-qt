@@ -121,6 +121,11 @@ public:
     // that no anchor references. Old blocks an anchor still points at stay,
     // so lazy migration keeps working. Returns rows deleted, -1 on error.
     int pruneSuperseded(const QSet<QByteArray> &referenced, QString *error = nullptr);
+    // Delete all blocks and the document row for documents not in `keep`.
+    // Background garbage collection for removed notes/documents. Returns
+    // deleted block rows or false with an error.
+    bool pruneDocumentsExcept(const QSet<QByteArray> &keep, int *removed = nullptr,
+                              QString *error = nullptr);
     // VACUUM when over a quarter of the file is free pages, then truncate
     // the WAL. Takes an exclusive lock: call only from a background thread.
     static void compact(struct sqlite3 *db);
@@ -157,6 +162,12 @@ public:
     void request(const QString &path, const QByteArray &docSha);
     // Queue SourceBlockStore::pruneSuperseded + compact on the worker.
     void prune(const QSet<QByteArray> &referencedBlockIds);
+    // Background GC: delete blocks and marks for documents no longer reachable
+    // from the current work. `keepDocs` carries anchor document hashes whose
+    // source paths may have been retired; live paths are hashed on the worker.
+    void pruneOrphanedContent(const QVector<QString> &liveSourcePaths,
+                              const QVector<QByteArray> &keepDocs,
+                              const QString &markDatabasePath);
     // Queue SourceBlockStore::assign for each; blocksAssigned reports the
     // ones that found their block.
     void assignBlocks(const QVector<BlockAssignment> &assignments);

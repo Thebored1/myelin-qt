@@ -14,6 +14,7 @@
 #include "markdowneditor.h"
 #include "paragraphindex.h"
 #include "paragraphrank.h"
+#include "homewidgets.h"
 #include "pdfselectionview.h"
 #include "liquidview.h"
 #include "pdfiumlib.h"
@@ -22,6 +23,7 @@
 #include "searchpalette.h"
 #include "sourcepane.h"
 #include "sourcedock.h"
+#include "sourcemark.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -124,12 +126,26 @@ int main(int argc, char **argv)
     }
     QPushButton *newNote = nullptr;
     for (auto *b : window.findChildren<QPushButton *>()) {
-        if (b->objectName() == QLatin1String("Primary")) newNote = b;
+        if (b->text() == QStringLiteral("+ New work")) newNote = b;
     }
     if (!pane || !list || !editor || !pdfView || !newNote) {
         std::fprintf(stderr, "perf-bench: UI structure changed, update the benchmark\n");
         return 2;
     }
+
+    // "New work" is its own screen; the benchmark always picks a note.
+    auto createNote = [&] {
+        newNote->click();
+        QApplication::processEvents();
+        for (QPushButton *button : window.findChildren<QPushButton *>()) {
+            if ((button->text() == QStringLiteral("Create note")
+                 || button->accessibleName() == QStringLiteral("Create note"))
+                && button->isVisible()) {
+                button->click();
+                return;
+            }
+        }
+    };
 
     auto currentId = [&] {
         const auto *item = list->currentItem();
@@ -148,7 +164,7 @@ int main(int argc, char **argv)
     for (int n = 0; n < 2; ++n) {
         const QString pdf = data.filePath(QStringLiteral("source%1.pdf").arg(n));
         writePdf(pdf);
-        newNote->click();
+        createNote();
         QApplication::processEvents();
         pdfIds.append(currentId());
         pane->addDocumentPath(pdf);
@@ -176,7 +192,7 @@ int main(int argc, char **argv)
         file.open(QIODevice::WriteOnly);
         file.write(bookText.toUtf8());
     }
-    newNote->click();
+    createNote();
     QApplication::processEvents();
     const QString bookId = currentId();
     pane->addDocumentPath(book);
@@ -287,6 +303,49 @@ int main(int argc, char **argv)
     std::sort(textSwitch.begin(), textSwitch.end());
     results.append({"note switch, 1 MB text", textSwitch.at(textSwitch.size() / 2), 80});
 
+    // 1b'. Ctrl+F in the 1 MB text source: the scan runs on the find worker,
+    //     so a keystroke returns at once and the first match arrives without
+    //     the GUI thread walking a whole QTextDocument.
+    {
+        int found = -1;
+        int current = -1;
+        bool searching = true;
+        auto connection = QObject::connect(pane, &SourcePane::findCount,
+                                           [&](int index, int total, bool more) {
+                                               current = index;
+                                               found = total;
+                                               searching = more;
+                                           });
+        double firstKey = 0.0;
+        double firstMatch = 0.0;
+        {
+            found = -1;
+            current = -1;
+            searching = true;
+            QElapsedTimer total;
+            total.start();
+            QElapsedTimer key;
+            key.start();
+            pane->find(QStringLiteral("lazy dog"), 0);
+            firstKey = key.nsecsElapsed() / 1e6;
+            for (int guard = 0; (searching || current < 0) && guard < 200000; ++guard) {
+                QApplication::processEvents(QEventLoop::AllEvents, 5);
+                if (current >= 0 && firstMatch <= 0.0) {
+                    firstMatch = total.nsecsElapsed() / 1e6;
+                }
+                if (searching || current < 0) QThread::usleep(200);
+            }
+        }
+        if (found <= 0 || current < 0) {
+            std::fprintf(stderr, "perf-bench: text find found %d (current %d)\n", found, current);
+            return 2;
+        }
+        results.append({"text find keystroke, GUI cost", firstKey, 2});
+        results.append({"text find keystroke to first match", firstMatch, 16});
+        pane->clearFind();
+        QObject::disconnect(connection);
+    }
+
     // 1c. Correctness: a search hit in another note's source opens that note,
     //     loads its source at once (not on the deferred pass), and shows the
     //     paragraph on its page, selected.
@@ -388,6 +447,27 @@ int main(int argc, char **argv)
     // 2. Full window render (theme / painting cost).
     results.append({"full window render", medianMs(30, [&] { window.grab(); }), 6});
 
+    // Home's custom-painted table: virtualised, so painting 1000 rows must
+    // only touch the visible rows.
+    {
+        NotesTable table(nullptr);
+        table.resize(900, 650);
+        QVector<NotesTable::Row> rows;
+        rows.reserve(1000);
+        const QDateTime base = QDateTime::currentDateTime();
+        for (int i = 0; i < 1000; ++i) {
+            rows.append({QStringLiteral("id-%1").arg(i), QStringLiteral("Work item %1").arg(i),
+                         QStringLiteral("A preview snippet of work item %1 that fits one row.").arg(i),
+                         i % 4, base.addSecs(-i * 60), i % 5 == 0});
+        }
+        table.setRows(rows);
+        table.show();
+        QApplication::processEvents();
+        results.append({"Home table paint (1k rows)", medianMs(30, [&] {
+            table.viewport()->repaint();
+        }), 6});
+    }
+
     // 3. Cursor moves inside a [[anchor:N]] line (resolves the anchor).
     editor->setFocus();
     QTextCursor cursor = editor->textCursor();
@@ -485,6 +565,57 @@ int main(int argc, char **argv)
         pane->showParagraph(previewPath, 0, 200 + previewOffset, 120);
         QApplication::processEvents();
     }), 25});
+
+    // 5c. Page annotations: 1000 marks spread across every page. Paint and
+    //     hit-testing are indexed by page, so only page 0's ~16 marks touch
+    //     each frame.
+    {
+        if (auto *navigator = pdfView->pageNavigator()) {
+            navigator->jump(0, QPointF());
+        }
+        QApplication::processEvents();
+        const int pages = qMax(1, pdfView->document() ? pdfView->document()->pageCount() : 1);
+        QVector<SourceMark> annotations;
+        annotations.reserve(1000);
+        const QDateTime now = QDateTime::currentDateTime();
+        for (int i = 0; i < 1000; ++i) {
+            SourceMark mark;
+            mark.id = QStringLiteral("bench-%1").arg(i);
+            mark.page = i % pages;
+            mark.kind = SourceMarkKind::Box;
+            mark.color = QColor(255, 214, 64);
+            mark.width = 2.0;
+            mark.rect = QRectF(20 + (i % 10) * 5, 20 + ((i / 10) % 10) * 5, 12, 12);
+            mark.created = mark.modified = now;
+            annotations.append(mark);
+        }
+        pdfView->setAnnotations(annotations);
+        QApplication::processEvents();
+        results.append({"PDF annotations paint (1k)", medianMs(30, [&] {
+            pdfView->viewport()->repaint();
+        }), 6});
+
+        pdfView->setTool(PdfSelectionView::Tool::Select);
+        const QRectF page0 = pdfView->pageRect(0);
+        const QSizeF points0 = pdfView->document()->pagePointSize(0);
+        const QPoint hit = (page0.topLeft()
+                            + QPointF(26.0 * page0.width() / points0.width(),
+                                      26.0 * page0.height() / points0.height())).toPoint();
+        QTest::mousePress(viewport, Qt::LeftButton, {}, hit);
+        QTest::mouseRelease(viewport, Qt::LeftButton, {}, hit);
+        QApplication::processEvents();
+        if (!pdfView->hasSelectedMark()) {
+            std::fprintf(stderr, "perf-bench: annotation hit-test missed\n");
+            return 2;
+        }
+        results.append({"PDF annotations hit-test (1k)", medianMs(30, [&] {
+            QTest::mousePress(viewport, Qt::LeftButton, {}, hit);
+            QTest::mouseRelease(viewport, Qt::LeftButton, {}, hit);
+        }), 2});
+        pdfView->setTool(PdfSelectionView::Tool::Text);
+        pdfView->setAnnotations({});
+        QApplication::processEvents();
+    }
 
     // 6. Ctrl+K search: one query + result list rebuild, as per keystroke.
     //    Index holds both notes and every page of both 66-page PDFs.

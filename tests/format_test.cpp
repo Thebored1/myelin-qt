@@ -294,4 +294,25 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
    const bool ok=!t.isNull() && !h.isNull() && qAbs(t.x()-h.x())<=2 && qAbs(t.y()-h.y())<=2;
    if(!ok) fails++;
    printf("%s placeholder starts at the writing position (%d,%d vs %d,%d)\n", ok?"ok  ":"FAIL", h.x(),h.y(),t.x(),t.y()); }
+ { // Precise source edits let listeners update incrementally (no full-note
+   // scan per keystroke); undo/redo signal a whole-source change and save.
+   MarkdownEditor n; n.resize(700,500); n.show();
+   n.setMarkdownSource("hello"); QApplication::processEvents();
+   int edited=0, lastStart=-99, lastRemoved=-99, lastAdded=-99, changed=0;
+   QObject::connect(&n,&MarkdownEditor::sourceEdited,[&](int s,int r,int a){
+     ++edited; lastStart=s; lastRemoved=r; lastAdded=a; });
+   QObject::connect(&n,&MarkdownEditor::sourceChanged,[&]{ ++changed; });
+   QTextCursor c(n.document()); n.setTextCursor(c); QApplication::processEvents();
+   QTest::keyClicks(&n,"x"); QApplication::processEvents();
+   const int typedStart=lastStart, typedRemoved=lastRemoved, typedAdded=lastAdded;
+   const bool typedOk=edited>0 && typedStart==0 && typedRemoved==0 && typedAdded==1
+                      && n.markdownSource()=="xhello" && changed>0;
+   const int beforeUndo=changed;
+   QTest::keyClick(&n,Qt::Key_Z,Qt::ControlModifier); QApplication::processEvents();
+   const bool undoOk=n.markdownSource()=="hello" && lastStart==-1 && lastRemoved==0
+                     && lastAdded==0 && changed>beforeUndo;
+   if(!typedOk || !undoOk) ++fails;
+   printf("%s precise source edit signal and undo save (typed %d %d %d, undo %d, changed %d)\n",
+          typedOk&&undoOk?"ok  ":"FAIL",typedStart,typedRemoved,typedAdded,lastStart,changed);
+ }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

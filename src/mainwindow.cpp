@@ -2,6 +2,7 @@
 
 #include "markdowneditor.h"
 #include "activitybar.h"
+#include "documentstore.h"
 #include "exporter.h"
 #include "findbar.h"
 #include "homewidgets.h"
@@ -74,11 +75,35 @@
 namespace {
 constexpr int kAutoSaveDelayMs = 500;
 constexpr int kPreviewLength = 200;
+constexpr int kFilterDelayMs = 80;
+constexpr int kAnchorWindowMargin = 64; // max "](anchor:" + 32-char id + ")"
+
+// Counts anchor link tokens whose "](anchor:" starts in [from, to).
+void countAnchorTokens(const QString &body, int from, int to, QHash<QString, int> &counts,
+                       int delta)
+{
+    static const QString link = QStringLiteral("](anchor:");
+    from = qBound(0, from, int(body.size()));
+    to = qBound(from, to, int(body.size()));
+    for (qsizetype at = body.indexOf(link, from); at >= 0 && at < to;
+         at = body.indexOf(link, at + 1)) {
+        qsizetype i = at + link.size();
+        const qsizetype idFrom = i;
+        while (i < body.size() && Note::isAnchorIdChar(body.at(i)) && i - idFrom < 32) ++i;
+        if (i > idFrom && i < body.size() && body.at(i) == QLatin1Char(')')) {
+            const QString id = body.mid(idFrom, i - idFrom);
+            const int value = counts.value(id, 0) + delta;
+            if (value <= 0) counts.remove(id);
+            else counts.insert(id, value);
+        }
+    }
+}
 }
 
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_store(new NoteStore(this))
+    , m_documents(new DocumentStore(this))
     , m_saveTimer(new QTimer(this))
 {
     setWindowTitle(tr("Myelin Notes"));
@@ -86,6 +111,9 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(kAutoSaveDelayMs);
+    m_filterTimer = new QTimer(this);
+    m_filterTimer->setSingleShot(true);
+    m_filterTimer->setInterval(kFilterDelayMs);
     m_sourcePaneWidth = qBound(160, QSettings().value(QStringLiteral("ui/sourcePaneWidth"), 440).toInt(), 1200);
     m_useGpuModel = QSettings().value(QStringLiteral("model/device"), QStringLiteral("gpu")).toString()
         != QLatin1String("cpu");
@@ -120,8 +148,11 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildUi();
     connectSignals();
-    refreshList();
-    rebuildRecent(); // the app opens on Home
+    // The app opens on Home: populate the lists but do not load any work's
+    // sources until the user opens it (or a note is created/restored).
+    populateWorkList(true);
+    updateEditorState();
+    rebuildRecent();
 
     // Catch up the index: notes are cheap; sources skip unless size/mtime changed.
     for (const Note &note : m_store->notes()) {
@@ -131,6 +162,12 @@ MainWindow::MainWindow(QWidget *parent)
             if (m_paragraphs) {
                 m_paragraphs->indexSource(note.id, path);
             }
+        }
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        m_index->indexSource(document.id, document.path);
+        if (m_paragraphs) {
+            m_paragraphs->indexSource(document.id, document.path);
         }
     }
     m_currentSource = m_sources->currentIndex();
@@ -145,6 +182,7 @@ MainWindow::MainWindow(QWidget *parent)
     }
     m_sources->pruneBlocks(referencedBlocks);
     requestBlockAssignments();
+    pruneOrphanedContent(); // background: drop blocks/marks of removed work
 
     statusBar()->hide();
 }
@@ -209,12 +247,12 @@ void MainWindow::buildUi()
     top->addWidget(mark);
     top->addWidget(name);
     top->addSpacing(18);
-    m_homeButton = ghost(tr("Home"), topBar, tr("Home: all notes (Alt+Home)"));
+    m_homeButton = ghost(tr("Home"), topBar, tr("Home: all work (Alt+Home)"));
     top->addWidget(m_homeButton);
-    auto *exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
+    m_exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
     auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
     auto *settingsButton = ghost(tr("Settings"), topBar);
-    top->addWidget(exportButton);
+    top->addWidget(m_exportButton);
     top->addWidget(settingsButton);
     top->addWidget(helpButton);
     top->addStretch(1);
@@ -248,6 +286,77 @@ void MainWindow::buildUi()
     m_homeScreen = home;
     m_noteScreen = noteScreen;
 
+    // New work: a screen of its own, reached from Home, Ctrl+N or the
+    // sidebar. One choice per action, centred on the same surface as Home.
+    auto *newWorkScreen = new QWidget(m_screens);
+    auto *newWorkLayout = new QVBoxLayout(newWorkScreen);
+    newWorkLayout->setContentsMargins(8, 0, 8, 8);
+    auto *newWorkPane = makePane(newWorkScreen);
+    Theme::tint(newWorkPane, Theme::Surface);
+    Theme::roundCorners(newWorkPane, Theme::Canvas);
+    newWorkLayout->addWidget(newWorkPane);
+    auto *newWorkBody = new QVBoxLayout(newWorkPane);
+    newWorkBody->setContentsMargins(40, 32, 40, 32);
+    newWorkBody->addStretch(1);
+
+    auto *newWorkCard = new QWidget(newWorkPane);
+    newWorkCard->setMaximumWidth(620);
+    auto *cardLayout = new QVBoxLayout(newWorkCard);
+    cardLayout->setContentsMargins(0, 0, 0, 0);
+    cardLayout->setSpacing(8);
+
+    auto *newWorkEyebrow = new QLabel(tr("NEW WORK"), newWorkCard);
+    newWorkEyebrow->setObjectName(QStringLiteral("Section"));
+    cardLayout->addWidget(newWorkEyebrow);
+    cardLayout->addSpacing(4);
+
+    auto *newWorkTitle = new QLabel(tr("What do you want to make?"), newWorkCard);
+    QFont newWorkTitleFont = newWorkTitle->font();
+    newWorkTitleFont.setPixelSize(30);
+    newWorkTitle->setFont(newWorkTitleFont);
+    cardLayout->addWidget(newWorkTitle);
+
+    auto *newWorkHint = new QLabel(
+        tr("A note is where you write. A document is a file you read on its own, "
+           "with no note around it."),
+        newWorkCard);
+    newWorkHint->setWordWrap(true);
+    QPalette newWorkHintPalette = newWorkHint->palette();
+    newWorkHintPalette.setColor(QPalette::WindowText, Theme::TextDim);
+    newWorkHint->setPalette(newWorkHintPalette);
+    cardLayout->addWidget(newWorkHint);
+    cardLayout->addSpacing(24);
+
+    // Each choice is one large clickable card. Its title, explanation and
+    // arrow are painted together, so they cannot overlap or drift apart when
+    // the layout is squeezed.
+    auto *noteChoice = new ChoiceCard(
+        QStringLiteral("✎"), tr("Create note"), tr("Start from a blank page."), true,
+        newWorkCard);
+    m_newWorkNoteButton = noteChoice;
+    cardLayout->addWidget(noteChoice);
+    cardLayout->addSpacing(12);
+
+    auto *documentChoice = new ChoiceCard(
+        QStringLiteral("▤"), tr("Open document"),
+        tr("Bring in a PDF, EPUB, HTML, Markdown or text file to read on its own."), false,
+        newWorkCard);
+    cardLayout->addWidget(documentChoice);
+    cardLayout->addSpacing(24);
+
+    auto *newWorkBack = ghost(tr("← Back to Home"), newWorkCard,
+                              tr("Home: all work (Alt+Home)"));
+    cardLayout->addWidget(newWorkBack, 0, Qt::AlignLeft);
+
+    newWorkBody->addWidget(newWorkCard, 0, Qt::AlignHCenter);
+    newWorkBody->addStretch(1);
+    m_screens->addWidget(newWorkScreen);
+    m_newWorkScreen = newWorkScreen;
+
+    connect(noteChoice, &QAbstractButton::clicked, this, &MainWindow::createNote);
+    connect(documentChoice, &QAbstractButton::clicked, this, &MainWindow::createDocumentFromFile);
+    connect(newWorkBack, &QPushButton::clicked, this, &MainWindow::showHome);
+
     // Home sidebar: part of the frame. Workspace card, navigation, notes.
     auto *sidebar = new QWidget(home);
     // 248 px wide, but no width floor: it hides under 900 px (see
@@ -264,14 +373,14 @@ void MainWindow::buildUi()
     m_navHome = new NavItem(QStringLiteral("⌂"), tr("Home"), QString(), sidebar);
     m_navHome->setSelected(true);
     auto *navSearch = new NavItem(QStringLiteral("⌕"), tr("Search"), tr("Ctrl+K"), sidebar);
-    auto *navNew = new NavItem(QStringLiteral("+"), tr("New note"), tr("Ctrl+N"), sidebar);
+    auto *navNew = new NavItem(QStringLiteral("+"), tr("New work"), tr("Ctrl+N"), sidebar);
     navSearch->clicked = [this] { m_palette->open(); };
-    navNew->clicked = [this] { createNote(); };
+    navNew->clicked = [this] { openNewWork(); };
     sidebarLayout->addWidget(m_navHome);
     sidebarLayout->addWidget(navSearch);
     sidebarLayout->addWidget(navNew);
     sidebarLayout->addSpacing(18);
-    auto *section = new QLabel(tr("NOTES"), sidebar);
+    auto *section = new QLabel(tr("RECENTS"), sidebar);
     section->setObjectName(QStringLiteral("Section"));
     section->setContentsMargins(10, 0, 0, 6);
     sidebarLayout->addWidget(section);
@@ -306,7 +415,7 @@ void MainWindow::buildUi()
     }
     auto *crumbSep = new QLabel(QStringLiteral("›"), homeMain);
     crumbSep->setPalette(crumbRoot->palette());
-    m_crumb = new QLabel(tr("All notes"), homeMain);
+    m_crumb = new QLabel(tr("All work"), homeMain);
     crumbRow->addWidget(crumbRoot);
     crumbRow->addWidget(crumbSep);
     crumbRow->addWidget(m_crumb);
@@ -314,22 +423,22 @@ void MainWindow::buildUi()
     // Actions sit on the breadcrumb row and the search on the tabs row, so
     // Home stays narrow enough for the window to snap to a third/half of
     // the screen (window managers refuse to snap a wider window).
-    m_deleteButton = ghost(tr("Delete"), homeMain, tr("Delete the selected note"));
+    m_deleteButton = ghost(tr("Delete"), homeMain, tr("Delete the selected work"));
     crumbRow->addWidget(m_deleteButton);
-    m_newButton = new QPushButton(tr("+ New note"), homeMain);
+    m_newButton = new QPushButton(tr("+ New work"), homeMain);
     m_newButton->setObjectName(QStringLiteral("Primary"));
     m_newButton->setCursor(Qt::PointingHandCursor);
-    m_newButton->setToolTip(tr("New note (Ctrl+N)"));
+    m_newButton->setToolTip(tr("New work (Ctrl+N)"));
     crumbRow->addWidget(m_newButton);
     homeMainLayout->addLayout(crumbRow);
     auto *toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(16, 4, 16, 12);
     toolRow->setSpacing(8);
-    m_homeTabs = new SegmentedTabs({tr("All notes"), tr("With sources"), tr("Drafts")}, homeMain);
+    m_homeTabs = new SegmentedTabs({tr("All"), tr("Notes"), tr("Documents")}, homeMain);
     toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
-    m_search->setPlaceholderText(tr("Search notes…"));
+    m_search->setPlaceholderText(tr("Search work…"));
     m_search->setClearButtonEnabled(true);
     m_search->setMinimumWidth(110);
     m_search->setMaximumWidth(240);
@@ -344,11 +453,11 @@ void MainWindow::buildUi()
     m_homeSidebar = sidebar;
     home->installEventFilter(this);
     m_notesTable->activated = [this](const QString &id) {
-        switchToNote(id);
+        openWork(id);
         showNoteScreen();
     };
     m_homeTabs->changed = [this](int index) {
-        static const char *names[] = {"All notes", "With sources", "Drafts"};
+        static const char *names[] = {"All work", "Notes", "Documents"};
         m_crumb->setText(tr(names[qBound(0, index, 2)]));
         rebuildRecent();
     };
@@ -366,6 +475,7 @@ void MainWindow::buildUi()
     // Editor pane. Keep it wide enough for the Ctrl+K citation picker to fit
     // inside the note pane even when the source pane is wide.
     auto *editor = makePane(splitter);
+    m_editorPane = editor;
     Theme::tint(editor, Theme::EditorBg);
     Theme::roundCorners(editor, Theme::Canvas);
     editor->setMinimumWidth(300); // the toolbar overflows instead of forcing width
@@ -419,7 +529,7 @@ void MainWindow::buildUi()
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({m_sourcePaneWidth, 900});
     connect(splitter, &QSplitter::splitterMoved, this, [this](int, int) {
-        if (m_sources->isVisible()) {
+        if (m_sources->isVisible() && m_editorPane && m_editorPane->isVisible()) {
             const int width = m_splitter->sizes().value(0);
             if (width > 0) {
                 m_sourcePaneWidth = width;
@@ -429,7 +539,7 @@ void MainWindow::buildUi()
     });
 
     connect(m_homeButton, &QPushButton::clicked, this, &MainWindow::showHome);
-    connect(exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
+    connect(m_exportButton, &QPushButton::clicked, this, &MainWindow::exportWorkspace);
     connect(settingsButton, &QPushButton::clicked, this, &MainWindow::openSettings);
     connect(helpButton, &QPushButton::clicked, this, [this] {
         for (QAction *action : actions()) {
@@ -448,16 +558,27 @@ void MainWindow::buildUi()
 
 void MainWindow::connectSignals()
 {
-    connect(m_search, &QLineEdit::textChanged, this, &MainWindow::refreshList);
-    connect(m_search, &QLineEdit::textChanged, this, [this] { rebuildRecent(); });
+    connect(m_search, &QLineEdit::textChanged, this, [this] { m_filterTimer->start(); });
+    connect(m_filterTimer, &QTimer::timeout, this, &MainWindow::applyWorkFilter);
     connect(m_list, &QListWidget::currentRowChanged, this, [this] { onSelectionChanged(); });
     // Picking a note on Home opens it on the note screen.
-    connect(m_list, &QListWidget::itemClicked, this, [this] { showNoteScreen(); });
-    connect(m_list, &QListWidget::itemActivated, this, [this] { showNoteScreen(); });
-    connect(m_newButton, &QPushButton::clicked, this, &MainWindow::createNote);
+    connect(m_list, &QListWidget::itemClicked, this, [this] {
+        onSelectionChanged();
+        showNoteScreen();
+    });
+    connect(m_list, &QListWidget::itemActivated, this, [this] {
+        onSelectionChanged();
+        showNoteScreen();
+    });
+    connect(m_newButton, &QPushButton::clicked, this, &MainWindow::openNewWork);
+    connect(m_documents, &DocumentStore::documentsChanged, this, [this] {
+        refreshList();
+        if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
+    });
     connect(m_deleteButton, &QPushButton::clicked, this, &MainWindow::deleteCurrentNote);
     connect(m_title, &QLineEdit::textEdited, this, &MainWindow::onEditorChanged);
     connect(m_body, &MarkdownEditor::sourceChanged, this, &MainWindow::onEditorChanged);
+    connect(m_body, &MarkdownEditor::sourceEdited, this, &MainWindow::onEditorSourceEdited);
     connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::flushPendingSave);
     connect(m_store, &NoteStore::notesChanged, this, &MainWindow::refreshList);
     connect(m_store, &NoteStore::notesChanged, this, [this] {
@@ -516,7 +637,7 @@ void MainWindow::connectSignals()
     auto *newAction = new QAction(this);
     newAction->setShortcut(QKeySequence::New);
     newAction->setShortcutContext(Qt::WindowShortcut);
-    connect(newAction, &QAction::triggered, this, &MainWindow::createNote);
+    connect(newAction, &QAction::triggered, this, &MainWindow::openNewWork);
     addAction(newAction);
 
     auto *homeAction = new QAction(this);
@@ -544,8 +665,11 @@ void MainWindow::connectSignals()
     m_palette = new SearchPalette(m_index, m_paragraphs, this);
     m_palette->setPlacementWidget(m_body);
     m_palette->setTitleResolver([this](const QString &id) {
-        const Note *note = m_store->note(id);
-        return note ? note->displayTitle() : QString();
+        if (const Note *note = m_store->note(id)) return note->displayTitle();
+        if (const SourceDocument *document = m_documents->document(id)) {
+            return document->displayTitle();
+        }
+        return QString();
     });
     connect(m_palette, &SearchPalette::activated, this, [this](const SearchIndex::Hit &hit) {
         openSearchResult(hit.noteId, hit.path, hit.page);
@@ -595,6 +719,8 @@ void MainWindow::connectSignals()
         m_sources->setFocus();
     });
     connect(m_sources, &SourcePane::findCount, m_sourceFind, &FindBar::setCount);
+    connect(m_sources, &SourcePane::findRequested, this,
+            [this] { m_sourceFind->open(m_sources->selectedTextForFind()); });
     connect(m_sources, &SourcePane::currentChanged, this, [this] {
         // Another source: the same query, searched there.
         if (m_sourceFind->isVisible()) m_sources->find(m_sourceFind->query(), 0);
@@ -634,12 +760,12 @@ void MainWindow::connectSignals()
                "  Ctrl+Y, Ctrl+Shift+Z Redo\n"
                "  Arrows, Home/End    Move cursor (hold Shift to select)\n"
                "\nNotes\n"
-               "  Ctrl+N              New note\n"
-               "  Alt+Home            Home: all notes and recent notes\n"
+               "  Ctrl+N              New work\n"
+               "  Alt+Home            Home: all work and recents\n"
                "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
                "  Ctrl+F              Find in the note or source (whichever has focus)\n"
                "                      (Enter / Shift+Enter: next / previous)\n"
-               "  Ctrl+Shift+F        Filter the notes list\n"
+               "  Ctrl+Shift+F        Filter the work list\n"
                "  Ctrl+1..9          Show source N (press again to return)\n"
                "  Hold Ctrl           Expand source names at bottom\n"
                "  Ctrl+K             Find/cite the paragraph at the cursor\n"
@@ -663,71 +789,190 @@ void MainWindow::connectSignals()
     addAction(helpAction);
 }
 
-void MainWindow::refreshList()
+void MainWindow::ensureFilterCache()
 {
-    flushPendingSave();
-
-    const QString preferredId = m_currentId;
     const QString filter = m_search->text().trimmed();
+    if (m_filterCacheValid && m_filterCacheText == filter) return;
+    m_filterCacheValid = true;
+    m_filterCacheText = filter;
+    m_filterMatchedNotes.clear();
+    m_filterMatchedDocs.clear();
+    if (filter.isEmpty()) return;
+    for (const Note &note : m_store->notes()) {
+        if (note.title.contains(filter, Qt::CaseInsensitive)
+            || note.body.contains(filter, Qt::CaseInsensitive)) {
+            m_filterMatchedNotes.insert(note.id);
+        }
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        if (document.title.contains(filter, Qt::CaseInsensitive)
+            || QFileInfo(document.path).fileName().contains(filter, Qt::CaseInsensitive)) {
+            m_filterMatchedDocs.insert(document.id);
+        }
+    }
+}
 
-    QVector<Note> notes = m_store->notes();
-    std::sort(notes.begin(), notes.end(), [](const Note &a, const Note &b) {
+QString MainWindow::populateWorkList(bool selectCurrent)
+{
+    const QString preferredId = m_currentDocumentId.isEmpty() ? m_currentId
+                                                              : m_currentDocumentId;
+    const QString filter = m_search->text().trimmed();
+    ensureFilterCache();
+
+    struct Entry
+    {
+        QString id;
+        QString title;
+        QString tooltip;
+        QString kind;
+        QDateTime modified;
+    };
+    QVector<Entry> entries;
+    entries.reserve(m_store->notes().size() + m_documents->documents().size());
+    for (const Note &note : m_store->notes()) {
+        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
+        entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
+                        QStringLiteral("note"), note.modified});
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
+        const QString name = QFileInfo(document.path).fileName();
+        entries.append({document.id, document.displayTitle(),
+                        tr("Document · %1").arg(name), QStringLiteral("document"),
+                        document.modified});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         return a.modified > b.modified;
     });
 
     m_list->blockSignals(true);
     m_list->clear();
-    for (const Note &note : notes) {
-        if (!filter.isEmpty()
-            && !note.title.contains(filter, Qt::CaseInsensitive)
-            && !note.body.contains(filter, Qt::CaseInsensitive)) {
-            continue;
-        }
-        auto *item = new QListWidgetItem(note.displayTitle(), m_list);
-        item->setData(Qt::UserRole, note.id);
-        item->setToolTip(note.body.left(kPreviewLength));
+    for (const Entry &entry : std::as_const(entries)) {
+        auto *item = new QListWidgetItem(entry.title, m_list);
+        item->setData(Qt::UserRole, entry.id);
+        item->setData(Qt::UserRole + 1, entry.kind);
+        item->setToolTip(entry.tooltip);
     }
-    m_list->blockSignals(false);
-
-    QString nextId;
+    int preferredRow = -1;
     for (int row = 0; row < m_list->count(); ++row) {
         if (m_list->item(row)->data(Qt::UserRole).toString() == preferredId) {
-            nextId = preferredId;
+            preferredRow = row;
             break;
         }
     }
-    if (nextId.isEmpty() && m_list->count() > 0) {
-        nextId = m_list->item(0)->data(Qt::UserRole).toString();
+    if (selectCurrent) {
+        m_list->setCurrentRow(preferredRow);
+        m_list->blockSignals(false);
+        return {};
     }
+    m_list->blockSignals(false);
 
-    switchToNote(nextId);
+    if (preferredRow >= 0) return preferredId;
+    if (m_list->count() > 0) {
+        return m_list->item(0)->data(Qt::UserRole).toString();
+    }
+    return {};
+}
+
+void MainWindow::refreshList()
+{
+    flushPendingSave();
+    m_filterCacheValid = false;
+    openWork(populateWorkList(false));
     updateEditorState();
+}
+
+void MainWindow::applyWorkFilter()
+{
+    populateWorkList(true);
+    if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
+}
+
+void MainWindow::refreshReferencedAnchors(const Note &note, const QString &body)
+{
+    m_referenceBody = body;
+    m_anchorRefCounts.clear();
+    countAnchorTokens(body, 0, int(body.size()) + 1, m_anchorRefCounts, 1);
+    m_anchorCountsValid = true;
+    QVector<bool> referenced(note.anchors.size(), false);
+    for (int k = 0; k < note.anchors.size(); ++k) {
+        const QString &id = note.anchors.at(k).id;
+        referenced[k] = !id.isEmpty() && m_anchorRefCounts.value(id, 0) > 0;
+    }
+    m_sources->setReferencedAnchors(referenced);
+}
+
+void MainWindow::onEditorSourceEdited(int start, int removed, int added)
+{
+    if (m_loading || m_currentId.isEmpty()) return;
+    const Note *note = m_store->note(m_currentId);
+    if (!note) return;
+    const QString body = m_body->markdownSource();
+    if (!m_anchorCountsValid || start < 0 || removed < 0 || added < 0
+        || start > m_referenceBody.size() || start + removed > m_referenceBody.size()
+        || body.size() != m_referenceBody.size() - removed + added) {
+        refreshReferencedAnchors(*note, body);
+        return;
+    }
+    // Only link tokens starting near the edit can have appeared, changed or
+    // vanished. (A token is at most "](anchor:" + 32-char id + ")" = 42 chars.)
+    const int from = qMax(0, start - kAnchorWindowMargin);
+    countAnchorTokens(m_referenceBody, from, start + removed, m_anchorRefCounts, -1);
+    countAnchorTokens(body, from, start + added, m_anchorRefCounts, 1);
+    m_referenceBody = body;
+    QVector<bool> referenced(note->anchors.size(), false);
+    for (int k = 0; k < note->anchors.size(); ++k) {
+        const QString &id = note->anchors.at(k).id;
+        referenced[k] = !id.isEmpty() && m_anchorRefCounts.value(id, 0) > 0;
+    }
+    m_sources->setReferencedAnchors(referenced);
+}
+
+void MainWindow::pruneOrphanedContent()
+{
+    QVector<QString> liveSources;
+    QVector<QByteArray> keepDocs;
+    for (const Note &note : m_store->notes()) {
+        for (const QString &path : note.documents) liveSources.append(path);
+        for (const Anchor &anchor : note.anchors) {
+            if (anchor.sourceSha256.size() == 32) keepDocs.append(anchor.sourceSha256);
+        }
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        liveSources.append(document.path);
+    }
+    m_sources->pruneOrphanedContent(liveSources, keepDocs);
 }
 
 void MainWindow::onSelectionChanged()
 {
     const QListWidgetItem *item = m_list->currentItem();
-    switchToNote(item ? item->data(Qt::UserRole).toString() : QString());
+    if (!item) {
+        openWork(QString());
+        return;
+    }
+    const QString kind = item->data(Qt::UserRole + 1).toString();
+    const QString id = item->data(Qt::UserRole).toString();
+    if (kind == QLatin1String("document")) {
+        openDocument(id);
+    } else {
+        switchToNote(id);
+    }
 }
 
 void MainWindow::switchToNote(const QString &id)
 {
-    if (id != m_currentId) {
+    if (id != m_currentId || !m_currentDocumentId.isEmpty()) {
         flushPendingSave();
+        saveSourcePaneWidth(); // the work being left keeps its own width
+        m_currentDocumentId.clear();
         m_currentId = id;
+        loadSourcePaneWidth();
+        if (m_editorPane) m_editorPane->show();
         loadNoteIntoEditor(id);
     }
 
-    m_list->blockSignals(true);
-    int row = -1;
-    for (int i = 0; i < m_list->count(); ++i) {
-        if (m_list->item(i)->data(Qt::UserRole).toString() == id) {
-            row = i;
-            break;
-        }
-    }
-    m_list->setCurrentRow(row);
-    m_list->blockSignals(false);
+    selectWorkInList(id);
 }
 
 void MainWindow::loadNoteIntoEditor(const QString &id)
@@ -767,6 +1012,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         m_title->setText(note->title);
         m_title->setCursorPosition(0); // show the start of long titles
         m_body->setMarkdownSource(note->body);
+        m_referenceBody = note->body;
+        m_anchorRefCounts.clear();
+        m_anchorCountsValid = false;
         if (m_noteFind && m_noteFind->isVisible()) {
             m_noteFind->setCount(-1, -1); // the query stays; Enter finds in this note
         }
@@ -787,6 +1035,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
         m_title->clear();
         m_sources->loadNoteDocuments({}, false);
         m_body->setMarkdownSource(QString());
+        m_referenceBody.clear();
+        m_anchorRefCounts.clear();
+        m_anchorCountsValid = false;
         m_status->clear();
     }
     m_loading = false;
@@ -796,6 +1047,7 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
 void MainWindow::showHome()
 {
     flushPendingSave();
+    saveSourcePaneWidth();
     rebuildRecent();
     m_screens->setCurrentWidget(m_homeScreen);
     m_homeButton->setEnabled(false);
@@ -808,6 +1060,10 @@ void MainWindow::showNoteScreen()
     m_screens->setCurrentWidget(m_noteScreen);
     m_homeButton->setEnabled(true);
     applySourcePaneWidth();
+    if (!m_currentDocumentId.isEmpty()) {
+        m_sources->setFocus();
+        return;
+    }
     if (!m_title->hasFocus()) m_body->setFocus();
 }
 
@@ -816,30 +1072,40 @@ void MainWindow::rebuildRecent()
     // Home's table: filtered by the tab and the search, newest first. Built
     // only while Home is shown (or about to be); rows are plain data.
     const QString filter = m_search->text().trimmed();
-    const int tab = m_homeTabs->current();
+    const int tab = m_homeTabs->current(); // 0 all, 1 notes, 2 documents
+    ensureFilterCache();
     QVector<NotesTable::Row> rows;
-    rows.reserve(m_store->notes().size());
+    rows.reserve(m_store->notes().size() + m_documents->documents().size());
     static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
-    int total = 0;
+    int noteCount = 0;
+    int documentCount = 0;
     for (const Note &note : m_store->notes()) {
-        ++total;
-        const int sources = int(note.documents.size());
-        if ((tab == 1 && sources == 0) || (tab == 2 && sources > 0)) continue;
-        if (!filter.isEmpty() && !note.title.contains(filter, Qt::CaseInsensitive)
-            && !note.body.contains(filter, Qt::CaseInsensitive)) {
-            continue;
-        }
+        ++noteCount;
+        if (tab == 2) continue;
+        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
         preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
-        rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(), sources,
-                     note.modified});
+        rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(),
+                     int(note.documents.size()), note.modified, false});
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        ++documentCount;
+        if (tab == 1) continue;
+        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
+        const QString name = QFileInfo(document.path).fileName();
+        rows.append({document.id, document.displayTitle(), name, 1,
+                     document.modified, true});
     }
     std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
         return a.modified > b.modified;
     });
     m_notesTable->setRows(rows);
-    m_notesTable->setCurrentId(m_currentId);
-    m_workspaceCard->setSubtitle(total == 1 ? tr("1 note") : tr("%1 notes").arg(total));
+    m_notesTable->setCurrentId(m_currentDocumentId.isEmpty() ? m_currentId : m_currentDocumentId);
+    QString subtitle = noteCount == 1 ? tr("1 note") : tr("%1 notes").arg(noteCount);
+    if (documentCount > 0) {
+        subtitle += tr(" · %1 docs").arg(documentCount);
+    }
+    m_workspaceCard->setSubtitle(subtitle);
 }
 
 void MainWindow::loadPendingSources()
@@ -851,7 +1117,8 @@ void MainWindow::loadPendingSources()
     const Note *note = m_store->note(m_pendingSourceNote);
     if (!note) return;
     m_sources->setKnownAnchors(note->anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note->body, note->anchors));
+    refreshReferencedAnchors(*note,
+        m_currentId == note->id ? m_body->markdownSource() : note->body);
     pushSourceLabels(*note);
     m_sources->loadNoteDocuments(note->documents, true);
     // An anchor under the opening cursor could not be shown before its
@@ -863,10 +1130,13 @@ void MainWindow::loadPendingSources()
 void MainWindow::updateEditorState()
 {
     const bool hasNote = !m_currentId.isEmpty() && m_store->note(m_currentId) != nullptr;
+    const bool hasDocument = !m_currentDocumentId.isEmpty()
+        && m_documents->document(m_currentDocumentId) != nullptr;
     m_title->setEnabled(hasNote);
     m_body->setEnabled(hasNote);
     if (m_formatBar) m_formatBar->setEnabled(hasNote);
-    m_deleteButton->setEnabled(hasNote);
+    m_deleteButton->setEnabled(hasNote || hasDocument);
+    if (m_exportButton) m_exportButton->setEnabled(hasNote);
 
     if (hasNote) {
         m_title->setPlaceholderText(tr("Title"));
@@ -884,10 +1154,6 @@ void MainWindow::onEditorChanged()
     }
     m_status->setText(tr("Unsaved changes…"));
     m_saveTimer->start();
-    if (const Note *note = m_store->note(m_currentId)) {
-        m_sources->setReferencedAnchors(
-            Note::referencedAnchors(m_body->markdownSource(), note->anchors));
-    }
 }
 
 void MainWindow::saveCurrentEditor()
@@ -929,6 +1195,7 @@ void MainWindow::flushPendingSave()
 
 void MainWindow::onNoteSaved(const QString &id)
 {
+    m_filterCacheValid = false;
     if (const Note *note = m_store->note(id)) {
         m_index->indexNote(id, note->title, note->body); // queued to the worker
     }
@@ -945,6 +1212,45 @@ void MainWindow::onNoteSaved(const QString &id)
     }
 }
 
+void MainWindow::openNewWork()
+{
+    showNewWorkScreen();
+}
+
+void MainWindow::showNewWorkScreen()
+{
+    flushPendingSave();
+    saveSourcePaneWidth();
+    m_screens->setCurrentWidget(m_newWorkScreen);
+    m_homeButton->setEnabled(true);
+    // Enter after Ctrl+N makes a note, the primary action.
+    m_newWorkNoteButton->setFocus();
+}
+
+void MainWindow::createDocumentFromFile()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open document"), QString(),
+        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QString error;
+    const SourceDocument document = m_documents->createFromFile(path, &error);
+    if (document.id.isEmpty()) {
+        QMessageBox::warning(this, tr("Open document"),
+                             error.isEmpty() ? tr("The document could not be opened.") : error);
+        return;
+    }
+    m_index->indexSource(document.id, document.path);
+    if (m_paragraphs) {
+        m_paragraphs->indexSource(document.id, document.path);
+    }
+    openDocument(document.id);
+    showNoteScreen();
+    m_sources->setFocus();
+}
+
 void MainWindow::createNote()
 {
     flushPendingSave();
@@ -959,8 +1265,131 @@ void MainWindow::createNote()
     m_title->selectAll();
 }
 
+void MainWindow::openWork(const QString &id)
+{
+    if (id.isEmpty()) {
+        switchToNote(QString());
+        return;
+    }
+    if (m_documents->document(id)) {
+        openDocument(id);
+    } else {
+        switchToNote(id);
+    }
+}
+
+void MainWindow::selectWorkInList(const QString &id)
+{
+    m_list->blockSignals(true);
+    int row = -1;
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(Qt::UserRole).toString() == id) {
+            row = i;
+            break;
+        }
+    }
+    m_list->setCurrentRow(row);
+    m_list->blockSignals(false);
+}
+
+void MainWindow::openDocument(const QString &id, bool deferSources)
+{
+    const SourceDocument *document = m_documents->document(id);
+    if (!document) {
+        return;
+    }
+    if (id == m_currentDocumentId) {
+        const QString path = document->path;
+        if (!deferSources && !m_sources->documents().contains(path)) {
+            ++m_sourceLoadSerial; // cancel a queued deferred load
+            m_sources->loadNoteDocuments({path}, false);
+            m_currentSource = m_sources->currentIndex();
+        }
+        selectWorkInList(id);
+        return;
+    }
+
+    flushPendingSave();
+    saveSourcePaneWidth(); // the work being left keeps its own width
+    ++m_sourceLoadSerial;
+    m_sourcesPending = false;
+    m_pendingSourceNote.clear();
+
+    m_loading = true;
+    m_currentId.clear();
+    m_currentDocumentId = id;
+    loadSourcePaneWidth();
+    if (m_editorPane) m_editorPane->hide();
+    m_title->clear();
+    m_body->setMarkdownSource(QString());
+    m_lastCursorAnchor.clear();
+
+    m_sources->setKnownAnchors({});
+    m_sources->setReferencedAnchors({});
+    QHash<QString, QString> titles;
+    titles.insert(document->path, document->displayTitle());
+    m_sources->setSourceTitles(titles);
+    QHash<QString, QString> labels;
+    labels.insert(document->path, tr("Document"));
+    m_sources->setSourceLabels(labels);
+    m_referenceBody.clear();
+    m_anchorRefCounts.clear();
+    m_anchorCountsValid = false;
+    const QString documentPath = document->path;
+    m_currentSource = -1;
+    m_loading = false;
+    if (deferSources) {
+        // Like a note switch: show the document pane first, then load/parse
+        // the source on the next event-loop pass.
+        const quint64 serial = ++m_sourceLoadSerial;
+        QMetaObject::invokeMethod(this, [this, serial, documentPath] {
+            if (serial != m_sourceLoadSerial) return;
+            m_sources->loadNoteDocuments({documentPath}, false);
+            m_currentSource = m_sources->currentIndex();
+        }, Qt::QueuedConnection);
+    } else {
+        m_sources->loadNoteDocuments({documentPath}, false);
+        m_currentSource = m_sources->currentIndex();
+    }
+
+    m_previousSource = -1;
+    updateEditorState();
+    selectWorkInList(id);
+}
+
 void MainWindow::deleteCurrentNote()
 {
+    if (!m_currentDocumentId.isEmpty()) {
+        const SourceDocument *document = m_documents->document(m_currentDocumentId);
+        if (!document) {
+            return;
+        }
+        const auto answer = QMessageBox::question(
+            this,
+            tr("Delete document"),
+            tr("Delete the document “%1”? This cannot be undone.").arg(document->displayTitle()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+        const QString id = m_currentDocumentId;
+        m_currentDocumentId.clear();
+        if (m_documents->remove(id)) {
+            m_index->removeNote(id);
+            if (m_paragraphs) {
+                m_paragraphs->removeNote(id);
+            }
+            pruneOrphanedContent();
+            showHome();
+        } else {
+            m_currentDocumentId = id;
+            QMessageBox::warning(this, tr("Delete document"),
+                                 tr("The document could not be deleted."));
+        }
+        return;
+    }
+
     if (m_currentId.isEmpty()) {
         return;
     }
@@ -987,6 +1416,7 @@ void MainWindow::deleteCurrentNote()
         if (m_paragraphs) {
             m_paragraphs->removeNote(id);
         }
+        pruneOrphanedContent();
     } else {
         m_currentId = id;
         loadNoteIntoEditor(id);
@@ -999,15 +1429,17 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
     if (m_currentId.isEmpty()) {
         return;
     }
+    flushPendingSave();
     const Note *current = m_store->note(m_currentId);
     if (!current) {
         return;
     }
     Note note = *current;
+    bool removedAny = false;
     for (const QString &old : std::as_const(note.documents)) {
-        if (paths.contains(old) || !m_store->ownsSource(m_currentId, old)) {
-            continue;
-        }
+        if (paths.contains(old)) continue;
+        removedAny = true;
+        if (!m_store->ownsSource(m_currentId, old)) continue;
         const bool referenced = std::any_of(note.anchors.cbegin(), note.anchors.cend(),
             [&old](const Anchor &a) { return a.sourceUri == old; });
         if (!referenced) {
@@ -1052,6 +1484,7 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
     note.documents = paths;
     m_store->save(note);
     pushSourceLabels(note);
+    if (removedAny) pruneOrphanedContent();
 }
 
 void MainWindow::pushSourceLabels(const Note &note)
@@ -1347,6 +1780,7 @@ void MainWindow::attachOwnCopy(const QString &noteId, const SourceInfo &info, co
 
 void MainWindow::editSourceInfo(const QString &path)
 {
+    if (!m_currentId.isEmpty()) flushPendingSave();
     const Note *current = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
     if (!current) {
         return;
@@ -1432,14 +1866,19 @@ void MainWindow::editSourceInfo(const QString &path)
 
 void MainWindow::openSearchResult(const QString &noteId, const QString &path, int page)
 {
-    if (!m_store->note(noteId)) {
+    const bool isDocument = m_documents->document(noteId) != nullptr;
+    if (!isDocument && !m_store->note(noteId)) {
         return;
     }
     if (!m_search->text().isEmpty()) {
-        m_search->clear(); // the note list filter might hide the result
+        m_search->clear(); // the work list filter might hide the result
     }
-    switchToNote(noteId);
-    loadPendingSources(); // the hit's source must be loaded before it is shown
+    if (isDocument) {
+        openDocument(noteId, false);
+    } else {
+        switchToNote(noteId);
+        loadPendingSources(); // the hit's source must be loaded before it is shown
+    }
     showNoteScreen();
     if (!path.isEmpty()) {
         const int index = static_cast<int>(m_sources->documents().indexOf(path));
@@ -1447,21 +1886,26 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
             m_sources->select(index);
             m_sources->jumpToPage(page);
         }
-    } else {
+    } else if (!isDocument) {
         m_body->setFocus();
     }
 }
 
 void MainWindow::openParagraph(const ParagraphHit &hit)
 {
-    if (!m_store->note(hit.noteId)) {
+    const bool isDocument = m_documents->document(hit.noteId) != nullptr;
+    if (!isDocument && !m_store->note(hit.noteId)) {
         return;
     }
     if (!m_search->text().isEmpty()) {
         m_search->clear();
     }
-    switchToNote(hit.noteId);
-    loadPendingSources(); // the hit's source must be loaded before it is shown
+    if (isDocument) {
+        openDocument(hit.noteId, false);
+    } else {
+        switchToNote(hit.noteId);
+        loadPendingSources(); // the hit's source must be loaded before it is shown
+    }
     showNoteScreen();
     m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
     m_sources->setFocus();
@@ -1487,7 +1931,10 @@ void MainWindow::openSearchForCursor()
 
 void MainWindow::previewParagraph(const ParagraphHit &hit)
 {
-    if (hit.noteId != m_currentId || !m_store->note(hit.noteId)) {
+    const bool currentNote = hit.noteId == m_currentId && m_store->note(hit.noteId);
+    const bool currentDocument = hit.noteId == m_currentDocumentId
+        && m_documents->document(hit.noteId);
+    if (!currentNote && !currentDocument) {
         return;
     }
     // No switchToNote, no focus change: the editor caret stays exactly where
@@ -1519,7 +1966,7 @@ void MainWindow::insertCitation(const ParagraphHit &hit)
     m_store->save(note);
     m_body->setFocus();
     m_sources->setKnownAnchors(note.anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+    refreshReferencedAnchors(note, note.body);
     m_status->setText(tr("Quote inserted at the cursor"));
 }
 
@@ -1837,7 +2284,7 @@ bool MainWindow::migrateAnchorInNote(const QString &noteId, int index,
     }
     if (noteId == m_currentId) {
         m_sources->setKnownAnchors(note.anchors);
-        m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+        refreshReferencedAnchors(note, note.body);
     }
     return true;
 }
@@ -1891,6 +2338,9 @@ void MainWindow::onQuotesPinned(const QVector<Anchor> &anchors)
     if (m_currentId.isEmpty() || anchors.isEmpty()) {
         return;
     }
+    // Save any pending title/body edits before appending the quote; otherwise
+    // setMarkdownSource() below would roll them back.
+    flushPendingSave();
     const Note *current = m_store->note(m_currentId);
     if (!current) {
         return;
@@ -1911,8 +2361,11 @@ void MainWindow::onQuotesPinned(const QVector<Anchor> &anchors)
     m_store->save(note);
     m_body->setMarkdownSource(note.body);
     m_loading = false;
+    m_referenceBody = note.body;
+    m_anchorRefCounts.clear();
+    m_anchorCountsValid = false;
     m_sources->setKnownAnchors(note.anchors);
-    m_sources->setReferencedAnchors(Note::referencedAnchors(note.body, note.anchors));
+    refreshReferencedAnchors(note, note.body);
     m_status->setText(tr("Quote pinned at the end of the note"));
 }
 
@@ -2097,16 +2550,49 @@ void MainWindow::applySourcePaneWidth()
     m_splitter->setSizes({width, editor});
 }
 
+QString MainWindow::currentWorkKey() const
+{
+    if (!m_currentDocumentId.isEmpty()) {
+        return QStringLiteral("document/") + m_currentDocumentId;
+    }
+    if (!m_currentId.isEmpty()) {
+        return QStringLiteral("note/") + m_currentId;
+    }
+    return {};
+}
+
+void MainWindow::loadSourcePaneWidth()
+{
+    const QString key = currentWorkKey();
+    int width = 0;
+    if (!key.isEmpty()) {
+        width = QSettings().value(QStringLiteral("workview/") + key
+                                      + QStringLiteral("/sourcePaneWidth"), 0).toInt();
+    }
+    if (width <= 0) {
+        // A work opened for the first time starts from the last width the
+        // user chose, then keeps its own from then on.
+        width = QSettings().value(QStringLiteral("ui/sourcePaneWidth"), 440).toInt();
+    }
+    m_sourcePaneWidth = qBound(160, width, 1200);
+    applySourcePaneWidth();
+}
+
+void MainWindow::saveSourcePaneWidth()
+{
+    const QString key = currentWorkKey();
+    if (key.isEmpty() || !m_splitter) return;
+    if (m_sources->isVisible() && m_editorPane && m_editorPane->isVisible()) {
+        const int width = m_splitter->sizes().value(0);
+        if (width > 0) m_sourcePaneWidth = width;
+    }
+    QSettings settings;
+    settings.setValue(QStringLiteral("workview/") + key + QStringLiteral("/sourcePaneWidth"),
+                      m_sourcePaneWidth);
+    settings.setValue(QStringLiteral("ui/sourcePaneWidth"), m_sourcePaneWidth);
+}
+
 void MainWindow::saveUiState()
 {
-    if (!m_splitter) {
-        return;
-    }
-    if (m_sources->isVisible()) {
-        const int width = m_splitter->sizes().value(0);
-        if (width > 0) {
-            m_sourcePaneWidth = width;
-        }
-    }
-    QSettings().setValue(QStringLiteral("ui/sourcePaneWidth"), m_sourcePaneWidth);
+    saveSourcePaneWidth();
 }

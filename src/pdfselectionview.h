@@ -1,5 +1,7 @@
 #pragma once
 
+#include "sourcemark.h"
+
 #include <QColor>
 #include <QPdfSelection>
 #include <QPdfView>
@@ -41,6 +43,49 @@ public:
     // view then falls back to the text line under the click.
     using ParagraphCallback = std::function<bool(int page, int offset, int *start, int *end)>;
     void setParagraphCallback(ParagraphCallback callback);
+
+    // Source marks: highlights, ink, labels and shapes in page space.
+    enum class Tool
+    {
+        Text,
+        Select,
+        Highlight,
+        Ink,
+        Label,
+        Box,
+        Ellipse,
+        Line,
+        Arrow,
+        Region,
+        Pan,
+        Eraser,
+    };
+    void setTool(Tool tool);
+    Tool tool() const { return m_tool; }
+    void setMarkColor(const QColor &color);
+    QColor markColor() const { return m_markColor; }
+    void setMarkWidth(qreal width);
+    qreal markWidth() const { return m_markWidth; }
+    void setDocumentSha(const QByteArray &sha);
+    void setAnnotations(const QVector<SourceMark> &marks);
+    const QVector<SourceMark> &annotations() const { return m_annotations; }
+    void addAnnotation(const SourceMark &mark);
+    void setAnnotationsChangedCallback(std::function<void()> callback);
+    void setSelectionChangedCallback(std::function<void()> callback);
+    void setRegionSelectedCallback(std::function<void(int page, const QRectF &rect)> callback);
+    void setMarkupVisible(bool visible);
+    bool markupVisible() const { return m_markupVisible; }
+    // Zoom the page so the page-space rect fills most of the viewport and
+    // bring it into view. Used by the Frame/region tool.
+    void zoomToRect(int page, const QRectF &rect);
+    bool hasSelectedMark() const { return m_selectedMark >= 0; }
+    void deleteSelectedMark();
+    void setSelectedMarkColor(const QColor &color);
+    void setSelectedMarkWidth(qreal width);
+    bool canUndo() const { return !m_undo.isEmpty(); }
+    bool canRedo() const { return !m_redo.isEmpty(); }
+    void undo();
+    void redo();
 
     bool hasSelection() const { return m_selectionPage >= 0 && m_selection && m_selection->isValid(); }
     QString selectedText() const { return hasSelection() ? m_selection->text() : QString(); }
@@ -107,6 +152,16 @@ private:
     void selectAllOnPage();
     void zoomBy(qreal factor);
     int indexAt(int page, QPointF viewPoint) const;
+    QTransform pageTransform(int page) const;
+    int annotationAt(int page, QPointF pagePoint) const;
+    int handleAt(const SourceMark &mark, QPointF pagePoint) const;
+    void pushAnnotationHistory();
+    void commitAnnotations();
+    void rebuildAnnotationIndex();
+    void paintAnnotations(QPainter &painter);
+    void drawArrowHead(QPainter &painter, const QPointF &from, const QPointF &to,
+                       qreal width) const;
+    void updateToolCursor();
     // pdfium character boxes for a page, in page points, mapped to QtPdf
     // indices. Built once per page on the first click there.
     struct PageChars
@@ -158,6 +213,33 @@ private:
     std::function<void()> m_transientCleared;
     ParagraphCallback m_paragraph;
     qint64 m_lastDoubleClick = 0;
+    Tool m_tool = Tool::Text;
+    QColor m_markColor {255, 214, 64};
+    qreal m_markWidth = 2.0;
+    QByteArray m_docSha;
+    QVector<SourceMark> m_annotations;
+    // Page -> indices into m_annotations, in insertion order. Paint and
+    // hit-testing only touch pages/marks that can matter.
+    QHash<int, QVector<int>> m_annotationsByPage;
+    QVector<QVector<SourceMark>> m_undo;
+    QVector<QVector<SourceMark>> m_redo;
+    std::function<void()> m_annotationsChanged;
+    std::function<void()> m_selectionChanged;
+    std::function<void(int, const QRectF &)> m_regionSelected;
+    bool m_markupVisible = true;
+    int m_selectedMark = -1;
+    int m_activeHandle = -1;
+    bool m_markDragging = false;
+    bool m_markHistoryPushed = false;
+    bool m_drawingMark = false;
+    bool m_panning = false;
+    QPointF m_panPress;
+    QPoint m_panScroll;
+    QPointF m_markPress;
+    SourceMark m_markBefore;
+    SourceMark m_draftMark;
+    QRectF m_regionRect;
+    int m_regionPage = -1;
     QString m_sourcePath;
     mutable void *m_pdfiumDoc = nullptr; // FPDF_DOCUMENT, opened on first click
     mutable QHash<int, PageChars> m_pageChars;

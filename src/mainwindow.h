@@ -15,6 +15,7 @@ class MarkdownEditor;
 struct Anchor;
 struct Note;
 class NoteStore;
+class DocumentStore;
 class SourcePane;
 class PaperFetcher;
 class SearchIndex;
@@ -22,6 +23,7 @@ class SearchPalette;
 class ParagraphIndex;
 struct ParagraphHit;
 struct SourceInfo;
+class QAbstractButton;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -45,7 +47,9 @@ private slots:
     void refreshList();
     void onSelectionChanged();
     void onEditorChanged();
+    void onEditorSourceEdited(int start, int removed, int added);
     void flushPendingSave();
+    void openNewWork();
     void createNote();
     void deleteCurrentNote();
     void onNoteSaved(const QString &id);
@@ -79,13 +83,30 @@ private:
     void buildUi();
     void connectSignals();
     void switchToNote(const QString &id);
+    void openDocument(const QString &id, bool deferSources = true);
+    void openWork(const QString &id);
+    void createDocumentFromFile();
+    void selectWorkInList(const QString &id);
     void loadNoteIntoEditor(const QString &id);
     void loadPendingSources();
     void rebuildRecent();
+    // Rebuilds the sidebar work list. With selectCurrent true (filter typing)
+    // it only keeps the current work selected when it still matches and never
+    // opens a different work. Otherwise returns the work to open.
+    QString populateWorkList(bool selectCurrent);
+    void applyWorkFilter();
+    // Full scan used on load and non-typing changes. Typing stays incremental
+    // through onEditorSourceEdited().
+    void refreshReferencedAnchors(const Note &note, const QString &body);
+    void pruneOrphanedContent();
+    // One cached body scan feeds both the sidebar list and Home's table.
+    void ensureFilterCache();
 public:
     // Home: the notes sidebar and recent notes. Note screen: sources + editor.
+    // New work: choose between a note and a standalone document.
     void showHome();
     void showNoteScreen();
+    void showNewWorkScreen();
 private:
     void updateEditorState();
     void saveCurrentEditor();
@@ -99,9 +120,13 @@ private:
     void attachOwnCopy(const QString &noteId, const SourceInfo &info, const QString &why);
     void attachIdentified(const QString &noteId, const QString &path, const SourceInfo &info);
     void applySourcePaneWidth();
+    void loadSourcePaneWidth();
+    void saveSourcePaneWidth();
+    QString currentWorkKey() const;
     void saveUiState();
 
     NoteStore *m_store = nullptr;
+    DocumentStore *m_documents = nullptr;
     PaperFetcher *m_fetcher = nullptr;
     QWidget *m_formatBar = nullptr;
     // Toolbar items in order; split between the main row and the overflow
@@ -120,6 +145,9 @@ private:
     QWidget *m_homeScreen = nullptr;
     QPushButton *m_homeButton = nullptr;
     QWidget *m_noteScreen = nullptr;
+    QWidget *m_newWorkScreen = nullptr;
+    QAbstractButton *m_newWorkNoteButton = nullptr;
+    QWidget *m_editorPane = nullptr;
     QWidget *m_homeSidebar = nullptr;
     class WorkspaceCard *m_workspaceCard = nullptr;
     class NavItem *m_navHome = nullptr;
@@ -135,14 +163,17 @@ private:
     QListWidget *m_list = nullptr;
     QPushButton *m_newButton = nullptr;
     QPushButton *m_deleteButton = nullptr;
+    QPushButton *m_exportButton = nullptr;
     QLineEdit *m_title = nullptr;
     QLabel *m_status = nullptr;
     QTimer *m_saveTimer = nullptr;
+    QTimer *m_filterTimer = nullptr;
     QSplitter *m_splitter = nullptr;
     QTimer *m_uiStateTimer = nullptr;
     int m_sourcePaneWidth = 440;
     bool m_useGpuModel = true;
     QString m_currentId;
+    QString m_currentDocumentId;
     int m_currentSource = -1;
     int m_previousSource = -1;
     QString m_lastCursorAnchor; // note id + anchor number last resolved
@@ -152,4 +183,13 @@ private:
     quint64 m_sourceLoadSerial = 0;
     bool m_sourcesPending = false; // the shown note's sources are not loaded yet
     QString m_pendingSourceNote;
+    // Incremental anchor-reference tracking: counts of "](anchor:ID)" tokens
+    // in the editor source. Typing only rescans the tiny window around the edit.
+    QString m_referenceBody;
+    QHash<QString, int> m_anchorRefCounts;
+    bool m_anchorCountsValid = false;
+    bool m_filterCacheValid = false;
+    QString m_filterCacheText;
+    QSet<QString> m_filterMatchedNotes;
+    QSet<QString> m_filterMatchedDocs;
 };

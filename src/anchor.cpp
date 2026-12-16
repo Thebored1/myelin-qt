@@ -1,5 +1,8 @@
 #include "anchor.h"
 
+#include <QMutex>
+#include <QMutexLocker>
+
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -252,6 +255,7 @@ QByteArray AnchorResolver::cachedFileSha256(const QString &path)
 {
     struct Entry { qint64 size = 0; qint64 mtime = 0; QByteArray sha; };
 
+    static QMutex cacheMutex;
     static QHash<QString, Entry> entries;
     static bool loaded = false;
     static const QString cacheFile = QStandardPaths::writableLocation(
@@ -262,36 +266,42 @@ QByteArray AnchorResolver::cachedFileSha256(const QString &path)
     if (!info.exists()) {
         return {};
     }
+    const qint64 size = info.size();
+    const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
 
-    if (!loaded) {
-        loaded = true;
-        QFile file(cacheFile);
-        if (file.open(QIODevice::ReadOnly)) {
-            const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
-            for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
-                const QJsonArray values = it.value().toArray();
-                if (values.size() == 3) {
-                    entries.insert(it.key(),
-                                   {values.at(0).toInteger(), values.at(1).toInteger(),
-                                    QByteArray::fromHex(values.at(2).toString().toLatin1())});
+    {
+        QMutexLocker lock(&cacheMutex);
+        if (!loaded) {
+            loaded = true;
+            QFile file(cacheFile);
+            if (file.open(QIODevice::ReadOnly)) {
+                const QJsonObject object = QJsonDocument::fromJson(file.readAll()).object();
+                for (auto it = object.constBegin(); it != object.constEnd(); ++it) {
+                    const QJsonArray values = it.value().toArray();
+                    if (values.size() == 3) {
+                        entries.insert(it.key(),
+                                       {values.at(0).toInteger(), values.at(1).toInteger(),
+                                        QByteArray::fromHex(values.at(2).toString().toLatin1())});
+                    }
                 }
             }
         }
+        const auto found = entries.constFind(path);
+        if (found != entries.constEnd() && found->size == size
+            && found->mtime == mtime && !found->sha.isEmpty()) {
+            return found->sha;
+        }
     }
 
-    const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-    const auto found = entries.constFind(path);
-    if (found != entries.constEnd() && found->size == info.size()
-        && found->mtime == mtime && !found->sha.isEmpty()) {
-        return found->sha;
-    }
-
+    // Hash outside the lock: a 15 MB PDF (or the 379 MB model) must not block
+    // other threads asking for their own cached hashes.
     const QByteArray sha = fileSha256(path);
     if (sha.isEmpty()) {
         return {};
     }
-    entries.insert(path, {info.size(), mtime, sha});
 
+    QMutexLocker lock(&cacheMutex);
+    entries.insert(path, {size, mtime, sha});
     QDir().mkpath(QFileInfo(cacheFile).absolutePath());
     QSaveFile out(cacheFile);
     if (out.open(QIODevice::WriteOnly)) {

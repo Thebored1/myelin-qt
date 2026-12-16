@@ -309,10 +309,6 @@ SearchIndex::~SearchIndex()
     m_noteRank = m_noteRow = m_pageRank = m_pageRow = nullptr;
     m_thread->quit();
     m_thread->wait();
-    for (sqlite3_stmt *stmt : {m_noteRank, m_noteRow, m_pageRank, m_pageRow}) {
-        sqlite3_finalize(stmt);
-    }
-    sqlite3_close(m_db);
 }
 
 void SearchIndex::indexNote(const QString &noteId, const QString &title, const QString &body)

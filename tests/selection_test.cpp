@@ -1,6 +1,7 @@
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "sourcemark.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -572,6 +573,38 @@ int main(int argc, char **argv)
         }
         check(pdfBefore.first == 6, "PDF scrolled into page 7");
         check(pdfSteady, "PDF keeps the same spot of the same page while the width changes");
+    }
+
+    // Page annotations: indexed per page, selectable/deletable, with undo and
+    // redo; painting never touches marks on other pages.
+    {
+        view.setTool(PdfSelectionView::Tool::Select);
+        view.verticalScrollBar()->setValue(0);
+        QApplication::processEvents();
+        SourceMark mark;
+        mark.id = QStringLiteral("ann-1");
+        mark.page = 0;
+        mark.kind = SourceMarkKind::Box;
+        mark.rect = QRectF(60, 70, 40, 30);
+        mark.color = QColor(255, 120, 40);
+        mark.width = 2.0;
+        mark.created = mark.modified = QDateTime::currentDateTime();
+        view.addAnnotation(mark);
+        check(view.annotations().size() == 1, "annotation is added");
+        const QPointF at = viewportPoint(view, 0, QPointF(75, 80));
+        mouse(view, QEvent::MouseButtonPress, at);
+        mouse(view, QEvent::MouseButtonRelease, at);
+        check(view.hasSelectedMark(), "clicking an annotation selects it");
+        view.deleteSelectedMark();
+        check(view.annotations().isEmpty(), "selected annotation is deleted");
+        view.undo();
+        check(view.annotations().size() == 1, "undo restores the annotation");
+        view.redo();
+        check(view.annotations().isEmpty(), "redo removes it again");
+        view.addAnnotation(mark);
+        check(!view.viewport()->grab().toImage().isNull(), "annotations paint");
+        view.setTool(PdfSelectionView::Tool::Text);
+        view.setAnnotations({});
     }
 
     std::printf("%s (%d failures)\n",

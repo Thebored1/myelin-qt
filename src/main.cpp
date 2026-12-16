@@ -14,7 +14,14 @@ int main(int argc, char *argv[])
     Theme::apply(app);
 
     MainWindow window;
-    window.show();
+    // Update/relaunch from the agent: show in the taskbar without taking
+    // focus or covering whatever the user is doing.
+    if (app.arguments().contains(QStringLiteral("--minimized"))) {
+        window.setAttribute(Qt::WA_ShowWithoutActivating);
+        window.showMinimized();
+    } else {
+        window.show();
+    }
 
     return app.exec();
 }
