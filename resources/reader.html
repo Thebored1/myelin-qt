@@ -46,7 +46,16 @@
   .sources { margin-top:40px; font-size:13px; color:var(--dim); }
   .sources h2 { font-size:15px; color:var(--text); }
   footer { color:var(--muted); font-size:12px; margin-top:48px; }
-  @media (max-width: 900px) { .layout { grid-template-columns:1fr; height:auto; } aside { height:80vh; } }
+  .back { display:none; margin-bottom:10px; padding:6px 10px; border-radius:4px; cursor:pointer;
+          background:var(--raised); border:1px solid var(--border); color:var(--text); font:inherit; }
+  @media (max-width: 900px) {
+    .layout { display:block; height:auto; }
+    main { overflow:visible; border-right:0; padding:28px 20px 48px; }
+    aside { position:fixed; inset:0; z-index:30; display:none; height:100vh; background:var(--bg); }
+    aside.open { display:flex; }
+    .back { display:inline-block; }
+    body.source-open { overflow:hidden; }
+  }
 </style>
 </head>
 <body>
@@ -62,8 +71,9 @@
       file was fetched from the publisher or arXiv itself, and the page says so when it was.
     </footer>
   </main>
-  <aside>
+  <aside id="viewer">
     <div class="viewer-head">
+      <button id="v-back" class="back" type="button">← Back to work</button>
       <div class="name" id="v-name">Select a quote</div>
       <div class="status" id="v-status">Click any underlined quote to see where it comes from.</div>
     </div>

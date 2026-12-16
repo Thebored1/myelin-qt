@@ -16,6 +16,8 @@ struct Anchor;
 struct Note;
 class NoteStore;
 class DocumentStore;
+class CanvasStore;
+class CanvasWidget;
 class SourcePane;
 class PaperFetcher;
 class SearchIndex;
@@ -51,6 +53,8 @@ private slots:
     void flushPendingSave();
     void openNewWork();
     void createNote();
+    void createCanvas();
+    void saveCurrentCanvas();
     void deleteCurrentNote();
     void onNoteSaved(const QString &id);
     void onDocumentsChanged(const QVector<QString> &paths);
@@ -83,8 +87,15 @@ private:
     void buildUi();
     void connectSignals();
     void switchToNote(const QString &id);
+    void switchToCanvas(const QString &id);
     void openDocument(const QString &id, bool deferSources = true);
     void openWork(const QString &id);
+    void refreshCanvasViews();
+    void updateCanvasActions();
+    void markCanvasDirty();
+    void addCanvasSource();
+    void editCanvasObject();
+    void showSourceExcursion(const QString &path, int page, const QRectF &sourceRect);
     void createDocumentFromFile();
     void selectWorkInList(const QString &id);
     void loadNoteIntoEditor(const QString &id);
@@ -127,6 +138,7 @@ private:
 
     NoteStore *m_store = nullptr;
     DocumentStore *m_documents = nullptr;
+    CanvasStore *m_canvases = nullptr;
     PaperFetcher *m_fetcher = nullptr;
     QWidget *m_formatBar = nullptr;
     // Toolbar items in order; split between the main row and the overflow
@@ -147,6 +159,14 @@ private:
     QWidget *m_noteScreen = nullptr;
     QWidget *m_newWorkScreen = nullptr;
     QAbstractButton *m_newWorkNoteButton = nullptr;
+    QWidget *m_canvasScreen = nullptr;
+    CanvasWidget *m_canvas = nullptr;
+    QLineEdit *m_canvasTitle = nullptr;
+    QListWidget *m_canvasViews = nullptr;
+    QPushButton *m_canvasModeButton = nullptr;
+    QPushButton *m_canvasEditButton = nullptr;
+    QPushButton *m_canvasDeleteButton = nullptr;
+    QLabel *m_canvasStatus = nullptr;
     QWidget *m_editorPane = nullptr;
     QWidget *m_homeSidebar = nullptr;
     class WorkspaceCard *m_workspaceCard = nullptr;
@@ -167,6 +187,7 @@ private:
     QLineEdit *m_title = nullptr;
     QLabel *m_status = nullptr;
     QTimer *m_saveTimer = nullptr;
+    QTimer *m_canvasSaveTimer = nullptr;
     QTimer *m_filterTimer = nullptr;
     QSplitter *m_splitter = nullptr;
     QTimer *m_uiStateTimer = nullptr;
@@ -174,6 +195,8 @@ private:
     bool m_useGpuModel = true;
     QString m_currentId;
     QString m_currentDocumentId;
+    QString m_currentCanvasId;
+    bool m_canvasDirty = false;
     int m_currentSource = -1;
     int m_previousSource = -1;
     QString m_lastCursorAnchor; // note id + anchor number last resolved
@@ -192,4 +215,5 @@ private:
     QString m_filterCacheText;
     QSet<QString> m_filterMatchedNotes;
     QSet<QString> m_filterMatchedDocs;
+    QSet<QString> m_filterMatchedCanvases;
 };

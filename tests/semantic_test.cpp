@@ -1,4 +1,5 @@
 #include "anchor.h"
+#include "canvasstore.h"
 #include "documentstore.h"
 #include "exporter.h"
 #include "note.h"
@@ -638,6 +639,75 @@ int main(int argc, char **argv)
         const SourceDocument missing = store.createFromFile(
             appData.filePath(QStringLiteral("missing.txt")), &error);
         check(missing.id.isEmpty() && !error.isEmpty(), "a missing file is refused");
+    }
+
+    // Canvas works: a 1080-wide sheet with placed text/source objects and an
+    // ordered list of camera views, persisted and removed with its sources.
+    {
+        const QString imagePath = appData.filePath(QStringLiteral("plate.png"));
+        QImage plate(64, 48, QImage::Format_RGB32);
+        plate.fill(Qt::darkCyan);
+        check(plate.save(imagePath), "canvas test image is written");
+
+        CanvasStore store;
+        CanvasWork canvas = store.createCanvas();
+        canvas.title = QStringLiteral("Illustration study");
+
+        CanvasObject text;
+        text.id = QStringLiteral("text-1");
+        text.kind = QStringLiteral("text");
+        text.x = 80;
+        text.y = 120;
+        text.w = 420;
+        text.h = 90;
+        text.text = QStringLiteral("The centred figure felt ceremonial rather than vulnerable.");
+        text.fontSize = 32;
+        text.bold = true;
+        text.align = 1;
+        canvas.objects.append(text);
+
+        CanvasObject source;
+        source.id = QStringLiteral("source-1");
+        source.kind = QStringLiteral("source");
+        source.x = 560;
+        source.y = 60;
+        source.w = 400;
+        source.h = 300;
+        source.sourcePath = store.importSource(canvas.id, imagePath);
+        source.sourceRect = QRectF(4, 6, 32, 24);
+        canvas.objects.append(source);
+
+        CanvasView first;
+        first.id = QStringLiteral("view-1");
+        first.centerX = 540;
+        first.centerY = 300;
+        first.zoom = 1.0;
+        CanvasView second;
+        second.id = QStringLiteral("view-2");
+        second.centerX = 540;
+        second.centerY = 700;
+        second.zoom = 1.6;
+        canvas.views = {first, second};
+
+        check(!source.sourcePath.isEmpty()
+                  && QFileInfo(source.sourcePath).absolutePath().startsWith(store.canvasesDirectory()),
+              "a canvas owns a private source copy");
+        check(store.save(canvas), "canvas saves");
+        const CanvasWork *loaded = store.canvas(canvas.id);
+        check(loaded && loaded->title == canvas.title && loaded->objects.size() == 2
+                  && loaded->views.size() == 2 && loaded->views.at(1).zoom == 1.6
+                  && loaded->objects.at(0).align == 1 && loaded->objects.at(0).bold
+                  && loaded->objects.at(1).sourceRect == QRectF(4, 6, 32, 24),
+              "canvas objects and ordered views round-trip");
+
+        CanvasStore reopened;
+        const CanvasWork *persisted = reopened.canvas(canvas.id);
+        const QString canvasFolder = QDir(store.canvasesDirectory()).filePath(canvas.id);
+        check(persisted && persisted->objects.size() == 2 && persisted->views.size() == 2,
+              "canvas persists and reloads like a note/document");
+        check(store.remove(canvas.id) && store.canvas(canvas.id) == nullptr
+                  && !QFileInfo::exists(canvasFolder),
+              "removing a canvas removes its JSON and private sources");
     }
 
     std::printf("%s (%d failures)\n", failures ? "semantic tests FAILED" : "semantic tests ok",

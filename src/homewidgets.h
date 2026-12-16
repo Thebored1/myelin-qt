@@ -95,9 +95,9 @@ private:
     int m_hover = -1;
 };
 
-// Home's work table: Kind, Item, Preview, Sources, Modified. Rows are notes
-// or standalone documents. Virtualised: paint and hit-testing touch only the
-// visible rows.
+// Home's work table: Kind, Item, Preview, Sources, Modified. Rows are notes,
+// standalone documents or canvases. Virtualised: paint and hit-testing touch
+// only the visible rows.
 class NotesTable : public QAbstractScrollArea
 {
 public:
@@ -109,6 +109,7 @@ public:
         int sources = 0;
         QDateTime modified;
         bool document = false;
+        bool canvas = false;
     };
     explicit NotesTable(QWidget *parent);
     void setRows(const QVector<Row> &rows);

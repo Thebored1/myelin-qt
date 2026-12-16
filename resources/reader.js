@@ -11,6 +11,24 @@
   const anchors = JSON.parse(document.getElementById('anchors').textContent);
   const sources = JSON.parse(document.getElementById('sources').textContent);
   const $ = (id) => document.getElementById(id);
+  const viewer = $('viewer');
+  const isPhone = () => window.matchMedia('(max-width: 900px)').matches;
+  let savedScroll = 0;
+  const openSourceScreen = () => {
+    if (!isPhone()) return;
+    if (!viewer.classList.contains('open')) savedScroll = window.scrollY;
+    viewer.classList.add('open');
+    document.body.classList.add('source-open');
+  };
+  const closeSourceScreen = () => {
+    if (!viewer.classList.contains('open')) return;
+    viewer.classList.remove('open');
+    document.body.classList.remove('source-open');
+    window.scrollTo(0, savedScroll);
+  };
+  $('v-back').addEventListener('click', closeSourceScreen);
+  window.addEventListener('keydown', e => { if (e.key === 'Escape') closeSourceScreen(); });
+  window.addEventListener('resize', () => { if (!isPhone()) closeSourceScreen(); });
   const hex = (buf) => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
   const sha256 = async (buf) => hex(await crypto.subtle.digest('SHA-256', buf));
   const online = location.protocol === 'https:' || location.protocol === 'http:';
@@ -96,6 +114,7 @@
   let current = null;
   function show(a) {
     current = a;
+    openSourceScreen();
     const s = sourceOf(a) || {};
     const entry = byHash.get(a.source_sha256) || { state: 'unverified' };
     const [cls, sentence] = LABEL[entry.state] || LABEL.unverified;

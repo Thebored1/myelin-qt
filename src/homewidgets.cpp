@@ -355,9 +355,13 @@ void NotesTable::applySort()
     std::sort(m_rows.begin(), m_rows.end(), [this](const Row &a, const Row &b) {
         int cmp = 0;
         switch (m_sortColumn) {
-        case KindColumn:
-            cmp = a.document == b.document ? 0 : (a.document ? -1 : 1);
+        case KindColumn: {
+            const auto rank = [](const Row &row) {
+                return row.canvas ? 2 : (row.document ? 1 : 0);
+            };
+            cmp = rank(a) - rank(b);
             break;
+        }
         case ItemColumn:
             cmp = QString::compare(a.title, b.title, Qt::CaseInsensitive);
             break;
@@ -489,7 +493,7 @@ void NotesTable::paintEvent(QPaintEvent *)
         p.setFont(monoSmall);
         p.setPen(Theme::TextMuted);
         p.drawText(QRect(c.xKind, y, c.kindW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
-                   row.document ? tr("DOC") : tr("NOTE"));
+                   row.canvas ? tr("CANVAS") : row.document ? tr("DOC") : tr("NOTE"));
         p.setFont(regular);
         p.setPen(Theme::Text);
         p.drawText(QRect(c.xNote, y, c.noteW - 16, kRow), Qt::AlignLeft | Qt::AlignVCenter,

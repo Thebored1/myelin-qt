@@ -14,6 +14,9 @@ Notes are one kind of work, not the only one.
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)
 - Each note is a workspace bound to a small set of source documents
 - A source pane sits to the left of the note or document: PDF, EPUB, HTML and text files
+- **Canvas works**: a 1080-logical-unit-wide sheet with free placement, placed text and
+  live source windows (PDF page regions and images), plus an ordered view path whose
+  camera positions the reader scrolls through in Read mode
 - **Liquid** reflows any source into a responsive reading column using
   deterministic content-addressed blocks: columns, paragraphs, headings,
   footnotes and figures (as page crops) come from real PDF geometry (pdfium).
@@ -36,6 +39,31 @@ Markdown or text file to that note. Each note takes a private copy of the file
 into its own sources folder, so later edits to the original cannot silently
 invalidate citations. Use **Remove** to detach the current source from the
 note.
+
+## Canvas works
+
+**+ New work → Create canvas** opens a 1080-unit-wide canvas (height grows with the work).
+Objects are placed freely: **+ Text** adds a wrapped text block, **+ Source** imports a
+PDF or image as a private copy and places a live window onto it. Drag to move, drag the
+lower-right handle to resize, and **Edit** sets text content/font/alignment or a source's
+page and crop rectangle (PDF points, or image pixels; width/height 0 means the whole
+source). A source window renders the original bytes live — it is never a frozen crop,
+and the PDF is never modified. Click or double-click a source window to open the exact
+page/region and return to the same canvas camera.
+
+**Views** are an ordered list of camera positions (centre + zoom) over the same canvas,
+not copied panels or exports. Author them in Edit mode: frame the canvas and press
+**Add view**; reorder with ↑ / ↓; click a view to fly there. In **Read** mode, scrolling
+moves the canvas physically between views (smooth pan/zoom interpolation, reversible by
+scrolling back). **Overview** fits the whole sheet; dragging explores the same canvas
+without changing the route; **Esc** returns to the current view. The canvas
+sheet stays 1080 logical units wide so relationships remain bounded enough to turn into
+successive views on a narrow screen; the source excursion is a single full-screen screen
+there, not two squeezed panes.
+
+Canvas JSON lives under `AppDataLocation/canvases/<id>.json`, with private source copies
+in `canvases/<id>/sources/`. Home lists canvases alongside notes and documents, and
+deleting a canvas removes its copies.
 
 Instead of PDF-style tabs, put anchors in the note and let the cursor drive
 the source pane:
@@ -126,7 +154,10 @@ content-addressed by document bytes instead, so they follow the file.
 
 **Ctrl+Shift+E** exports the note to a folder: `note.html`, `anchors.json`,
 `verify.py`, `sources/` for the files that may be redistributed, and
-`quotes/N.png` (each quote highlighted on its page) for bundled PDFs.
+`quotes/N.png` (each quote highlighted on its page) for bundled PDFs. On narrow
+screens the exported reader turns its two panes into two screens: clicking an
+anchor opens the source full-screen with a **← Back to work** button, and going
+back restores the reader's exact scroll position.
 
 At export every anchor is checked against the author's copy. Only if the
 quote is at its offsets does it get `verified_at_export: true` and its
@@ -206,7 +237,8 @@ cmake --build build
 ## Where notes are stored
 
 Notes live in `QStandardPaths::AppDataLocation/notes`, e.g.
-`~/.local/share/Myelin/Myelin Notes/notes` on Linux.
+`~/.local/share/Myelin/Myelin Notes/notes` on Linux. Standalone documents live in
+`documents/`, and canvases live in `canvases/`.
 
 ## Licensing
 

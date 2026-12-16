@@ -1,0 +1,181 @@
+#pragma once
+
+#include "canvasstore.h"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QImage>
+#include <QPointF>
+#include <QRectF>
+#include <QSet>
+#include <QTimer>
+#include <QWidget>
+
+#include <memory>
+
+class QPdfDocument;
+class QPdfPageRenderer;
+class QTextLayout;
+
+// A 1080-logical-unit-wide Canvas Work: free-placed text and live source
+// windows (PDF page regions / images, never frozen crops), plus an ordered
+// list of camera views. In Read mode scrolling physically moves the canvas
+// between those views; the reader can explore the overview and resume.
+class CanvasWidget : public QWidget
+{
+    Q_OBJECT
+public:
+    enum class Mode { Edit, Read };
+
+    explicit CanvasWidget(QWidget *parent = nullptr);
+    ~CanvasWidget() override;
+
+    void setCanvas(const CanvasWork &canvas);
+    const CanvasWork &canvas() const { return m_canvas; }
+
+    void setMode(Mode mode);
+    Mode mode() const { return m_mode; }
+
+    bool hasSelection() const;
+    CanvasObject selectedObject() const;
+    void updateSelectedObject(const CanvasObject &object);
+    void addTextObject();
+    bool addSourceObject(const QString &path);
+    void removeSelectedObject();
+
+    // Source metadata for the inspector/follower.
+    QSizeF sourceExtent(const QString &path, int page); // PDF points / image pixels
+    int sourcePageCount(const QString &path);
+
+    // Directed view path.
+    void addView();
+    void removeView(int index);
+    void moveView(int from, int to);
+    const QVector<CanvasView> &views() const { return m_canvas.views; }
+    void goToView(int index, bool animate = true);
+    void overview();
+    void resumeRoute();
+    void setRoutePosition(qreal position);
+    qreal routePosition() const { return m_routePos; }
+
+    // Camera access (also used by tests/benchmarks).
+    QPointF cameraCenter() const { return QPointF(m_centerX, m_centerY); }
+    qreal cameraZoom() const { return m_zoom; }
+    qreal cameraScale() const;
+    QPointF worldToViewport(const QPointF &world) const;
+    QPointF viewportToWorld(const QPointF &view) const;
+
+signals:
+    void edited();
+    void viewsChanged();
+    void selectionChanged();
+    void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
+    void statusMessage(const QString &message);
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
+
+private:
+    struct TextCache
+    {
+        QString text;
+        qreal fontSize = 0;
+        qreal width = 0;
+        bool bold = false;
+        bool italic = false;
+        int align = 0;
+        std::shared_ptr<QTextLayout> layout;
+        qreal height = 0;
+    };
+    struct SourceDoc
+    {
+        QPdfDocument *document = nullptr;
+        QPdfPageRenderer *renderer = nullptr;
+    };
+
+    static constexpr qreal kStripHeight = 256.0;
+    static constexpr int kMaxPageImages = 8;
+
+    bool isImageSource(const QString &path) const;
+    QString pageKey(const QString &path, int page) const;
+    const TextCache &ensureTextCache(const CanvasObject &object);
+    QRectF objectBounds(int index);
+    void rebuildSpatialIndex();
+    void unindexObject(int index, const QRectF &bounds);
+    void indexObject(int index, const QRectF &bounds);
+    void recomputeContentHeight();
+    int hitTestObject(const QPointF &worldPoint);
+    QVector<int> visibleObjects(const QRectF &worldRect);
+
+    void ensureSourceDoc(const QString &path);
+    const QImage *ensureImage(const QString &path);
+    void requestPageImage(const QString &path, int page);
+    void touchPageLru(const QString &key);
+    void clearSourceCaches();
+
+    void paintTextObject(QPainter &painter, const CanvasObject &object);
+    void paintSourceObject(QPainter &painter, const CanvasObject &object);
+    void paintSelection(QPainter &painter);
+    void paintRouteHud(QPainter &painter);
+
+    QPointF viewportSize() const;
+    qreal currentScale() const;
+    void resetCamera();
+    void setCamera(qreal centerX, qreal centerY, qreal zoom);
+    void startCameraAnimation(const QPointF &center, qreal zoom, int durationMs = 260);
+    void stopCameraAnimation();
+    void tickCameraAnimation();
+    void applyRouteCamera();
+    qreal contentHeight() const { return m_contentHeight; }
+    qreal viewWidthVisible() const;
+
+    CanvasWork m_canvas;
+    Mode m_mode = Mode::Edit;
+    int m_selected = -1;
+    qreal m_centerX = CanvasWork::kWidth / 2;
+    qreal m_centerY = 360;
+    qreal m_zoom = 1.0;
+    qreal m_contentHeight = 1440;
+    bool m_cameraSet = false;
+
+    // Spatial index: canvas y strips -> object indices.
+    QHash<int, QVector<int>> m_strips;
+    QHash<QString, TextCache> m_textCaches;
+
+    // Sources rendered live.
+    QHash<QString, SourceDoc> m_docs;
+    QHash<QString, QImage> m_images;
+    QHash<QString, QImage> m_pageImages;
+    QList<QString> m_pageLru;
+    QSet<QString> m_pendingPages;
+
+    // Mouse interaction.
+    enum class Drag { None, Pan, MoveObject, ResizeObject };
+    Drag m_drag = Drag::None;
+    QPointF m_pressView;
+    QPointF m_pressWorld;
+    QPointF m_dragStartCenter;
+    QPointF m_dragObjectStart; // object x,y at press
+    qreal m_dragStartW = 0;
+    qreal m_dragStartH = 0;
+    QRectF m_dragOldBounds;
+
+    // Reading route.
+    qreal m_routePos = 0;
+    bool m_exploring = false;
+
+    // Camera animation.
+    QTimer *m_animTimer = nullptr;
+    QElapsedTimer m_animClock;
+    bool m_animating = false;
+    int m_animDuration = 260;
+    qreal m_animFromX = 0, m_animFromY = 0, m_animFromZoom = 1;
+    qreal m_animToX = 0, m_animToY = 0, m_animToZoom = 1;
+};

@@ -3,6 +3,8 @@
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
+#include "canvasstore.h"
+#include "canvaswidget.h"
 #include "exporter.h"
 #include "findbar.h"
 #include "homewidgets.h"
@@ -40,8 +42,14 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QImageReader>
+#include <QPlainTextEdit>
+#include <QSpinBox>
 #include <QPdfDocument>
+#include <QPixmap>
+#include <QScreen>
 #include <QCloseEvent>
 #include <QDir>
 #include <QSettings>
@@ -104,6 +112,7 @@ MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , m_store(new NoteStore(this))
     , m_documents(new DocumentStore(this))
+    , m_canvases(new CanvasStore(this))
     , m_saveTimer(new QTimer(this))
 {
     setWindowTitle(tr("Myelin Notes"));
@@ -111,6 +120,10 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(kAutoSaveDelayMs);
+    m_canvasSaveTimer = new QTimer(this);
+    m_canvasSaveTimer->setSingleShot(true);
+    m_canvasSaveTimer->setInterval(kAutoSaveDelayMs);
+    connect(m_canvasSaveTimer, &QTimer::timeout, this, &MainWindow::saveCurrentCanvas);
     m_filterTimer = new QTimer(this);
     m_filterTimer->setSingleShot(true);
     m_filterTimer->setInterval(kFilterDelayMs);
@@ -342,6 +355,14 @@ void MainWindow::buildUi()
         tr("Bring in a PDF, EPUB, HTML, Markdown or text file to read on its own."), false,
         newWorkCard);
     cardLayout->addWidget(documentChoice);
+    cardLayout->addSpacing(12);
+
+    auto *canvasChoice = new ChoiceCard(
+        QStringLiteral("▦"), tr("Create canvas"),
+        tr("Compose text and live source windows on a 1080-wide canvas, "
+           "then direct the view path."), false,
+        newWorkCard);
+    cardLayout->addWidget(canvasChoice);
     cardLayout->addSpacing(24);
 
     auto *newWorkBack = ghost(tr("← Back to Home"), newWorkCard,
@@ -355,7 +376,147 @@ void MainWindow::buildUi()
 
     connect(noteChoice, &QAbstractButton::clicked, this, &MainWindow::createNote);
     connect(documentChoice, &QAbstractButton::clicked, this, &MainWindow::createDocumentFromFile);
+    connect(canvasChoice, &QAbstractButton::clicked, this, &MainWindow::createCanvas);
     connect(newWorkBack, &QPushButton::clicked, this, &MainWindow::showHome);
+
+    // Canvas screen: one 1080-wide sheet with live source windows, an ordered
+    // view path on the right, and Edit/Read modes on the same widget.
+    auto *canvasScreen = new QWidget(m_screens);
+    auto *canvasScreenLayout = new QVBoxLayout(canvasScreen);
+    canvasScreenLayout->setContentsMargins(8, 0, 8, 8);
+    auto *canvasPane = makePane(canvasScreen);
+    Theme::tint(canvasPane, Theme::EditorBg);
+    Theme::roundCorners(canvasPane, Theme::Canvas);
+    canvasScreenLayout->addWidget(canvasPane);
+    auto *canvasPaneLayout = new QVBoxLayout(canvasPane);
+    canvasPaneLayout->setContentsMargins(0, 0, 0, 0);
+    canvasPaneLayout->setSpacing(0);
+    QHBoxLayout *canvasHeader = nullptr;
+    canvasPaneLayout->addWidget(makeHeader(canvasPane, &canvasHeader));
+    m_canvasTitle = new QLineEdit(canvasPane);
+    m_canvasTitle->setObjectName(QStringLiteral("Title"));
+    m_canvasTitle->setPlaceholderText(tr("Untitled canvas"));
+    m_canvasTitle->setFrame(false);
+    QFont canvasTitleFont = m_canvasTitle->font();
+    canvasTitleFont.setPointSizeF(canvasTitleFont.pointSizeF() + 1);
+    m_canvasTitle->setFont(canvasTitleFont);
+    canvasHeader->addWidget(m_canvasTitle, 1);
+    auto canvasButton = [this, canvasPane](const QString &text, const QString &tip) {
+        QPushButton *b = ghost(text, canvasPane, tip);
+        b->setFocusPolicy(Qt::NoFocus);
+        return b;
+    };
+    auto *addTextButton = canvasButton(tr("+ Text"), tr("Add a placed text block"));
+    auto *addSourceButton = canvasButton(tr("+ Source"), tr("Add a PDF or image as a live source window"));
+    m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
+    m_canvasDeleteButton = canvasButton(tr("Delete"), tr("Delete the selected object"));
+    auto *overviewButton = canvasButton(tr("Overview"), tr("Fit the whole canvas; Esc resumes the route in Read mode"));
+    m_canvasModeButton = canvasButton(tr("Read"), tr("Switch between composing and directed reading"));
+    m_canvasModeButton->setCheckable(true);
+    canvasHeader->addWidget(addTextButton);
+    canvasHeader->addWidget(addSourceButton);
+    canvasHeader->addWidget(m_canvasEditButton);
+    canvasHeader->addWidget(m_canvasDeleteButton);
+    canvasHeader->addSpacing(6);
+    canvasHeader->addWidget(overviewButton);
+    canvasHeader->addWidget(m_canvasModeButton);
+    auto *canvasBody = new QHBoxLayout;
+    canvasBody->setContentsMargins(0, 0, 0, 0);
+    canvasBody->setSpacing(0);
+    m_canvas = new CanvasWidget(canvasPane);
+    canvasBody->addWidget(m_canvas, 1);
+    auto *viewsPanel = new QWidget(canvasPane);
+    viewsPanel->setFixedWidth(220);
+    viewsPanel->setObjectName(QStringLiteral("Pane"));
+    viewsPanel->setAttribute(Qt::WA_StyledBackground, true);
+    auto *viewsLayout = new QVBoxLayout(viewsPanel);
+    viewsLayout->setContentsMargins(10, 10, 10, 10);
+    viewsLayout->setSpacing(6);
+    auto *viewsTitle = new QLabel(tr("VIEWS · SCROLL ORDER"), viewsPanel);
+    viewsTitle->setObjectName(QStringLiteral("Section"));
+    viewsLayout->addWidget(viewsTitle);
+    auto *viewsHint = new QLabel(
+        tr("Each view is a camera position over the same canvas. "
+           "Scrolling in Read moves the canvas between them; nothing is copied."),
+        viewsPanel);
+    viewsHint->setWordWrap(true);
+    QPalette viewsHintPal = viewsHint->palette();
+    viewsHintPal.setColor(QPalette::WindowText, Theme::TextMuted);
+    viewsHint->setPalette(viewsHintPal);
+    viewsLayout->addWidget(viewsHint);
+    m_canvasViews = new QListWidget(viewsPanel);
+    m_canvasViews->setObjectName(QStringLiteral("CanvasViews"));
+    m_canvasViews->setSelectionMode(QAbstractItemView::SingleSelection);
+    viewsLayout->addWidget(m_canvasViews, 1);
+    auto *viewButtons = new QHBoxLayout;
+    viewButtons->setSpacing(4);
+    auto *addViewButton = canvasButton(tr("Add view"), tr("Record the current camera as the next view"));
+    auto *viewUpButton = canvasButton(tr("↑"), tr("Move the selected view earlier"));
+    auto *viewDownButton = canvasButton(tr("↓"), tr("Move the selected view later"));
+    auto *removeViewButton = canvasButton(tr("✕"), tr("Remove the selected view"));
+    viewButtons->addWidget(addViewButton);
+    viewButtons->addWidget(viewUpButton);
+    viewButtons->addWidget(viewDownButton);
+    viewButtons->addWidget(removeViewButton);
+    viewsLayout->addLayout(viewButtons);
+    canvasBody->addWidget(viewsPanel);
+    canvasPaneLayout->addLayout(canvasBody, 1);
+    m_canvasStatus = new QLabel(canvasPane);
+    m_canvasStatus->setObjectName(QStringLiteral("StatusMono"));
+    m_canvasStatus->setContentsMargins(14, 4, 14, 8);
+    canvasPaneLayout->addWidget(m_canvasStatus);
+    m_screens->addWidget(canvasScreen);
+    m_canvasScreen = canvasScreen;
+
+    connect(addTextButton, &QPushButton::clicked, this, [this] {
+        m_canvas->addTextObject();
+        m_canvas->setFocus();
+    });
+    connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
+    connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);
+    connect(m_canvasDeleteButton, &QPushButton::clicked, this, [this] {
+        m_canvas->removeSelectedObject();
+    });
+    connect(overviewButton, &QPushButton::clicked, this, [this] { m_canvas->overview(); });
+    connect(m_canvasModeButton, &QPushButton::toggled, this, [this](bool read) {
+        m_canvas->setMode(read ? CanvasWidget::Mode::Read : CanvasWidget::Mode::Edit);
+        m_canvasModeButton->setText(read ? tr("Edit") : tr("Read"));
+        m_canvas->setFocus();
+    });
+    connect(m_canvasTitle, &QLineEdit::textEdited, this, [this] { markCanvasDirty(); });
+    connect(addViewButton, &QPushButton::clicked, this, [this] {
+        m_canvas->addView();
+        refreshCanvasViews();
+        m_canvasViews->setCurrentRow(int(m_canvas->views().size()) - 1);
+    });
+    connect(removeViewButton, &QPushButton::clicked, this, [this] {
+        m_canvas->removeView(m_canvasViews->currentRow());
+        refreshCanvasViews();
+    });
+    connect(viewUpButton, &QPushButton::clicked, this, [this] {
+        const int row = m_canvasViews->currentRow();
+        if (row <= 0) return;
+        m_canvas->moveView(row, row - 1);
+        refreshCanvasViews();
+        m_canvasViews->setCurrentRow(row - 1);
+    });
+    connect(viewDownButton, &QPushButton::clicked, this, [this] {
+        const int row = m_canvasViews->currentRow();
+        if (row < 0 || row + 1 >= m_canvasViews->count()) return;
+        m_canvas->moveView(row, row + 1);
+        refreshCanvasViews();
+        m_canvasViews->setCurrentRow(row + 1);
+    });
+    connect(m_canvasViews, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && m_canvasViews->hasFocus()) m_canvas->goToView(row, true);
+    });
+    connect(m_canvas, &CanvasWidget::edited, this, [this] { markCanvasDirty(); });
+    connect(m_canvas, &CanvasWidget::viewsChanged, this, [this] { refreshCanvasViews(); });
+    connect(m_canvas, &CanvasWidget::selectionChanged, this, [this] { updateCanvasActions(); });
+    connect(m_canvas, &CanvasWidget::statusMessage, this, [this](const QString &message) {
+        m_canvasStatus->setText(message);
+    });
+    connect(m_canvas, &CanvasWidget::followSourceRequested, this, &MainWindow::showSourceExcursion);
 
     // Home sidebar: part of the frame. Workspace card, navigation, notes.
     auto *sidebar = new QWidget(home);
@@ -385,6 +546,7 @@ void MainWindow::buildUi()
     section->setContentsMargins(10, 0, 0, 6);
     sidebarLayout->addWidget(section);
     m_list = new QListWidget(sidebar);
+    m_list->setObjectName(QStringLiteral("WorkList"));
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFrameShape(QFrame::NoFrame);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -434,7 +596,8 @@ void MainWindow::buildUi()
     auto *toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(16, 4, 16, 12);
     toolRow->setSpacing(8);
-    m_homeTabs = new SegmentedTabs({tr("All"), tr("Notes"), tr("Documents")}, homeMain);
+    m_homeTabs = new SegmentedTabs({tr("All"), tr("Notes"), tr("Documents"), tr("Canvases")},
+                                   homeMain);
     toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
@@ -457,8 +620,8 @@ void MainWindow::buildUi()
         showNoteScreen();
     };
     m_homeTabs->changed = [this](int index) {
-        static const char *names[] = {"All work", "Notes", "Documents"};
-        m_crumb->setText(tr(names[qBound(0, index, 2)]));
+        static const char *names[] = {"All work", "Notes", "Documents", "Canvases"};
+        m_crumb->setText(tr(names[qBound(0, index, 3)]));
         rebuildRecent();
     };
 
@@ -575,6 +738,23 @@ void MainWindow::connectSignals()
         refreshList();
         if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
     });
+    connect(m_canvases, &CanvasStore::canvasesChanged, this, [this] {
+        refreshList();
+        if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
+    });
+    connect(m_canvases, &CanvasStore::canvasSaved, this, [this](const QString &id) {
+        m_filterCacheValid = false;
+        const CanvasWork *saved = m_canvases->canvas(id);
+        if (!saved) return;
+        for (int row = 0; row < m_list->count(); ++row) {
+            QListWidgetItem *item = m_list->item(row);
+            if (item->data(Qt::UserRole).toString() != id) continue;
+            item->setText(saved->displayTitle());
+            item->setToolTip(tr("Canvas · %1 objects · %2 views")
+                                 .arg(saved->objects.size()).arg(saved->views.size()));
+            break;
+        }
+    });
     connect(m_deleteButton, &QPushButton::clicked, this, &MainWindow::deleteCurrentNote);
     connect(m_title, &QLineEdit::textEdited, this, &MainWindow::onEditorChanged);
     connect(m_body, &MarkdownEditor::sourceChanged, this, &MainWindow::onEditorChanged);
@@ -649,7 +829,7 @@ void MainWindow::connectSignals()
     auto *saveAction = new QAction(this);
     saveAction->setShortcut(QKeySequence::Save);
     saveAction->setShortcutContext(Qt::WindowShortcut);
-    connect(saveAction, &QAction::triggered, this, &MainWindow::saveCurrentEditor);
+    connect(saveAction, &QAction::triggered, this, &MainWindow::flushPendingSave);
     addAction(saveAction);
 
     // The note list filter (Ctrl+F is find in the note or source).
@@ -797,6 +977,7 @@ void MainWindow::ensureFilterCache()
     m_filterCacheText = filter;
     m_filterMatchedNotes.clear();
     m_filterMatchedDocs.clear();
+    m_filterMatchedCanvases.clear();
     if (filter.isEmpty()) return;
     for (const Note &note : m_store->notes()) {
         if (note.title.contains(filter, Qt::CaseInsensitive)
@@ -810,12 +991,25 @@ void MainWindow::ensureFilterCache()
             m_filterMatchedDocs.insert(document.id);
         }
     }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        bool match = canvas.title.contains(filter, Qt::CaseInsensitive);
+        if (!match) {
+            for (const CanvasObject &object : canvas.objects) {
+                if (object.kind == QLatin1String("text")
+                    && object.text.contains(filter, Qt::CaseInsensitive)) {
+                    match = true;
+                    break;
+                }
+            }
+        }
+        if (match) m_filterMatchedCanvases.insert(canvas.id);
+    }
 }
 
 QString MainWindow::populateWorkList(bool selectCurrent)
 {
-    const QString preferredId = m_currentDocumentId.isEmpty() ? m_currentId
-                                                              : m_currentDocumentId;
+    const QString preferredId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
+        : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
     const QString filter = m_search->text().trimmed();
     ensureFilterCache();
 
@@ -828,7 +1022,8 @@ QString MainWindow::populateWorkList(bool selectCurrent)
         QDateTime modified;
     };
     QVector<Entry> entries;
-    entries.reserve(m_store->notes().size() + m_documents->documents().size());
+    entries.reserve(m_store->notes().size() + m_documents->documents().size()
+                    + m_canvases->canvases().size());
     for (const Note &note : m_store->notes()) {
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
@@ -840,6 +1035,13 @@ QString MainWindow::populateWorkList(bool selectCurrent)
         entries.append({document.id, document.displayTitle(),
                         tr("Document · %1").arg(name), QStringLiteral("document"),
                         document.modified});
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
+        entries.append({canvas.id, canvas.displayTitle(),
+                        tr("Canvas · %1 objects · %2 views").arg(canvas.objects.size())
+                            .arg(canvas.views.size()),
+                        QStringLiteral("canvas"), canvas.modified});
     }
     std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         return a.modified > b.modified;
@@ -953,7 +1155,9 @@ void MainWindow::onSelectionChanged()
     }
     const QString kind = item->data(Qt::UserRole + 1).toString();
     const QString id = item->data(Qt::UserRole).toString();
-    if (kind == QLatin1String("document")) {
+    if (kind == QLatin1String("canvas")) {
+        switchToCanvas(id);
+    } else if (kind == QLatin1String("document")) {
         openDocument(id);
     } else {
         switchToNote(id);
@@ -962,10 +1166,12 @@ void MainWindow::onSelectionChanged()
 
 void MainWindow::switchToNote(const QString &id)
 {
-    if (id != m_currentId || !m_currentDocumentId.isEmpty()) {
+    if (id != m_currentId || !m_currentDocumentId.isEmpty() || !m_currentCanvasId.isEmpty()) {
         flushPendingSave();
         saveSourcePaneWidth(); // the work being left keeps its own width
         m_currentDocumentId.clear();
+        m_currentCanvasId.clear();
+        m_canvasDirty = false;
         m_currentId = id;
         loadSourcePaneWidth();
         if (m_editorPane) m_editorPane->show();
@@ -1056,6 +1262,12 @@ void MainWindow::showHome()
 
 void MainWindow::showNoteScreen()
 {
+    if (!m_currentCanvasId.isEmpty() && m_canvasScreen) {
+        m_screens->setCurrentWidget(m_canvasScreen);
+        m_homeButton->setEnabled(true);
+        m_canvas->setFocus();
+        return;
+    }
     if (m_screens->currentWidget() == m_noteScreen) return;
     m_screens->setCurrentWidget(m_noteScreen);
     m_homeButton->setEnabled(true);
@@ -1072,39 +1284,60 @@ void MainWindow::rebuildRecent()
     // Home's table: filtered by the tab and the search, newest first. Built
     // only while Home is shown (or about to be); rows are plain data.
     const QString filter = m_search->text().trimmed();
-    const int tab = m_homeTabs->current(); // 0 all, 1 notes, 2 documents
+    const int tab = m_homeTabs->current(); // 0 all, 1 notes, 2 documents, 3 canvases
     ensureFilterCache();
     QVector<NotesTable::Row> rows;
-    rows.reserve(m_store->notes().size() + m_documents->documents().size());
+    rows.reserve(m_store->notes().size() + m_documents->documents().size()
+                 + m_canvases->canvases().size());
     static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
     int noteCount = 0;
     int documentCount = 0;
+    int canvasCount = 0;
     for (const Note &note : m_store->notes()) {
         ++noteCount;
-        if (tab == 2) continue;
+        if (tab != 0 && tab != 1) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
         preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
         rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(),
-                     int(note.documents.size()), note.modified, false});
+                     int(note.documents.size()), note.modified, false, false});
     }
     for (const SourceDocument &document : m_documents->documents()) {
         ++documentCount;
-        if (tab == 1) continue;
+        if (tab != 0 && tab != 2) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
         rows.append({document.id, document.displayTitle(), name, 1,
-                     document.modified, true});
+                     document.modified, true, false});
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        ++canvasCount;
+        if (tab != 0 && tab != 3) continue;
+        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
+        int sourceObjects = 0;
+        QStringList textPreview;
+        for (const CanvasObject &object : canvas.objects) {
+            if (object.kind == QLatin1String("source")) ++sourceObjects;
+            else if (!object.text.trimmed().isEmpty() && textPreview.size() < 3) {
+                textPreview.append(object.text.simplified().left(50));
+            }
+        }
+        const QString preview = textPreview.isEmpty()
+            ? tr("%1 objects · %2 views").arg(canvas.objects.size()).arg(canvas.views.size())
+            : textPreview.join(QStringLiteral(" · "));
+        rows.append({canvas.id, canvas.displayTitle(), preview, sourceObjects,
+                     canvas.modified, false, true});
     }
     std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
         return a.modified > b.modified;
     });
     m_notesTable->setRows(rows);
-    m_notesTable->setCurrentId(m_currentDocumentId.isEmpty() ? m_currentId : m_currentDocumentId);
+    const QString currentId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
+        : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
+    m_notesTable->setCurrentId(currentId);
     QString subtitle = noteCount == 1 ? tr("1 note") : tr("%1 notes").arg(noteCount);
-    if (documentCount > 0) {
-        subtitle += tr(" · %1 docs").arg(documentCount);
-    }
+    if (documentCount > 0) subtitle += tr(" · %1 docs").arg(documentCount);
+    if (canvasCount > 0) subtitle += tr(" · %1 canvases").arg(canvasCount);
     m_workspaceCard->setSubtitle(subtitle);
 }
 
@@ -1132,11 +1365,15 @@ void MainWindow::updateEditorState()
     const bool hasNote = !m_currentId.isEmpty() && m_store->note(m_currentId) != nullptr;
     const bool hasDocument = !m_currentDocumentId.isEmpty()
         && m_documents->document(m_currentDocumentId) != nullptr;
+    const bool hasCanvas = !m_currentCanvasId.isEmpty()
+        && m_canvases->canvas(m_currentCanvasId) != nullptr;
     m_title->setEnabled(hasNote);
     m_body->setEnabled(hasNote);
+    if (m_canvasTitle) m_canvasTitle->setEnabled(hasCanvas);
     if (m_formatBar) m_formatBar->setEnabled(hasNote);
-    m_deleteButton->setEnabled(hasNote || hasDocument);
+    m_deleteButton->setEnabled(hasNote || hasDocument || hasCanvas);
     if (m_exportButton) m_exportButton->setEnabled(hasNote);
+    updateCanvasActions();
 
     if (hasNote) {
         m_title->setPlaceholderText(tr("Title"));
@@ -1188,9 +1425,10 @@ void MainWindow::saveCurrentEditor()
 void MainWindow::flushPendingSave()
 {
     // A single-shot timer is already inactive when timeout() is emitted, so
-    // do not gate this on isActive(). saveCurrentEditor() is a no-op when
-    // nothing changed.
+    // do not gate this on isActive(). Both save methods are no-ops when
+    // nothing changed or the other work kind is active.
     saveCurrentEditor();
+    saveCurrentCanvas();
 }
 
 void MainWindow::onNoteSaved(const QString &id)
@@ -1265,13 +1503,310 @@ void MainWindow::createNote()
     m_title->selectAll();
 }
 
+void MainWindow::createCanvas()
+{
+    flushPendingSave();
+    if (!m_search->text().isEmpty()) {
+        m_search->clear();
+    }
+    const CanvasWork canvas = m_canvases->createCanvas();
+    switchToCanvas(canvas.id);
+    showNoteScreen(); // redirects to the canvas screen
+    m_canvasTitle->setFocus();
+    m_canvasTitle->selectAll();
+}
+
+void MainWindow::switchToCanvas(const QString &id)
+{
+    const CanvasWork *stored = m_canvases->canvas(id);
+    if (!stored) return;
+    if (id == m_currentCanvasId) {
+        m_screens->setCurrentWidget(m_canvasScreen);
+        m_homeButton->setEnabled(true);
+        updateEditorState();
+        selectWorkInList(id);
+        m_canvas->setFocus();
+        return;
+    }
+    flushPendingSave();
+    saveSourcePaneWidth();
+    ++m_sourceLoadSerial;
+    m_sourcesPending = false;
+    m_pendingSourceNote.clear();
+
+    m_loading = true;
+    m_currentId.clear();
+    m_currentDocumentId.clear();
+    m_currentCanvasId = id;
+    m_canvas->setCanvas(*stored);
+    m_canvas->setMode(CanvasWidget::Mode::Edit);
+    {
+        QSignalBlocker block(m_canvasModeButton);
+        m_canvasModeButton->setChecked(false);
+        m_canvasModeButton->setText(tr("Read"));
+    }
+    m_canvasTitle->setText(stored->title);
+    m_canvasTitle->setCursorPosition(0);
+    m_canvasStatus->setText(tr("Saved %1").arg(
+        stored->modified.time().toString(QStringLiteral("HH:mm:ss"))));
+    refreshCanvasViews();
+    m_canvasSaveTimer->stop();
+    m_canvasDirty = false;
+    m_loading = false;
+    m_screens->setCurrentWidget(m_canvasScreen);
+    m_homeButton->setEnabled(true);
+    updateEditorState();
+    selectWorkInList(id);
+    m_canvas->setFocus();
+}
+
+void MainWindow::markCanvasDirty()
+{
+    if (m_loading || m_currentCanvasId.isEmpty()) return;
+    m_canvasDirty = true;
+    m_canvasSaveTimer->start();
+    if (m_canvasStatus) m_canvasStatus->setText(tr("Unsaved changes…"));
+}
+
+void MainWindow::saveCurrentCanvas()
+{
+    if (m_canvasSaveTimer) m_canvasSaveTimer->stop();
+    if (m_currentCanvasId.isEmpty() || !m_canvas || !m_canvasDirty) return;
+    if (!m_canvases->canvas(m_currentCanvasId)) return;
+    CanvasWork canvas = m_canvas->canvas();
+    canvas.title = m_canvasTitle ? m_canvasTitle->text() : canvas.title;
+    if (m_canvases->save(canvas)) {
+        m_canvasDirty = false;
+        if (m_canvasStatus) {
+            m_canvasStatus->setText(tr("Saved %1").arg(
+                QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))));
+        }
+    } else if (m_canvasStatus) {
+        m_canvasStatus->setText(tr("Could not save the canvas"));
+    }
+}
+
+void MainWindow::refreshCanvasViews()
+{
+    if (!m_canvasViews || !m_canvas) return;
+    const int oldRow = m_canvasViews->currentRow();
+    const QSignalBlocker block(m_canvasViews);
+    m_canvasViews->clear();
+    const QVector<CanvasView> &views = m_canvas->views();
+    for (int i = 0; i < views.size(); ++i) {
+        const CanvasView &view = views.at(i);
+        auto *item = new QListWidgetItem(
+            tr("%1 · (%2, %3) · %4×")
+                .arg(i + 1)
+                .arg(qRound(view.centerX))
+                .arg(qRound(view.centerY))
+                .arg(view.zoom, 0, 'f', 2),
+            m_canvasViews);
+        item->setToolTip(tr("Camera position %1 — drag to reorder with ↑ / ↓").arg(i + 1));
+        if (i == int(m_canvas->routePosition() + 0.5)) m_canvasViews->setCurrentRow(i);
+    }
+    if (m_canvasViews->currentRow() < 0 && m_canvasViews->count() > 0) {
+        m_canvasViews->setCurrentRow(qBound(0, oldRow, m_canvasViews->count() - 1));
+    }
+}
+
+void MainWindow::updateCanvasActions()
+{
+    const bool editable = m_canvas && m_canvas->hasSelection()
+        && m_canvas->mode() == CanvasWidget::Mode::Edit;
+    if (m_canvasEditButton) m_canvasEditButton->setEnabled(editable);
+    if (m_canvasDeleteButton) m_canvasDeleteButton->setEnabled(editable);
+}
+
+void MainWindow::addCanvasSource()
+{
+    if (m_currentCanvasId.isEmpty() || !m_canvas) return;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Add source to canvas"), QString(),
+        tr("Sources (*.pdf *.png *.jpg *.jpeg *.webp *.bmp *.gif);;"
+           "PDF (*.pdf);;Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"));
+    if (path.isEmpty()) return;
+    const QString copy = m_canvases->importSource(m_currentCanvasId, path);
+    if (copy.isEmpty()) {
+        QMessageBox::warning(this, tr("Add source"),
+                             tr("Could not copy the source into the canvas."));
+        return;
+    }
+    if (!m_canvas->addSourceObject(copy)) {
+        QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
+        QFile::remove(copy);
+    } else {
+        m_canvas->setFocus();
+    }
+}
+
+void MainWindow::editCanvasObject()
+{
+    if (!m_canvas || !m_canvas->hasSelection()) return;
+    CanvasObject object = m_canvas->selectedObject();
+    QDialog dialog(this);
+    dialog.setWindowTitle(object.kind == QLatin1String("text") ? tr("Edit text")
+                                                               : tr("Edit source region"));
+    auto *root = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+    root->addLayout(form);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    root->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+    if (object.kind == QLatin1String("text")) {
+        auto *text = new QPlainTextEdit(object.text, &dialog);
+        text->setMinimumHeight(140);
+        text->setMinimumWidth(360);
+        auto *fontSize = new QDoubleSpinBox(&dialog);
+        fontSize->setRange(8, 240);
+        fontSize->setDecimals(1);
+        fontSize->setSuffix(QStringLiteral(" u"));
+        fontSize->setValue(object.fontSize);
+        auto *bold = new QCheckBox(tr("Bold"), &dialog);
+        bold->setChecked(object.bold);
+        auto *italic = new QCheckBox(tr("Italic"), &dialog);
+        italic->setChecked(object.italic);
+        auto *align = new QComboBox(&dialog);
+        align->addItem(tr("Left"), 0);
+        align->addItem(tr("Center"), 1);
+        align->addItem(tr("Right"), 2);
+        align->setCurrentIndex(qBound(0, object.align, 2));
+        form->addRow(tr("Text"), text);
+        form->addRow(tr("Font size"), fontSize);
+        form->addRow(QString(), bold);
+        form->addRow(QString(), italic);
+        form->addRow(tr("Alignment"), align);
+        if (dialog.exec() != QDialog::Accepted) return;
+        object.text = text->toPlainText();
+        object.fontSize = fontSize->value();
+        object.bold = bold->isChecked();
+        object.italic = italic->isChecked();
+        object.align = align->currentData().toInt();
+        m_canvas->updateSelectedObject(object);
+        return;
+    }
+
+    auto *pathLabel = new QLabel(QFileInfo(object.sourcePath).fileName(), &dialog);
+    auto *page = new QSpinBox(&dialog);
+    const int pageCount = qMax(1, m_canvas->sourcePageCount(object.sourcePath));
+    page->setRange(1, pageCount);
+    page->setValue(qBound(0, object.page, pageCount - 1) + 1);
+    auto *cropX = new QDoubleSpinBox(&dialog);
+    auto *cropY = new QDoubleSpinBox(&dialog);
+    auto *cropW = new QDoubleSpinBox(&dialog);
+    auto *cropH = new QDoubleSpinBox(&dialog);
+    for (QDoubleSpinBox *spin : {cropX, cropY, cropW, cropH}) {
+        spin->setRange(-100000, 100000);
+        spin->setDecimals(2);
+        spin->setSingleStep(8);
+    }
+    if (!object.sourceRect.isEmpty()) {
+        cropX->setValue(object.sourceRect.x());
+        cropY->setValue(object.sourceRect.y());
+        cropW->setValue(object.sourceRect.width());
+        cropH->setValue(object.sourceRect.height());
+    }
+    auto *hint = new QLabel(
+        tr("Crop in source units: PDF points for a PDF, pixels for an image. "
+           "Leave width and height zero to show the whole source."), &dialog);
+    hint->setWordWrap(true);
+    form->addRow(tr("Source"), pathLabel);
+    form->addRow(tr("Page"), page);
+    auto *cropRow = new QHBoxLayout;
+    cropRow->addWidget(new QLabel(QStringLiteral("X"), &dialog));
+    cropRow->addWidget(cropX);
+    cropRow->addWidget(new QLabel(QStringLiteral("Y"), &dialog));
+    cropRow->addWidget(cropY);
+    cropRow->addWidget(new QLabel(QStringLiteral("W"), &dialog));
+    cropRow->addWidget(cropW);
+    cropRow->addWidget(new QLabel(QStringLiteral("H"), &dialog));
+    cropRow->addWidget(cropH);
+    form->addRow(tr("Crop"), cropRow);
+    form->addRow(QString(), hint);
+    if (dialog.exec() != QDialog::Accepted) return;
+    object.page = page->value() - 1;
+    if (cropW->value() <= 0 || cropH->value() <= 0) {
+        object.sourceRect = QRectF();
+    } else {
+        object.sourceRect = QRectF(cropX->value(), cropY->value(),
+                                   cropW->value(), cropH->value());
+    }
+    m_canvas->updateSelectedObject(object);
+}
+
+void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF &sourceRect)
+{
+    if (path.isEmpty()) return;
+    QImage image;
+    QRectF extent;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool isImage = suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+        || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+        || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif");
+    if (isImage) {
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        image = reader.read();
+        extent = QRectF(QPointF(0, 0), QSizeF(image.size()));
+    } else {
+        QPdfDocument document;
+        if (document.load(path) == QPdfDocument::Error::None && document.pageCount() > 0) {
+            page = qBound(0, page, document.pageCount() - 1);
+            const QSizeF points = document.pagePointSize(page);
+            extent = QRectF(QPointF(0, 0), points);
+            const QSize target((points * 2.0).toSize());
+            QPdfDocumentRenderOptions options;
+            options.setScaledSize(target);
+            image = document.render(page, target, options);
+        }
+    }
+    if (image.isNull() || extent.isEmpty()) {
+        QMessageBox::warning(this, tr("Source"), tr("Could not render this source."));
+        return;
+    }
+    const QRect screen = QApplication::primaryScreen()
+        ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
+    const QSize maxSize(qMax(320, screen.width() - 120), qMax(240, screen.height() - 180));
+    QImage shown = image.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QRectF crop = sourceRect.isEmpty() ? extent : sourceRect.intersected(extent);
+    if (crop.isEmpty()) crop = extent;
+    {
+        QPainter painter(&shown);
+        const qreal scale = shown.width() / extent.width();
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(Theme::Warning, 3));
+        painter.setBrush(QColor(255, 214, 64, 45));
+        painter.drawRect(QRectF(crop.x() * scale, crop.y() * scale,
+                                crop.width() * scale, crop.height() * scale));
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Source · %1").arg(QFileInfo(path).fileName()));
+    dialog.setModal(true);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *back = new QPushButton(tr("← Back to canvas"), &dialog);
+    back->setObjectName(QStringLiteral("Ghost"));
+    back->setCursor(Qt::PointingHandCursor);
+    connect(back, &QPushButton::clicked, &dialog, &QDialog::accept);
+    auto *label = new QLabel(&dialog);
+    label->setAlignment(Qt::AlignCenter);
+    label->setPixmap(QPixmap::fromImage(shown));
+    layout->addWidget(back, 0, Qt::AlignLeft);
+    layout->addWidget(label, 1);
+    dialog.resize(shown.size() + QSize(48, 92));
+    dialog.exec();
+}
+
 void MainWindow::openWork(const QString &id)
 {
     if (id.isEmpty()) {
         switchToNote(QString());
         return;
     }
-    if (m_documents->document(id)) {
+    if (m_canvases->canvas(id)) {
+        switchToCanvas(id);
+    } else if (m_documents->document(id)) {
         openDocument(id);
     } else {
         switchToNote(id);
@@ -1318,6 +1853,9 @@ void MainWindow::openDocument(const QString &id, bool deferSources)
     m_loading = true;
     m_currentId.clear();
     m_currentDocumentId = id;
+    m_currentCanvasId.clear();
+    m_canvasDirty = false;
+    m_canvasSaveTimer->stop();
     loadSourcePaneWidth();
     if (m_editorPane) m_editorPane->hide();
     m_title->clear();
@@ -1359,6 +1897,29 @@ void MainWindow::openDocument(const QString &id, bool deferSources)
 
 void MainWindow::deleteCurrentNote()
 {
+    if (!m_currentCanvasId.isEmpty()) {
+        const CanvasWork *canvas = m_canvases->canvas(m_currentCanvasId);
+        if (!canvas) return;
+        const auto answer = QMessageBox::question(
+            this,
+            tr("Delete canvas"),
+            tr("Delete the canvas “%1”? This cannot be undone.").arg(canvas->displayTitle()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
+        const QString id = m_currentCanvasId;
+        m_canvasSaveTimer->stop();
+        m_canvasDirty = false;
+        m_currentCanvasId.clear();
+        if (m_canvases->remove(id)) {
+            showHome();
+        } else {
+            m_currentCanvasId = id;
+            QMessageBox::warning(this, tr("Delete canvas"),
+                                 tr("The canvas could not be deleted."));
+        }
+        return;
+    }
     if (!m_currentDocumentId.isEmpty()) {
         const SourceDocument *document = m_documents->document(m_currentDocumentId);
         if (!document) {
@@ -2552,6 +3113,9 @@ void MainWindow::applySourcePaneWidth()
 
 QString MainWindow::currentWorkKey() const
 {
+    if (!m_currentCanvasId.isEmpty()) {
+        return QStringLiteral("canvas/") + m_currentCanvasId;
+    }
     if (!m_currentDocumentId.isEmpty()) {
         return QStringLiteral("document/") + m_currentDocumentId;
     }

@@ -10,6 +10,8 @@
 
 #include "activitybar.h"
 #include "anchor.h"
+#include "canvasstore.h"
+#include "canvaswidget.h"
 #include "mainwindow.h"
 #include "markdowneditor.h"
 #include "paragraphindex.h"
@@ -46,6 +48,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
 #include <functional>
 
 namespace {
@@ -117,7 +120,7 @@ int main(int argc, char **argv)
     QApplication::processEvents();
 
     auto *pane = window.findChild<SourcePane *>();
-    auto *list = window.findChild<QListWidget *>();
+    auto *list = window.findChild<QListWidget *>(QStringLiteral("WorkList"));
     auto *editor = window.findChild<MarkdownEditor *>();
     PdfSelectionView *pdfView = nullptr;
     for (QPdfView *v : window.findChildren<QPdfView *>()) {
@@ -801,6 +804,68 @@ int main(int argc, char **argv)
         }), 4});
     }
 
+    // 8c. Canvas: a fixed 1080-wide sheet with 500 placed text objects and
+    //     20 directed camera views. Paint uses strip culling and cached text
+    //     layouts; Read scrolling interpolates the camera over one canvas.
+    {
+        CanvasWork work;
+        work.id = QStringLiteral("bench-canvas");
+        work.title = QStringLiteral("Bench canvas");
+        work.created = work.modified = QDateTime::currentDateTime();
+        for (int i = 0; i < 500; ++i) {
+            CanvasObject object;
+            object.id = QStringLiteral("text-%1").arg(i);
+            object.kind = QStringLiteral("text");
+            object.x = 40 + (i % 3) * 330;
+            object.y = 40 + (i / 3) * 180;
+            object.w = 300;
+            object.h = 120;
+            object.fontSize = 24;
+            object.text = QStringLiteral("Canvas block %1: a composed piece of writing with enough words to wrap.")
+                              .arg(i);
+            work.objects.append(object);
+        }
+        for (int i = 0; i < 20; ++i) {
+            CanvasView view;
+            view.id = QStringLiteral("view-%1").arg(i);
+            view.centerX = 540;
+            view.centerY = 240 + i * 420;
+            view.zoom = (i % 3 == 0) ? 1.0 : 1.4;
+            work.views.append(view);
+        }
+        CanvasWidget canvas;
+        canvas.resize(900, 700);
+        canvas.show();
+        canvas.setCanvas(work);
+        QApplication::processEvents();
+        results.append({"canvas paint (500 objects)", medianMs(30, [&] {
+            canvas.repaint();
+        }), 6});
+
+        canvas.setMode(CanvasWidget::Mode::Read);
+        canvas.goToView(0, false);
+        const QPointF c0 = canvas.cameraCenter();
+        const qreal z0 = canvas.cameraZoom();
+        canvas.setRoutePosition(0.5);
+        const QPointF cm = canvas.cameraCenter();
+        const qreal zm = canvas.cameraZoom();
+        canvas.setRoutePosition(0.0);
+        const QPointF cBack = canvas.cameraCenter();
+        const qreal zBack = canvas.cameraZoom();
+        if (qAbs(c0.y() - 240) > 0.5 || qAbs(z0 - 1.0) > 0.001
+            || qAbs(cm.y() - 450) > 0.5 || qAbs(zm - std::sqrt(1.0 * 1.4)) > 0.01
+            || qAbs(cBack.y() - 240) > 0.5 || qAbs(zBack - 1.0) > 0.001) {
+            std::fprintf(stderr, "perf-bench: canvas route interpolation is wrong\n");
+            return 2;
+        }
+        qreal routeStep = 0.0;
+        results.append({"canvas route scroll (20 views)", medianMs(30, [&] {
+            routeStep = std::fmod(routeStep + 0.37, 19.0);
+            canvas.setRoutePosition(routeStep);
+            canvas.repaint();
+        }), 8});
+    }
+
     // 9. Block extraction (background, once per document, cached forever):
     //    per-page cost on the 66-page benchmark PDF, geometry from pdfium.
     {
@@ -924,6 +989,42 @@ int main(int argc, char **argv)
         if (extracted.isEmpty() || !Pdfium::api()) {
             std::fprintf(stderr, "perf-bench: extraction failed (pdfium: %s)\n",
                          qPrintable(Pdfium::loadError()));
+            return 2;
+        }
+    }
+
+    // Canvas screen integration: create one from New work, add a text object
+    // and a camera view, and enter Read mode on the same canvas.
+    {
+        newNote->click();
+        QApplication::processEvents();
+        QPushButton *canvasChoice = nullptr;
+        for (QPushButton *button : window.findChildren<QPushButton *>()) {
+            if ((button->text() == QStringLiteral("Create canvas")
+                 || button->accessibleName() == QStringLiteral("Create canvas"))
+                && button->isVisible()) {
+                canvasChoice = button;
+                break;
+            }
+        }
+        if (!canvasChoice) {
+            std::fprintf(stderr, "perf-bench: New work has no Create canvas choice\n");
+            return 2;
+        }
+        canvasChoice->click();
+        QApplication::processEvents();
+        auto *canvas = window.findChild<CanvasWidget *>();
+        if (!canvas) {
+            std::fprintf(stderr, "perf-bench: canvas screen missing\n");
+            return 2;
+        }
+        canvas->addTextObject();
+        canvas->addView();
+        canvas->setMode(CanvasWidget::Mode::Read);
+        canvas->setRoutePosition(0);
+        if (canvas->canvas().objects.size() != 1 || canvas->views().size() != 1
+            || canvas->mode() != CanvasWidget::Mode::Read) {
+            std::fprintf(stderr, "perf-bench: canvas screen editing failed\n");
             return 2;
         }
     }
