@@ -139,10 +139,17 @@ private:
     QPdfDocument *m_pdfDocument = nullptr;
     // Parsed PDFs are expensive to load (5-30 ms) and cheap to keep: cycling
     // between a few notes must not re-parse their sources. Bounded to 3.
-    struct PdfEntry { QString stamp; QPdfDocument *document = nullptr; quint64 used = 0; };
+    struct PdfEntry
+    {
+        QString stamp;
+        QPdfDocument *document = nullptr;
+        quint64 used = 0;
+        QHash<int, QString> pageTexts;
+    };
     QHash<QString, PdfEntry> m_pdfCache;
     quint64 m_pdfUseCounter = 0;
     QPdfDocument *pdfDocumentFor(const QString &path, const QString &stamp);
+    QString pageTextFor(const QString &path, int page);
     PdfSelectionView *m_pdfView = nullptr;
     QString m_pdfQuote;
     int m_pdfQuoteStart = 0;
@@ -185,6 +192,16 @@ private:
     // switching back to it skips re-reading and re-parsing.
     QString m_loadedPath;
     QString m_loadedStamp;
+    QString m_plainLoadedPath;
+    QString m_plainLoadedStamp;
+    QString m_plainTextCache;
+    bool m_plainTextCacheValid = false;
+    QString m_htmlLoadedPath;
+    QString m_htmlLoadedStamp;
+    QString m_htmlTextCache;
+    bool m_htmlTextCacheValid = false;
+    QString m_pageTextsPath;
+    QString m_pageTextsStamp;
     QTextDocument *textDocument() const;
     QString loadedText();
     SourceDock *m_dock = nullptr;

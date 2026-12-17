@@ -211,6 +211,13 @@ QString SourcePane::loadedText()
     if (!m_textSourceValid) {
         m_textSource = m_plainShown ? m_textSource : mTextView->toPlainText();
         m_textSourceValid = true;
+        if (m_plainShown) {
+            m_plainTextCache = m_textSource;
+            m_plainTextCacheValid = true;
+        } else {
+            m_htmlTextCache = m_textSource;
+            m_htmlTextCacheValid = true;
+        }
     }
     return m_textSource;
 }
@@ -226,8 +233,18 @@ void SourcePane::clearView()
     m_plainShown = false;
     m_textSource.clear();
     m_textSourceValid = false;
+    m_plainTextCache.clear();
+    m_plainTextCacheValid = false;
+    m_htmlTextCache.clear();
+    m_htmlTextCacheValid = false;
+    m_plainLoadedPath.clear();
+    m_plainLoadedStamp.clear();
+    m_htmlLoadedPath.clear();
+    m_htmlLoadedStamp.clear();
     m_loadedPath.clear();
     m_loadedStamp.clear();
+    m_pageTextsPath.clear();
+    m_pageTextsStamp.clear();
     m_blockPath.clear();
     m_blockDocSha.clear();
     m_currentBlocks.clear();
@@ -388,6 +405,7 @@ QPdfDocument *SourcePane::pdfDocumentFor(const QString &path, const QString &sta
         it->document = document;
         it->stamp = stamp;
         it->used = ++m_pdfUseCounter;
+        it->pageTexts.clear();
     } else {
         m_pdfCache.insert(path, {stamp, document, ++m_pdfUseCounter});
     }
@@ -414,6 +432,21 @@ QPdfDocument *SourcePane::pdfDocumentFor(const QString &path, const QString &sta
         }
     }
     return document;
+}
+
+QString SourcePane::pageTextFor(const QString &path, int page)
+{
+    auto entry = m_pdfCache.find(path);
+    if (entry == m_pdfCache.end() || !entry->document || page < 0) return {};
+    const auto cached = entry->pageTexts.constFind(page);
+    if (cached != entry->pageTexts.cend()) return cached.value();
+    if (entry->document->status() != QPdfDocument::Status::Ready
+        || page >= entry->document->pageCount()) {
+        return {};
+    }
+    const QString text = entry->document->getAllText(page).text();
+    entry->pageTexts.insert(page, text);
+    return text;
 }
 
 void SourcePane::select(int index)
@@ -452,11 +485,15 @@ void SourcePane::select(int index)
     if (m_cropButton) m_cropButton->setEnabled(false);
     if (m_saveRegionButton) m_saveRegionButton->setEnabled(false);
     if (suffix == QStringLiteral("pdf")) {
-        if (!sameDocument) {
-            m_pageTexts.clear();
-            m_pdfDocument = pdfDocumentFor(path, stamp);
+        m_pdfDocument = pdfDocumentFor(path, stamp);
+        if (m_pdfView->document() != m_pdfDocument) {
             m_pdfView->setDocument(m_pdfDocument);
-            m_pdfView->setSourcePath(path);
+        }
+        m_pdfView->setSourcePath(path);
+        if (path != m_pageTextsPath || stamp != m_pageTextsStamp) {
+            m_pageTexts.clear();
+            m_pageTextsPath = path;
+            m_pageTextsStamp = stamp;
         }
         m_liquidView->setPdfDocument(m_pdfDocument);
         m_liquidView->setSourcePath(path);
@@ -483,27 +520,56 @@ void SourcePane::select(int index)
         m_pdfTools->hide();
         updateNavigator();
         updateMarkButtons();
-        if (!sameDocument) {
-            m_pageTexts.clear();
-            // The same loader the block extractor uses: liquid blocks, this
-            // view and every anchor share one set of character offsets.
-            bool plain = false;
-            const QString content = SourceBlockExtractor::sourceContent(path, &plain);
-            const QString &html = content;
-            const QString &plainText = content;
-            if (plain) {
-                m_plainView->setPlainText(plainText);
-                m_textSource = plainText;
-                m_textSourceValid = true;
-            } else {
-                mTextView->setHtml(html);
-                m_textSource.clear();
-                m_textSourceValid = false;
+        const bool htmlSource = suffix == QStringLiteral("html")
+            || suffix == QStringLiteral("htm") || suffix == QStringLiteral("epub");
+        if (htmlSource) {
+            if (path != m_htmlLoadedPath || stamp != m_htmlLoadedStamp) {
+                bool plain = false;
+                const QString content = SourceBlockExtractor::sourceContent(path, &plain);
+                if (plain) {
+                    m_plainView->setPlainText(content);
+                    m_plainTextCache = content;
+                    m_plainTextCacheValid = true;
+                } else {
+                    mTextView->setHtml(content);
+                    m_htmlTextCache.clear();
+                    m_htmlTextCacheValid = false;
+                }
+                m_htmlLoadedPath = path;
+                m_htmlLoadedStamp = stamp;
+                m_plainShown = plain;
             }
-            m_plainShown = plain;
+            if (m_plainShown) {
+                m_textSource = m_plainTextCache;
+                m_textSourceValid = m_plainTextCacheValid;
+                m_stack->setCurrentWidget(m_plainView);
+            } else {
+                m_textSource = m_htmlTextCache;
+                m_textSourceValid = m_htmlTextCacheValid;
+                m_stack->setCurrentWidget(mTextView);
+            }
+        } else {
+            if (path != m_plainLoadedPath || stamp != m_plainLoadedStamp) {
+                bool plain = false;
+                const QString content = SourceBlockExtractor::sourceContent(path, &plain);
+                if (plain) {
+                    m_plainView->setPlainText(content);
+                    m_plainTextCache = content;
+                    m_plainTextCacheValid = true;
+                } else {
+                    mTextView->setHtml(content);
+                    m_htmlTextCache.clear();
+                    m_htmlTextCacheValid = false;
+                }
+                m_plainLoadedPath = path;
+                m_plainLoadedStamp = stamp;
+                m_plainShown = plain;
+            }
+            m_plainShown = true;
+            m_textSource = m_plainTextCache;
+            m_textSourceValid = m_plainTextCacheValid;
+            m_stack->setCurrentWidget(m_plainView);
         }
-        m_stack->setCurrentWidget(m_plainShown ? static_cast<QWidget *>(m_plainView)
-                                               : static_cast<QWidget *>(mTextView));
     }
     if (!sameDocument) {
         m_loadedPath = path;
@@ -568,10 +634,12 @@ QByteArray SourcePane::shaFor(const QString &path)
 
 const QVector<QString> &SourcePane::pageTexts()
 {
-    if (m_pageTexts.isEmpty() && m_pdfDocument
+    const bool hasPath = m_index >= 0 && m_index < m_paths.size();
+    const QString path = hasPath ? m_paths.at(m_index) : QString();
+    if (m_pageTexts.isEmpty() && hasPath && m_pdfDocument
         && m_pdfDocument->status() == QPdfDocument::Status::Ready) {
         for (int page = 0; page < m_pdfDocument->pageCount(); ++page) {
-            m_pageTexts.append(m_pdfDocument->getAllText(page).text());
+            m_pageTexts.append(pageTextFor(path, page));
         }
     }
     return m_pageTexts;
@@ -588,8 +656,10 @@ ResolveResult SourcePane::resolveLoaded(const Anchor &anchor, const QByteArray &
     // page the offsets point into is needed to confirm the characters.
     if (m_pdfDocument && anchor.sourceSha256 == sha
         && anchor.page < m_pdfDocument->pageCount()) {
-        const QString text = m_pageTexts.isEmpty()
-            ? m_pdfDocument->getAllText(anchor.page).text() : m_pageTexts.at(anchor.page);
+        const QString path = m_index >= 0 && m_index < m_paths.size()
+            ? m_paths.at(m_index) : QString();
+        const QString text = !m_pageTexts.isEmpty() && anchor.page < m_pageTexts.size()
+            ? m_pageTexts.at(anchor.page) : pageTextFor(path, anchor.page);
         if (text.mid(anchor.start, anchor.end - anchor.start) == anchor.text) {
             ResolveResult result;
             result.anchor = anchor;

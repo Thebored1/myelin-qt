@@ -443,7 +443,7 @@ void SourcePane::pinLiquidSelection()
         if (isPdf) {
             if (!m_pdfDocument || span.page < 0 || span.page >= m_pdfDocument->pageCount()) continue;
             pageText = span.page < m_pageTexts.size() ? m_pageTexts.at(span.page)
-                                                      : m_pdfDocument->getAllText(span.page).text();
+                                                      : pageTextFor(path, span.page);
         } else {
             pageText = loadedText();
         }
