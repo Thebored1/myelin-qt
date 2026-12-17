@@ -31,6 +31,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLineF>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
@@ -833,6 +834,21 @@ int main(int argc, char **argv)
             view.zoom = (i % 3 == 0) ? 1.0 : 1.4;
             work.views.append(view);
         }
+        CanvasObject observation;
+        observation.id = QStringLiteral("obs-1");
+        observation.kind = QStringLiteral("source");
+        observation.x = 40;
+        observation.y = 320;
+        observation.w = 320;
+        observation.h = 220;
+        observation.sourcePath = QStringLiteral("survey.glb");
+        work.objects.append(observation);
+        CanvasLink support;
+        support.id = QStringLiteral("link-1");
+        support.fromId = QStringLiteral("text-0");
+        support.toId = observation.id;
+        support.label = QStringLiteral("supports");
+        work.links.append(support);
         CanvasWidget canvas;
         canvas.resize(900, 700);
         canvas.show();
@@ -864,6 +880,40 @@ int main(int argc, char **argv)
             canvas.setRoutePosition(routeStep);
             canvas.repaint();
         }), 8});
+
+        // Stop the route and inspect freely: wheel pans without moving the
+        // route position; Return restores the same place.
+        canvas.goToView(0, false);
+        canvas.pauseRoute();
+        const qreal pausedRoute = canvas.routePosition();
+        const QPointF pausedCenter = canvas.cameraCenter();
+        {
+            QWheelEvent wheel(QPointF(450, 350), canvas.mapToGlobal(QPointF(450, 350)),
+                              QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                              Qt::NoScrollPhase, false);
+            QApplication::sendEvent(&canvas, &wheel);
+        }
+        if (!canvas.exploring() || !qFuzzyCompare(canvas.routePosition() + 1.0, pausedRoute + 1.0)
+            || QLineF(pausedCenter, canvas.cameraCenter()).length() < 1.0) {
+            std::fprintf(stderr, "perf-bench: free inspect did not pause the route\n");
+            return 2;
+        }
+        canvas.resumeRoute();
+        if (canvas.exploring() || !qFuzzyCompare(canvas.routePosition() + 1.0, pausedRoute + 1.0)) {
+            std::fprintf(stderr, "perf-bench: return to route lost the place\n");
+            return 2;
+        }
+        // Clicking a linked decision reveals the observation that supports it
+        // without moving the route position.
+        canvas.goToView(0, false);
+        const QPointF textPoint = canvas.worldToViewport(QPointF(120, 60));
+        QTest::mousePress(&canvas, Qt::LeftButton, {}, textPoint.toPoint());
+        QTest::mouseRelease(&canvas, Qt::LeftButton, {}, textPoint.toPoint());
+        if (!canvas.exploring()) {
+            std::fprintf(stderr, "perf-bench: support link reveal did not pause the route\n");
+            return 2;
+        }
+        canvas.resumeRoute();
     }
 
     // 9. Block extraction (background, once per document, cached forever):

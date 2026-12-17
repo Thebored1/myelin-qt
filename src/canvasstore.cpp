@@ -89,6 +89,27 @@ CanvasView CanvasView::fromJson(const QJsonObject &json)
     return v;
 }
 
+QJsonObject CanvasLink::toJson() const
+{
+    return QJsonObject{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("from"), fromId},
+        {QStringLiteral("to"), toId},
+        {QStringLiteral("label"), label},
+    };
+}
+
+CanvasLink CanvasLink::fromJson(const QJsonObject &json)
+{
+    CanvasLink link;
+    link.id = json.value(QStringLiteral("id")).toString();
+    link.fromId = json.value(QStringLiteral("from")).toString();
+    link.toId = json.value(QStringLiteral("to")).toString();
+    link.label = json.value(QStringLiteral("label")).toString();
+    if (link.label.trimmed().isEmpty()) link.label = QStringLiteral("supports");
+    return link;
+}
+
 QString CanvasWork::displayTitle() const
 {
     const QString trimmed = title.trimmed();
@@ -113,6 +134,8 @@ QJsonObject CanvasWork::toJson() const
     for (const CanvasObject &object : objects) objectArray.append(object.toJson());
     QJsonArray viewArray;
     for (const CanvasView &view : views) viewArray.append(view.toJson());
+    QJsonArray linkArray;
+    for (const CanvasLink &link : links) linkArray.append(link.toJson());
     QJsonArray sourceArray;
     for (const QString &source : sources) sourceArray.append(source);
     return QJsonObject{
@@ -122,6 +145,7 @@ QJsonObject CanvasWork::toJson() const
         {QStringLiteral("modified"), modified.toString(Qt::ISODateWithMs)},
         {QStringLiteral("objects"), objectArray},
         {QStringLiteral("views"), viewArray},
+        {QStringLiteral("links"), linkArray},
         {QStringLiteral("sources"), sourceArray},
     };
 }
@@ -146,6 +170,13 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
         CanvasView view = CanvasView::fromJson(value.toObject());
         if (view.id.isEmpty()) view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         canvas.views.append(view);
+    }
+    for (const QJsonValue &value : json.value(QStringLiteral("links")).toArray()) {
+        CanvasLink link = CanvasLink::fromJson(value.toObject());
+        if (link.id.isEmpty()) link.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (!link.fromId.isEmpty() && !link.toId.isEmpty() && link.fromId != link.toId) {
+            canvas.links.append(link);
+        }
     }
     for (const QJsonValue &value : json.value(QStringLiteral("sources")).toArray()) {
         const QString path = value.toString();

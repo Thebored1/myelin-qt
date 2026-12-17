@@ -1,0 +1,194 @@
+#include "sourceexcursion.h"
+
+#include "theme.h"
+
+#include <QApplication>
+#include <QDesktopServices>
+#include <QFileInfo>
+#include <QGraphicsPixmapItem>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
+#include <QGraphicsView>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QMessageBox>
+#include <QMouseEvent>
+#include <QPushButton>
+#include <QScreen>
+#include <QTimer>
+#include <QUrl>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <cmath>
+
+namespace {
+class ImageInspectView : public QGraphicsView
+{
+public:
+    ImageInspectView(const QImage &image, const QRectF &cropPixels, QWidget *parent)
+        : QGraphicsView(parent)
+        , m_scene(new QGraphicsScene(this))
+    {
+        setScene(m_scene);
+        setRenderHint(QPainter::Antialiasing, true);
+        setRenderHint(QPainter::SmoothPixmapTransform, true);
+        setDragMode(QGraphicsView::ScrollHandDrag);
+        setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+        setResizeAnchor(QGraphicsView::AnchorViewCenter);
+        setFrameShape(QFrame::NoFrame);
+        setBackgroundBrush(Theme::SourceBg);
+        m_pixmap = m_scene->addPixmap(QPixmap::fromImage(image));
+        m_pixmap->setTransformationMode(Qt::SmoothTransformation);
+        m_scene->setSceneRect(0, 0, image.width(), image.height());
+        if (!cropPixels.isEmpty()) {
+            QPen pen(Theme::Warning);
+            pen.setWidthF(2.0);
+            pen.setCosmetic(true);
+            QGraphicsRectItem *rect = m_scene->addRect(
+                cropPixels, pen, QBrush(QColor(255, 214, 64, 45)));
+            rect->setZValue(10);
+        }
+    }
+
+    void fitImage()
+    {
+        if (!m_pixmap) return;
+        fitInView(m_pixmap, Qt::KeepAspectRatio);
+        m_fit = true;
+    }
+
+    void actualSize()
+    {
+        resetTransform();
+        m_fit = false;
+    }
+
+    void zoomBy(qreal factor)
+    {
+        const qreal current = transform().m11();
+        const qreal next = current * factor;
+        if (next < 0.02 || next > 40.0) return;
+        scale(factor, factor);
+        m_fit = false;
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override
+    {
+        QGraphicsView::resizeEvent(event);
+        if (m_fit && m_pixmap) fitInView(m_pixmap, Qt::KeepAspectRatio);
+    }
+
+    void wheelEvent(QWheelEvent *event) override
+    {
+        if (event->modifiers() & Qt::ControlModifier) {
+            const int steps = int(event->angleDelta().y() / 120);
+            if (steps != 0) zoomBy(std::pow(1.15, steps));
+            event->accept();
+            return;
+        }
+        QGraphicsView::wheelEvent(event);
+    }
+
+private:
+    QGraphicsScene *m_scene = nullptr;
+    QGraphicsPixmapItem *m_pixmap = nullptr;
+    bool m_fit = true;
+};
+
+QPushButton *toolButton(const QString &text, const QString &tip, QWidget *parent)
+{
+    auto *button = new QPushButton(text, parent);
+    button->setObjectName(QStringLiteral("Ghost"));
+    button->setToolTip(tip);
+    button->setCursor(Qt::PointingHandCursor);
+    button->setFocusPolicy(Qt::NoFocus);
+    return button;
+}
+} // namespace
+
+SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &image,
+                                             const QSizeF &extent, const QRectF &sourceCrop,
+                                             QWidget *parent)
+    : QDialog(parent)
+    , m_path(path)
+{
+    setModal(true);
+    setWindowTitle(tr("Source · %1").arg(QFileInfo(path).fileName()));
+    auto *layout = new QVBoxLayout(this);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto *top = new QHBoxLayout;
+    top->setSpacing(6);
+    auto *back = toolButton(tr("← Back to canvas"), tr("Return to the exact canvas camera (Esc)"), this);
+    top->addWidget(back);
+    auto *name = new QLabel(QFileInfo(path).fileName(), this);
+    name->setObjectName(QStringLiteral("Section"));
+    top->addWidget(name);
+    top->addStretch(1);
+
+    auto *openOriginal = toolButton(tr("Open original ↗"),
+                                    tr("Open the source copy in the system application "
+                                       "for surveys, measurements or model inspection"), this);
+    connect(openOriginal, &QPushButton::clicked, this, [this] {
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_path))) {
+            QMessageBox::warning(this, tr("Open original"),
+                                 tr("Could not open %1 in the system application.").arg(m_path));
+        }
+    });
+    connect(back, &QPushButton::clicked, this, &QDialog::accept);
+
+    if (image.isNull() || extent.isEmpty()) {
+        top->addWidget(openOriginal);
+        layout->addLayout(top);
+        auto *message = new QLabel(
+            tr("Myelin does not render this source format in a canvas window.\n"
+               "Open the original to inspect it, compare it with the canvas, and return here."),
+            this);
+        message->setAlignment(Qt::AlignCenter);
+        message->setWordWrap(true);
+        QPalette pal = message->palette();
+        pal.setColor(QPalette::WindowText, Theme::TextDim);
+        message->setPalette(pal);
+        layout->addWidget(message, 1);
+        const QRect screen = QApplication::primaryScreen()
+            ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1000, 700);
+        resize(qMin(560, screen.width() - 80), qMin(260, screen.height() - 120));
+        return;
+    }
+
+    QRectF cropPixels;
+    if (!sourceCrop.isEmpty() && extent.width() > 0 && extent.height() > 0) {
+        const qreal sx = image.width() / extent.width();
+        const qreal sy = image.height() / extent.height();
+        cropPixels = QRectF(sourceCrop.x() * sx, sourceCrop.y() * sy,
+                            sourceCrop.width() * sx, sourceCrop.height() * sy)
+                         .intersected(QRectF(0, 0, image.width(), image.height()));
+    }
+    auto *view = new ImageInspectView(image, cropPixels, this);
+    auto *fit = toolButton(tr("Fit"), tr("Fit the whole source in the window"), this);
+    auto *actual = toolButton(tr("1:1"), tr("Actual pixels"), this);
+    auto *zoomOut = toolButton(tr("−"), tr("Zoom out (Ctrl+wheel)"), this);
+    auto *zoomIn = toolButton(tr("+"), tr("Zoom in (Ctrl+wheel)"), this);
+    connect(fit, &QPushButton::clicked, view, &ImageInspectView::fitImage);
+    connect(actual, &QPushButton::clicked, view, &ImageInspectView::actualSize);
+    connect(zoomOut, &QPushButton::clicked, view, [view] { view->zoomBy(1.0 / 1.25); });
+    connect(zoomIn, &QPushButton::clicked, view, [view] { view->zoomBy(1.25); });
+    top->addWidget(fit);
+    top->addWidget(actual);
+    top->addWidget(zoomOut);
+    top->addWidget(zoomIn);
+    top->addWidget(openOriginal);
+    layout->addLayout(top);
+    layout->addWidget(view, 1);
+
+    const QRect screen = QApplication::primaryScreen()
+        ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
+    const int w = qBound(640, int(screen.width() * 0.86), 1400);
+    const int h = qBound(480, int(screen.height() * 0.86), 960);
+    resize(qMin(w, screen.width() - 40), qMin(h, screen.height() - 60));
+    view->fitImage();
+    QTimer::singleShot(0, view, &ImageInspectView::fitImage);
+}

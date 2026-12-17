@@ -46,6 +46,20 @@ struct CanvasView
     static CanvasView fromJson(const QJsonObject &json);
 };
 
+// A directed observation -> decision relation: the source object is the
+// observation, the text object is the design decision it supports. Links
+// are explicit so a reader can see the support relation without guessing
+// from proximity on the canvas.
+struct CanvasLink
+{
+    QString id;
+    QString fromId; // text object (decision)
+    QString toId;   // source object (observation)
+    QString label;  // short relation label, default "supports"
+    QJsonObject toJson() const;
+    static CanvasLink fromJson(const QJsonObject &json);
+};
+
 struct CanvasWork
 {
     static constexpr qreal kWidth = 1080.0;
@@ -55,6 +69,7 @@ struct CanvasWork
     QDateTime modified;
     QVector<CanvasObject> objects; // vector order is explicit reading / z order
     QVector<CanvasView> views;     // ordered camera path
+    QVector<CanvasLink> links;     // explicit observation -> decision support
     QVector<QString> sources;      // private source copies owned by this canvas
 
     QString displayTitle() const;

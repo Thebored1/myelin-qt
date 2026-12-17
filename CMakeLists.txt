@@ -43,6 +43,8 @@ qt_add_library(myelin-core STATIC
     src/canvasstore.cpp
     src/canvaswidget.h
     src/canvaswidget.cpp
+    src/sourceexcursion.h
+    src/sourceexcursion.cpp
     src/sourcepane.h
     src/sourcepane.cpp
     src/pdfselectionview.h

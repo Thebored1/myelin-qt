@@ -44,22 +44,43 @@ note.
 
 **+ New work → Create canvas** opens a 1080-unit-wide canvas (height grows with the work).
 Objects are placed freely: **+ Text** adds a wrapped text block, **+ Source** imports a
-PDF or image as a private copy and places a live window onto it. Drag to move, drag the
-lower-right handle to resize, and **Edit** sets text content/font/alignment or a source's
-page and crop rectangle (PDF points, or image pixels; width/height 0 means the whole
-source). A source window renders the original bytes live — it is never a frozen crop,
-and the PDF is never modified. Click or double-click a source window to open the exact
-page/region and return to the same canvas camera.
+PDF, image or other source file (survey, measurements, model) as a private copy and
+places a window onto it. Drag to move, drag the lower-right handle to resize, and
+**Edit** sets text content/font/alignment or a source's page and crop rectangle (PDF
+points, or image pixels; width/height 0 means the whole source). PDF and image source
+windows render the original bytes live — never a frozen crop, and the PDF is never
+modified; other file types sit as live source cards that open in their own application.
+
+**Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
+full-screen source excursion: images open at native full resolution, PDFs render a
+high-resolution page, and the authored crop region is highlighted. Fit, 1:1, zoom
+(Ctrl+wheel / − / +) and drag-pan let the reader survey details. **Open original ↗**
+hands the private source copy to the system application for surveys, measurements or
+model inspection. **← Back to canvas** (or Esc) closes the excursion and returns to the
+exact canvas camera they left.
+
+**Stop and inspect freely.** In Read mode, scroll follows the directed route until the
+reader pauses — **Free inspect**, **Overview**, dragging, Ctrl+wheel, or opening a
+linked relation all leave the route position untouched while the canvas behaves like a
+free pan/zoom surface. **Return to route** (or Esc) flies back to that exact route place;
+scrolling again resumes the route from there.
 
 **Views** are an ordered list of camera positions (centre + zoom) over the same canvas,
 not copied panels or exports. Author them in Edit mode: frame the canvas and press
 **Add view**; reorder with ↑ / ↓; click a view to fly there. In **Read** mode, scrolling
 moves the canvas physically between views (smooth pan/zoom interpolation, reversible by
-scrolling back). **Overview** fits the whole sheet; dragging explores the same canvas
-without changing the route; **Esc** returns to the current view. The canvas
+scrolling back). **Overview** fits the whole sheet. The canvas
 sheet stays 1080 logical units wide so relationships remain bounded enough to turn into
-successive views on a narrow screen; the source excursion is a single full-screen screen
-there, not two squeezed panes.
+successive views on a narrow screen; the source excursion is a single full-screen screen,
+not two squeezed panes.
+
+**See which observation supports which decision.** In Edit mode select a text decision
+or a source observation and press **Link**: pick the counterpart and give the relation a
+label (default `supports`). A dashed arrow points from the observation toward the
+decision it supports, with both object frames highlighted. **Unlink** removes the links
+for the selected object. In Read mode, clicking a linked object frames that exact pair
+(observation + decision), highlights the relation, and pauses the route; returning to
+the route keeps the reader's place. Deleting an object removes links that referenced it.
 
 Canvas JSON lives under `AppDataLocation/canvases/<id>.json`, with private source copies
 in `canvases/<id>/sources/`. Home lists canvases alongside notes and documents, and

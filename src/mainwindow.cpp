@@ -5,6 +5,7 @@
 #include "documentstore.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
+#include "sourceexcursion.h"
 #include "exporter.h"
 #include "findbar.h"
 #include "homewidgets.h"
@@ -407,18 +408,25 @@ void MainWindow::buildUi()
         return b;
     };
     auto *addTextButton = canvasButton(tr("+ Text"), tr("Add a placed text block"));
-    auto *addSourceButton = canvasButton(tr("+ Source"), tr("Add a PDF or image as a live source window"));
+    auto *addSourceButton = canvasButton(
+        tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
     m_canvasDeleteButton = canvasButton(tr("Delete"), tr("Delete the selected object"));
+    m_canvasLinkButton = canvasButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
+    m_canvasUnlinkButton = canvasButton(tr("Unlink"), tr("Remove observation links for the selected object"));
     auto *overviewButton = canvasButton(tr("Overview"), tr("Fit the whole canvas; Esc resumes the route in Read mode"));
+    m_canvasRouteButton = canvasButton(tr("Free inspect"), tr("Stop the route and inspect the canvas freely; Return restores your place"));
     m_canvasModeButton = canvasButton(tr("Read"), tr("Switch between composing and directed reading"));
     m_canvasModeButton->setCheckable(true);
     canvasHeader->addWidget(addTextButton);
     canvasHeader->addWidget(addSourceButton);
     canvasHeader->addWidget(m_canvasEditButton);
     canvasHeader->addWidget(m_canvasDeleteButton);
+    canvasHeader->addWidget(m_canvasLinkButton);
+    canvasHeader->addWidget(m_canvasUnlinkButton);
     canvasHeader->addSpacing(6);
     canvasHeader->addWidget(overviewButton);
+    canvasHeader->addWidget(m_canvasRouteButton);
     canvasHeader->addWidget(m_canvasModeButton);
     auto *canvasBody = new QHBoxLayout;
     canvasBody->setContentsMargins(0, 0, 0, 0);
@@ -477,10 +485,18 @@ void MainWindow::buildUi()
     connect(m_canvasDeleteButton, &QPushButton::clicked, this, [this] {
         m_canvas->removeSelectedObject();
     });
+    connect(m_canvasLinkButton, &QPushButton::clicked, this, &MainWindow::linkCanvasObject);
+    connect(m_canvasUnlinkButton, &QPushButton::clicked, this, &MainWindow::unlinkCanvasObject);
     connect(overviewButton, &QPushButton::clicked, this, [this] { m_canvas->overview(); });
+    connect(m_canvasRouteButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas) return;
+        if (m_canvas->exploring()) m_canvas->resumeRoute();
+        else m_canvas->pauseRoute();
+    });
     connect(m_canvasModeButton, &QPushButton::toggled, this, [this](bool read) {
         m_canvas->setMode(read ? CanvasWidget::Mode::Read : CanvasWidget::Mode::Edit);
         m_canvasModeButton->setText(read ? tr("Edit") : tr("Read"));
+        updateCanvasActions();
         m_canvas->setFocus();
     });
     connect(m_canvasTitle, &QLineEdit::textEdited, this, [this] { markCanvasDirty(); });
@@ -513,6 +529,7 @@ void MainWindow::buildUi()
     connect(m_canvas, &CanvasWidget::edited, this, [this] { markCanvasDirty(); });
     connect(m_canvas, &CanvasWidget::viewsChanged, this, [this] { refreshCanvasViews(); });
     connect(m_canvas, &CanvasWidget::selectionChanged, this, [this] { updateCanvasActions(); });
+    connect(m_canvas, &CanvasWidget::exploringChanged, this, [this](bool) { updateCanvasRouteButton(); });
     connect(m_canvas, &CanvasWidget::statusMessage, this, [this](const QString &message) {
         m_canvasStatus->setText(message);
     });
@@ -1616,6 +1633,104 @@ void MainWindow::updateCanvasActions()
         && m_canvas->mode() == CanvasWidget::Mode::Edit;
     if (m_canvasEditButton) m_canvasEditButton->setEnabled(editable);
     if (m_canvasDeleteButton) m_canvasDeleteButton->setEnabled(editable);
+    if (m_canvasLinkButton) {
+        m_canvasLinkButton->setEnabled(editable && m_canvas->selectedCanLink());
+    }
+    if (m_canvasUnlinkButton) {
+        m_canvasUnlinkButton->setEnabled(editable && m_canvas->selectedHasLinks());
+    }
+    updateCanvasRouteButton();
+}
+
+void MainWindow::updateCanvasRouteButton()
+{
+    if (!m_canvasRouteButton || !m_canvas) return;
+    const bool read = m_canvas->mode() == CanvasWidget::Mode::Read;
+    m_canvasRouteButton->setEnabled(read);
+    if (!read) {
+        m_canvasRouteButton->setText(tr("Free inspect"));
+        m_canvasRouteButton->setToolTip(
+            tr("In Read mode, stop following the route and inspect freely"));
+        return;
+    }
+    const bool exploring = m_canvas->exploring();
+    m_canvasRouteButton->setText(exploring ? tr("Return to route") : tr("Free inspect"));
+    m_canvasRouteButton->setToolTip(
+        exploring ? tr("Return to your route position without losing your place (Esc)")
+                  : tr("Stop the route and inspect freely; wheel pans and Ctrl+wheel zooms"));
+}
+
+void MainWindow::linkCanvasObject()
+{
+    if (!m_canvas || !m_canvas->hasSelection()) return;
+    const CanvasObject selected = m_canvas->selectedObject();
+    const bool selectedIsDecision = selected.kind == QLatin1String("text");
+    if (!selectedIsDecision && selected.kind != QLatin1String("source")) return;
+    QVector<const CanvasObject *> candidates;
+    for (const CanvasObject &object : m_canvas->canvas().objects) {
+        if (object.id == selected.id) continue;
+        if (selectedIsDecision && object.kind == QLatin1String("source")) {
+            candidates.append(&object);
+        } else if (!selectedIsDecision && object.kind == QLatin1String("text")) {
+            candidates.append(&object);
+        }
+    }
+    if (candidates.isEmpty()) {
+        QMessageBox::information(this, tr("Support link"),
+            tr("Add a text decision or a source object to the canvas first, then link them."));
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Link observation to decision"));
+    auto *root = new QVBoxLayout(&dialog);
+    auto *form = new QFormLayout;
+    root->addLayout(form);
+    auto *counterpart = new QComboBox(&dialog);
+    for (const CanvasObject *object : candidates) {
+        QString label;
+        if (object->kind == QLatin1String("source")) {
+            label = tr("Observation · %1 (p.%2)")
+                .arg(QFileInfo(object->sourcePath).fileName())
+                .arg(object->page + 1);
+        } else {
+            label = tr("Decision · %1").arg(object->text.simplified().left(56));
+        }
+        counterpart->addItem(label, object->id);
+    }
+    auto *labelEdit = new QLineEdit(QStringLiteral("supports"), &dialog);
+    auto *hint = new QLabel(
+        tr("The arrow points from the observation toward the decision it supports. "
+           "In Read mode, clicking a linked object frames the exact pair."), &dialog);
+    hint->setWordWrap(true);
+    form->addRow(selectedIsDecision ? tr("Supported by") : tr("Supports decision"), counterpart);
+    form->addRow(tr("Relation label"), labelEdit);
+    form->addRow(QString(), hint);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    root->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+    const QString chosen = counterpart->currentData().toString();
+    const bool ok = selectedIsDecision
+        ? m_canvas->addSupportLink(selected.id, chosen, labelEdit->text())
+        : m_canvas->addSupportLink(chosen, selected.id, labelEdit->text());
+    if (!ok) {
+        QMessageBox::information(this, tr("Support link"),
+                                 tr("That link already exists or could not be created."));
+        return;
+    }
+    updateCanvasActions();
+    m_canvasStatus->setText(tr("Linked observation to decision"));
+    m_canvas->setFocus();
+}
+
+void MainWindow::unlinkCanvasObject()
+{
+    if (!m_canvas || !m_canvas->selectedHasLinks()) return;
+    const int removed = m_canvas->removeLinksForSelected();
+    updateCanvasActions();
+    if (removed > 0) m_canvasStatus->setText(tr("Removed %n support link(s)", nullptr, removed));
+    m_canvas->setFocus();
 }
 
 void MainWindow::addCanvasSource()
@@ -1708,10 +1823,25 @@ void MainWindow::editCanvasObject()
         cropW->setValue(object.sourceRect.width());
         cropH->setValue(object.sourceRect.height());
     }
+    const QString sourceSuffix = QFileInfo(object.sourcePath).suffix().toLower();
+    const bool renderedSource = sourceSuffix == QLatin1String("pdf")
+        || sourceSuffix == QLatin1String("png") || sourceSuffix == QLatin1String("jpg")
+        || sourceSuffix == QLatin1String("jpeg") || sourceSuffix == QLatin1String("webp")
+        || sourceSuffix == QLatin1String("bmp") || sourceSuffix == QLatin1String("gif");
     auto *hint = new QLabel(
-        tr("Crop in source units: PDF points for a PDF, pixels for an image. "
-           "Leave width and height zero to show the whole source."), &dialog);
+        renderedSource
+            ? tr("Crop in source units: PDF points for a PDF, pixels for an image. "
+                 "Leave width and height zero to show the whole source.")
+            : tr("External source: the original opens in its system application for "
+                 "inspection; the canvas keeps this live card in place."), &dialog);
     hint->setWordWrap(true);
+    if (!renderedSource) {
+        page->setEnabled(false);
+        cropX->setEnabled(false);
+        cropY->setEnabled(false);
+        cropW->setEnabled(false);
+        cropH->setEnabled(false);
+    }
     form->addRow(tr("Source"), pathLabel);
     form->addRow(tr("Page"), page);
     auto *cropRow = new QHBoxLayout;
@@ -1740,7 +1870,7 @@ void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF
 {
     if (path.isEmpty()) return;
     QImage image;
-    QRectF extent;
+    QSizeF extent;
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool isImage = suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
         || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
@@ -1748,53 +1878,28 @@ void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF
     if (isImage) {
         QImageReader reader(path);
         reader.setAutoTransform(true);
-        image = reader.read();
-        extent = QRectF(QPointF(0, 0), QSizeF(image.size()));
-    } else {
+        image = reader.read(); // native full resolution
+        extent = QSizeF(image.size());
+    } else if (suffix == QLatin1String("pdf")) {
         QPdfDocument document;
         if (document.load(path) == QPdfDocument::Error::None && document.pageCount() > 0) {
             page = qBound(0, page, document.pageCount() - 1);
             const QSizeF points = document.pagePointSize(page);
-            extent = QRectF(QPointF(0, 0), points);
-            const QSize target((points * 2.0).toSize());
+            extent = points;
+            // High-resolution page raster for inspection; the original file
+            // can also be opened in its own application.
+            qreal scale = 3.0;
+            const qreal largest = qMax(points.width(), points.height()) * scale;
+            if (largest > 4096.0) scale *= 4096.0 / largest;
+            const QSize target(qMax(1, qRound(points.width() * scale)),
+                               qMax(1, qRound(points.height() * scale)));
             QPdfDocumentRenderOptions options;
             options.setScaledSize(target);
             image = document.render(page, target, options);
         }
     }
-    if (image.isNull() || extent.isEmpty()) {
-        QMessageBox::warning(this, tr("Source"), tr("Could not render this source."));
-        return;
-    }
-    const QRect screen = QApplication::primaryScreen()
-        ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
-    const QSize maxSize(qMax(320, screen.width() - 120), qMax(240, screen.height() - 180));
-    QImage shown = image.scaled(maxSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-    QRectF crop = sourceRect.isEmpty() ? extent : sourceRect.intersected(extent);
-    if (crop.isEmpty()) crop = extent;
-    {
-        QPainter painter(&shown);
-        const qreal scale = shown.width() / extent.width();
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        painter.setPen(QPen(Theme::Warning, 3));
-        painter.setBrush(QColor(255, 214, 64, 45));
-        painter.drawRect(QRectF(crop.x() * scale, crop.y() * scale,
-                                crop.width() * scale, crop.height() * scale));
-    }
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Source · %1").arg(QFileInfo(path).fileName()));
-    dialog.setModal(true);
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *back = new QPushButton(tr("← Back to canvas"), &dialog);
-    back->setObjectName(QStringLiteral("Ghost"));
-    back->setCursor(Qt::PointingHandCursor);
-    connect(back, &QPushButton::clicked, &dialog, &QDialog::accept);
-    auto *label = new QLabel(&dialog);
-    label->setAlignment(Qt::AlignCenter);
-    label->setPixmap(QPixmap::fromImage(shown));
-    layout->addWidget(back, 0, Qt::AlignLeft);
-    layout->addWidget(label, 1);
-    dialog.resize(shown.size() + QSize(48, 92));
+    SourceExcursionDialog dialog(path, image, extent,
+                                 extent.isEmpty() ? QRectF() : sourceRect, this);
     dialog.exec();
 }
 

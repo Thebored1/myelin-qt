@@ -95,6 +95,9 @@ private:
     void markCanvasDirty();
     void addCanvasSource();
     void editCanvasObject();
+    void linkCanvasObject();
+    void unlinkCanvasObject();
+    void updateCanvasRouteButton();
     void showSourceExcursion(const QString &path, int page, const QRectF &sourceRect);
     void createDocumentFromFile();
     void selectWorkInList(const QString &id);
@@ -166,6 +169,9 @@ private:
     QPushButton *m_canvasModeButton = nullptr;
     QPushButton *m_canvasEditButton = nullptr;
     QPushButton *m_canvasDeleteButton = nullptr;
+    QPushButton *m_canvasLinkButton = nullptr;
+    QPushButton *m_canvasUnlinkButton = nullptr;
+    QPushButton *m_canvasRouteButton = nullptr;
     QLabel *m_canvasStatus = nullptr;
     QWidget *m_editorPane = nullptr;
     QWidget *m_homeSidebar = nullptr;

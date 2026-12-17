@@ -688,6 +688,12 @@ int main(int argc, char **argv)
         second.centerY = 700;
         second.zoom = 1.6;
         canvas.views = {first, second};
+        CanvasLink support;
+        support.id = QStringLiteral("link-1");
+        support.fromId = text.id;
+        support.toId = source.id;
+        support.label = QStringLiteral("supports");
+        canvas.links = {support};
 
         check(!source.sourcePath.isEmpty()
                   && QFileInfo(source.sourcePath).absolutePath().startsWith(store.canvasesDirectory()),
@@ -697,8 +703,12 @@ int main(int argc, char **argv)
         check(loaded && loaded->title == canvas.title && loaded->objects.size() == 2
                   && loaded->views.size() == 2 && loaded->views.at(1).zoom == 1.6
                   && loaded->objects.at(0).align == 1 && loaded->objects.at(0).bold
-                  && loaded->objects.at(1).sourceRect == QRectF(4, 6, 32, 24),
-              "canvas objects and ordered views round-trip");
+                  && loaded->objects.at(1).sourceRect == QRectF(4, 6, 32, 24)
+                  && loaded->links.size() == 1
+                  && loaded->links.first().fromId == text.id
+                  && loaded->links.first().toId == source.id
+                  && loaded->links.first().label == QStringLiteral("supports"),
+              "canvas objects, views and support links round-trip");
 
         CanvasStore reopened;
         const CanvasWork *persisted = reopened.canvas(canvas.id);

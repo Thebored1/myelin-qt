@@ -47,6 +47,12 @@ public:
     QSizeF sourceExtent(const QString &path, int page); // PDF points / image pixels
     int sourcePageCount(const QString &path);
 
+    // Explicit observation -> decision support links.
+    bool addSupportLink(const QString &fromId, const QString &toId, const QString &label);
+    int removeLinksForSelected();
+    bool selectedHasLinks() const;
+    bool selectedCanLink() const;
+
     // Directed view path.
     void addView();
     void removeView(int index);
@@ -55,8 +61,10 @@ public:
     void goToView(int index, bool animate = true);
     void overview();
     void resumeRoute();
+    void pauseRoute();
     void setRoutePosition(qreal position);
     qreal routePosition() const { return m_routePos; }
+    bool exploring() const { return m_exploring; }
 
     // Camera access (also used by tests/benchmarks).
     QPointF cameraCenter() const { return QPointF(m_centerX, m_centerY); }
@@ -70,6 +78,7 @@ signals:
     void viewsChanged();
     void selectionChanged();
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
+    void exploringChanged(bool exploring);
     void statusMessage(const QString &message);
 
 protected:
@@ -104,7 +113,12 @@ private:
     static constexpr int kMaxPageImages = 8;
 
     bool isImageSource(const QString &path) const;
+    bool isPdfSource(const QString &path) const;
     QString pageKey(const QString &path, int page) const;
+    int objectIndexForId(const QString &id) const;
+    bool activateLinkInRead(int index);
+    void setExploring(bool exploring);
+    void paintLinks(QPainter &painter);
     const TextCache &ensureTextCache(const CanvasObject &object);
     QRectF objectBounds(int index);
     void rebuildSpatialIndex();
@@ -147,6 +161,7 @@ private:
 
     // Spatial index: canvas y strips -> object indices.
     QHash<int, QVector<int>> m_strips;
+    QHash<QString, int> m_objectIndexById;
     QHash<QString, TextCache> m_textCaches;
 
     // Sources rendered live.
@@ -166,10 +181,16 @@ private:
     qreal m_dragStartW = 0;
     qreal m_dragStartH = 0;
     QRectF m_dragOldBounds;
+    QPointF m_pressCameraCenter;
+    qreal m_pressCameraZoom = 1.0;
+    bool m_pressWasExploring = false;
+    bool m_linkActivatedOnPress = false;
+    QString m_pressFocusId;
 
     // Reading route.
     qreal m_routePos = 0;
     bool m_exploring = false;
+    QString m_focusedLinkObject; // Read-mode evidence reveal
 
     // Camera animation.
     QTimer *m_animTimer = nullptr;

@@ -11,9 +11,11 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
 #include <QPdfPageRenderer>
+#include <QPolygonF>
 #include <QTextLayout>
 #include <QTextOption>
 #include <QUuid>
@@ -81,8 +83,10 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     m_selected = -1;
     m_drag = Drag::None;
     m_exploring = false;
+    m_focusedLinkObject.clear();
     m_routePos = 0;
     m_textCaches.clear();
+    m_objectIndexById.clear();
     m_cameraSet = false;
     recomputeContentHeight();
     rebuildSpatialIndex();
@@ -99,6 +103,16 @@ bool CanvasWidget::isImageSource(const QString &path) const
     return suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
         || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
         || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif");
+}
+
+bool CanvasWidget::isPdfSource(const QString &path) const
+{
+    return QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0;
+}
+
+int CanvasWidget::objectIndexForId(const QString &id) const
+{
+    return m_objectIndexById.value(id, -1);
 }
 
 QString CanvasWidget::pageKey(const QString &path, int page) const
@@ -213,21 +227,18 @@ void CanvasWidget::setMode(Mode mode)
 {
     if (m_mode == mode) return;
     stopCameraAnimation();
+    const bool wasExploring = m_exploring;
     m_mode = mode;
     m_selected = -1;
     m_drag = Drag::None;
+    m_exploring = false;
+    m_focusedLinkObject.clear();
     emit selectionChanged();
-    if (m_mode == Mode::Read) {
-        if (!m_canvas.views.isEmpty()) {
-            m_routePos = qBound<qreal>(0, m_routePos, qreal(m_canvas.views.size() - 1));
-            m_exploring = false;
-            goToView(qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1), true);
-        } else {
-            m_exploring = false;
-            update();
-        }
+    if (wasExploring) emit exploringChanged(false);
+    if (m_mode == Mode::Read && !m_canvas.views.isEmpty()) {
+        m_routePos = qBound<qreal>(0, m_routePos, qreal(m_canvas.views.size() - 1));
+        goToView(qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1), true);
     } else {
-        m_exploring = false;
         update();
     }
 }
@@ -317,7 +328,9 @@ void CanvasWidget::indexObject(int index, const QRectF &bounds)
 void CanvasWidget::rebuildSpatialIndex()
 {
     m_strips.clear();
+    m_objectIndexById.clear();
     for (int i = 0; i < m_canvas.objects.size(); ++i) {
+        m_objectIndexById.insert(m_canvas.objects.at(i).id, i);
         indexObject(i, objectBounds(i));
     }
 }
@@ -444,6 +457,9 @@ QSizeF CanvasWidget::sourceExtent(const QString &path, int page)
         const QImage *image = ensureImage(path);
         return image && !image->isNull() ? QSizeF(image->size()) : QSizeF();
     }
+    if (!isPdfSource(path)) {
+        return QFileInfo::exists(path) ? QSizeF(4, 3) : QSizeF();
+    }
     ensureSourceDoc(path);
     auto it = m_docs.constFind(path);
     if (it == m_docs.cend() || !it.value().document) return {};
@@ -455,7 +471,11 @@ QSizeF CanvasWidget::sourceExtent(const QString &path, int page)
 int CanvasWidget::sourcePageCount(const QString &path)
 {
     if (path.isEmpty()) return 0;
-    if (isImageSource(path)) return 1;
+    if (isImageSource(path)) {
+        const QImage *image = ensureImage(path);
+        return image && !image->isNull() ? 1 : 0;
+    }
+    if (!isPdfSource(path)) return QFileInfo(path).isFile() ? 1 : 0;
     ensureSourceDoc(path);
     auto it = m_docs.constFind(path);
     if (it == m_docs.cend() || !it.value().document) return 0;
@@ -478,19 +498,21 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
 {
     const QRectF target(object.x, object.y, object.w, object.h);
     const qreal s = currentScale();
+    const bool image = isImageSource(object.sourcePath);
+    const bool pdf = isPdfSource(object.sourcePath);
     painter.save();
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(250, 250, 248));
+    painter.setBrush(image || pdf ? QColor(250, 250, 248) : Theme::Raised);
     painter.drawRect(target);
 
-    if (isImageSource(object.sourcePath)) {
-        const QImage *image = ensureImage(object.sourcePath);
-        if (image && !image->isNull()) {
-            const QRectF whole(QPointF(0, 0), QSizeF(image->size()));
+    if (image) {
+        const QImage *img = ensureImage(object.sourcePath);
+        if (img && !img->isNull()) {
+            const QRectF whole(QPointF(0, 0), QSizeF(img->size()));
             const QRectF crop = object.sourceRect.isEmpty() ? whole : object.sourceRect;
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
             painter.setClipRect(target);
-            painter.drawImage(target, *image, crop);
+            painter.drawImage(target, *img, crop);
         } else {
             QFont font(Theme::NoteFamily);
             font.setPixelSize(16);
@@ -498,7 +520,7 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
             painter.setPen(Theme::TextMuted);
             painter.drawText(target, Qt::AlignCenter, tr("Image unavailable"));
         }
-    } else if (!object.sourcePath.isEmpty()) {
+    } else if (pdf) {
         ensureSourceDoc(object.sourcePath);
         auto docIt = m_docs.constFind(object.sourcePath);
         bool drawn = false;
@@ -513,14 +535,14 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
                 const QString key = pageKey(object.sourcePath, page);
                 auto imageIt = m_pageImages.constFind(key);
                 if (imageIt != m_pageImages.cend() && !imageIt.value().isNull()) {
-                    const QImage &image = imageIt.value();
-                    const QRectF src(crop.x() * image.width() / points.width(),
-                                     crop.y() * image.height() / points.height(),
-                                     crop.width() * image.width() / points.width(),
-                                     crop.height() * image.height() / points.height());
+                    const QImage &pageImage = imageIt.value();
+                    const QRectF src(crop.x() * pageImage.width() / points.width(),
+                                     crop.y() * pageImage.height() / points.height(),
+                                     crop.width() * pageImage.width() / points.width(),
+                                     crop.height() * pageImage.height() / points.height());
                     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
                     painter.setClipRect(target);
-                    painter.drawImage(target, image, src);
+                    painter.drawImage(target, pageImage, src);
                     drawn = true;
                 } else {
                     requestPageImage(object.sourcePath, page);
@@ -536,11 +558,113 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
                              object.sourcePath.isEmpty() ? tr("No source")
                                                          : tr("Rendering p. %1…").arg(object.page + 1));
         }
+    } else if (!object.sourcePath.isEmpty()) {
+        // Survey / measurements / model or another external source: inspect it
+        // in its own application; the canvas keeps a live card pointing at it.
+        const QString name = QFileInfo(object.sourcePath).fileName();
+        QFont font(Theme::NoteFamily);
+        font.setPixelSize(18);
+        font.setBold(true);
+        painter.setFont(font);
+        painter.setPen(Theme::Text);
+        const QFontMetrics fm(font);
+        const QRectF inner = target.adjusted(16, 16, -16, -16);
+        painter.drawText(QRectF(inner.left(), inner.top(), inner.width(), 28),
+                         Qt::AlignLeft | Qt::AlignVCenter,
+                         fm.elidedText(name, Qt::ElideMiddle, int(inner.width())));
+        QFont sub(Theme::InterfaceMonoFamily);
+        sub.setPixelSize(11);
+        painter.setFont(sub);
+        painter.setPen(Theme::TextMuted);
+        painter.drawText(QRectF(inner.left(), inner.top() + 34, inner.width(),
+                                qMax<qreal>(20, inner.height() - 34)),
+                         Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                         tr("External source\nDouble-click to open the original ↗"));
     }
 
-    painter.setPen(QPen(Theme::BorderHi, 1.0 / s));
+    painter.setPen(QPen(image || pdf ? Theme::BorderHi : Theme::Border, 1.0 / s));
     painter.setBrush(Qt::NoBrush);
     painter.drawRect(target);
+    painter.restore();
+}
+
+void CanvasWidget::paintLinks(QPainter &painter)
+{
+    QString activeId;
+    if (m_mode == Mode::Edit) {
+        if (hasSelection()) activeId = m_canvas.objects.at(m_selected).id;
+    } else if (!m_exploring || !m_focusedLinkObject.isEmpty()) {
+        activeId = m_focusedLinkObject;
+    }
+    if (activeId.isEmpty()) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QFont font(Theme::InterfaceMonoFamily);
+    font.setPixelSize(11);
+    painter.setFont(font);
+    const QFontMetrics fm(font);
+    for (const CanvasLink &link : m_canvas.links) {
+        if (link.fromId != activeId && link.toId != activeId) continue;
+        const int decisionIndex = objectIndexForId(link.fromId);
+        const int observationIndex = objectIndexForId(link.toId);
+        if (decisionIndex < 0 || observationIndex < 0) continue;
+        const QRectF decisionWorld = objectBounds(decisionIndex);
+        const QRectF observationWorld = objectBounds(observationIndex);
+        const QPointF decisionTL = worldToViewport(decisionWorld.topLeft());
+        const QPointF decisionBR = worldToViewport(decisionWorld.bottomRight());
+        const QPointF obsTL = worldToViewport(observationWorld.topLeft());
+        const QPointF obsBR = worldToViewport(observationWorld.bottomRight());
+        const QRectF decisionView(QPointF(decisionTL.x(), decisionTL.y()),
+                                  QPointF(decisionBR.x(), decisionBR.y()));
+        const QRectF obsView(QPointF(obsTL.x(), obsTL.y()), QPointF(obsBR.x(), obsBR.y()));
+
+        // Always mark both ends so the exact observation and decision stand out.
+        QPen endPen(Theme::Warning, 1.5);
+        painter.setPen(endPen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(decisionView.adjusted(-2, -2, 2, 2));
+        painter.drawRect(obsView.adjusted(-2, -2, 2, 2));
+
+        // Arrow points from the observation toward the decision it supports.
+        const QPointF start = obsView.center();
+        const QPointF finish = decisionView.center();
+        const QLineF direct(start, finish);
+        if (direct.length() > 1.0) {
+            const QPointF normal((finish.y() - start.y()) / direct.length(),
+                                 -(finish.x() - start.x()) / direct.length());
+            const QPointF control((start.x() + finish.x()) / 2.0 + normal.x() * 34.0,
+                                  (start.y() + finish.y()) / 2.0 + normal.y() * 34.0);
+            QPainterPath path(start);
+            path.quadTo(control, finish);
+            QPen linkPen(Theme::AccentInk, 1.6, Qt::DashLine);
+            painter.setPen(linkPen);
+            painter.setBrush(Qt::NoBrush);
+            painter.drawPath(path);
+            const QPointF dir = (finish - control);
+            const qreal len = std::hypot(dir.x(), dir.y());
+            if (len > 0.1) {
+                const QPointF unit(dir.x() / len, dir.y() / len);
+                const QPointF side(-unit.y(), unit.x());
+                const QPointF tip = finish;
+                const QPointF base(tip.x() - unit.x() * 10.0, tip.y() - unit.y() * 10.0);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(Theme::AccentInk);
+                painter.drawPolygon(QPolygonF{tip, base + side * 4.0, base - side * 4.0});
+            }
+            const QString label = link.label.isEmpty() ? tr("supports") : link.label;
+            const QSize textSize(fm.horizontalAdvance(label) + 14, fm.height() + 6);
+            const QPointF mid((start.x() + 2.0 * control.x() + finish.x()) / 4.0,
+                              (start.y() + 2.0 * control.y() + finish.y()) / 4.0);
+            const QRectF pill(mid.x() - textSize.width() / 2.0,
+                              mid.y() - textSize.height() / 2.0,
+                              textSize.width(), textSize.height());
+            painter.setPen(QPen(Theme::BorderHi, 1));
+            painter.setBrush(QColor(20, 20, 20, 230));
+            painter.drawRoundedRect(pill, Theme::RadiusPill, Theme::RadiusPill);
+            painter.setPen(Theme::TextDim);
+            painter.drawText(pill, Qt::AlignCenter, label);
+        }
+    }
     painter.restore();
 }
 
@@ -626,6 +750,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     }
     painter.restore();
 
+    paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);
 
@@ -656,6 +781,7 @@ void CanvasWidget::addTextObject()
     object.h = 80;
     m_canvas.objects.append(object);
     m_selected = m_canvas.objects.size() - 1;
+    m_objectIndexById.insert(object.id, m_selected);
     const QRectF bounds = objectBounds(m_selected);
     indexObject(m_selected, bounds);
     recomputeContentHeight();
@@ -666,9 +792,8 @@ void CanvasWidget::addTextObject()
 
 bool CanvasWidget::addSourceObject(const QString &path)
 {
-    if (path.isEmpty()) return false;
-    const int pages = sourcePageCount(path);
-    if (pages <= 0) {
+    if (path.isEmpty() || !QFileInfo(path).isFile()) return false;
+    if ((isImageSource(path) || isPdfSource(path)) && sourcePageCount(path) <= 0) {
         emit statusMessage(tr("Could not read that source."));
         return false;
     }
@@ -687,6 +812,7 @@ bool CanvasWidget::addSourceObject(const QString &path)
     m_canvas.objects.append(object);
     if (!m_canvas.sources.contains(path)) m_canvas.sources.append(path);
     m_selected = m_canvas.objects.size() - 1;
+    m_objectIndexById.insert(object.id, m_selected);
     indexObject(m_selected, objectBounds(m_selected));
     recomputeContentHeight();
     emit selectionChanged();
@@ -699,11 +825,18 @@ void CanvasWidget::removeSelectedObject()
 {
     if (!hasSelection()) return;
     const int index = m_selected;
+    const QString removedId = m_canvas.objects.at(index).id;
     unindexObject(index, objectBounds(index));
-    m_textCaches.remove(m_canvas.objects.at(index).id);
+    m_textCaches.remove(removedId);
+    for (int i = int(m_canvas.links.size()) - 1; i >= 0; --i) {
+        const CanvasLink &link = m_canvas.links.at(i);
+        if (link.fromId == removedId || link.toId == removedId) m_canvas.links.removeAt(i);
+    }
+    if (m_focusedLinkObject == removedId) m_focusedLinkObject.clear();
     m_canvas.objects.removeAt(index);
     m_selected = -1;
-    // Indices after the removed object shifted: rebuild the small strip table.
+    // Indices after the removed object shifted: rebuild the strip table and
+    // object-id lookup.
     rebuildSpatialIndex();
     recomputeContentHeight();
     emit selectionChanged();
@@ -734,6 +867,122 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
     update();
 }
 
+
+bool CanvasWidget::addSupportLink(const QString &fromId, const QString &toId, const QString &label)
+{
+    if (fromId.isEmpty() || toId.isEmpty() || fromId == toId) return false;
+    const int fromIndex = objectIndexForId(fromId);
+    const int toIndex = objectIndexForId(toId);
+    if (fromIndex < 0 || toIndex < 0) return false;
+    if (m_canvas.objects.at(fromIndex).kind != QLatin1String("text")
+        || m_canvas.objects.at(toIndex).kind != QLatin1String("source")) {
+        return false;
+    }
+    for (const CanvasLink &existing : std::as_const(m_canvas.links)) {
+        if (existing.fromId == fromId && existing.toId == toId) return false;
+    }
+    CanvasLink link;
+    link.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    link.fromId = fromId;
+    link.toId = toId;
+    link.label = label.trimmed().isEmpty() ? QStringLiteral("supports") : label.trimmed();
+    m_canvas.links.append(link);
+    emit edited();
+    update();
+    return true;
+}
+
+int CanvasWidget::removeLinksForSelected()
+{
+    if (!hasSelection()) return 0;
+    const QString id = m_canvas.objects.at(m_selected).id;
+    int removed = 0;
+    for (int i = int(m_canvas.links.size()) - 1; i >= 0; --i) {
+        const CanvasLink &link = m_canvas.links.at(i);
+        if (link.fromId == id || link.toId == id) {
+            m_canvas.links.removeAt(i);
+            ++removed;
+        }
+    }
+    if (m_focusedLinkObject == id) m_focusedLinkObject.clear();
+    if (removed > 0) {
+        emit edited();
+        update();
+    }
+    return removed;
+}
+
+bool CanvasWidget::selectedHasLinks() const
+{
+    if (!hasSelection()) return false;
+    const QString id = m_canvas.objects.at(m_selected).id;
+    for (const CanvasLink &link : m_canvas.links) {
+        if (link.fromId == id || link.toId == id) return true;
+    }
+    return false;
+}
+
+bool CanvasWidget::selectedCanLink() const
+{
+    if (!hasSelection()) return false;
+    const QString selectedKind = m_canvas.objects.at(m_selected).kind;
+    const QString otherKind = selectedKind == QLatin1String("text")
+        ? QStringLiteral("source") : QStringLiteral("text");
+    if (selectedKind != QLatin1String("text") && selectedKind != QLatin1String("source")) {
+        return false;
+    }
+    for (const CanvasObject &object : m_canvas.objects) {
+        if (object.id != m_canvas.objects.at(m_selected).id && object.kind == otherKind) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CanvasWidget::activateLinkInRead(int index)
+{
+    if (index < 0 || index >= m_canvas.objects.size()) return false;
+    const CanvasObject &object = m_canvas.objects.at(index);
+    bool hasLink = false;
+    QRectF reveal = objectBounds(index);
+    for (const CanvasLink &link : m_canvas.links) {
+        if (link.fromId != object.id && link.toId != object.id) continue;
+        hasLink = true;
+        const int otherIndex = objectIndexForId(link.fromId == object.id ? link.toId
+                                                                         : link.fromId);
+        if (otherIndex >= 0) reveal = reveal.united(objectBounds(otherIndex));
+    }
+    if (!hasLink) return false;
+    m_focusedLinkObject = object.id;
+    setExploring(true);
+    if (width() > 0 && height() > 0 && reveal.width() > 0 && reveal.height() > 0) {
+        const qreal pad = 64.0;
+        const qreal availW = qMax<qreal>(120.0, width() - 2.0 * pad);
+        const qreal availH = qMax<qreal>(120.0, height() - 2.0 * pad);
+        const qreal targetScale = qMin(availW / reveal.width(), availH / reveal.height());
+        const qreal zoom = qBound<qreal>(kMinZoom,
+            targetScale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
+        startCameraAnimation(reveal.center(), zoom, 300);
+    }
+    update();
+    return true;
+}
+
+void CanvasWidget::setExploring(bool exploring)
+{
+    if (m_mode != Mode::Read) exploring = false;
+    if (m_exploring == exploring) return;
+    m_exploring = exploring;
+    emit exploringChanged(m_exploring);
+    update();
+}
+
+void CanvasWidget::pauseRoute()
+{
+    if (m_mode != Mode::Read) return;
+    setExploring(true);
+}
+
 void CanvasWidget::addView()
 {
     CanvasView view;
@@ -743,7 +992,8 @@ void CanvasWidget::addView()
     view.zoom = m_zoom;
     m_canvas.views.append(view);
     m_routePos = m_canvas.views.size() - 1;
-    m_exploring = false;
+    m_focusedLinkObject.clear();
+    setExploring(false);
     recomputeContentHeight();
     emit viewsChanged();
     emit edited();
@@ -780,7 +1030,10 @@ void CanvasWidget::goToView(int index, bool animate)
     if (index < 0 || index >= m_canvas.views.size()) return;
     stopCameraAnimation();
     m_routePos = index;
+    const bool wasExploring = m_exploring;
     m_exploring = false;
+    m_focusedLinkObject.clear();
+    if (wasExploring) emit exploringChanged(false);
     const CanvasView &view = m_canvas.views.at(index);
     if (animate) {
         startCameraAnimation(QPointF(view.centerX, view.centerY), view.zoom);
@@ -798,7 +1051,10 @@ void CanvasWidget::overview()
     const qreal cropH = qMax<qreal>(100, height() - padding * 2);
     const qreal scale = qMin(cropW / CanvasWork::kWidth, cropH / h);
     const qreal zoom = qBound<qreal>(kMinZoom, scale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
-    if (m_mode == Mode::Read) m_exploring = true;
+    if (m_mode == Mode::Read) {
+        m_focusedLinkObject.clear();
+        setExploring(true);
+    }
     startCameraAnimation(QPointF(CanvasWork::kWidth / 2, h / 2), zoom);
     emit statusMessage(tr("Canvas overview"));
 }
@@ -806,12 +1062,14 @@ void CanvasWidget::overview()
 void CanvasWidget::resumeRoute()
 {
     if (m_mode != Mode::Read) return;
+    const bool wasExploring = m_exploring;
+    m_exploring = false;
+    m_focusedLinkObject.clear();
+    if (wasExploring) emit exploringChanged(false);
     if (m_canvas.views.isEmpty()) {
-        m_exploring = false;
         resetCamera();
         return;
     }
-    m_exploring = false;
     const int index = qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1);
     m_routePos = index;
     const CanvasView &view = m_canvas.views.at(index);
@@ -843,7 +1101,10 @@ void CanvasWidget::setRoutePosition(qreal position)
     m_routePos = qBound<qreal>(0, position, maxPos);
     stopCameraAnimation();
     if (m_mode == Mode::Read) {
+        const bool wasExploring = m_exploring;
         m_exploring = false;
+        m_focusedLinkObject.clear();
+        if (wasExploring) emit exploringChanged(false);
         applyRouteCamera();
     }
     update();
@@ -853,16 +1114,18 @@ void CanvasWidget::wheelEvent(QWheelEvent *event)
 {
     const QPoint angle = event->angleDelta();
     if (m_mode == Mode::Read) {
-        if (m_canvas.views.size() >= 2) {
+        if (!m_exploring && !(event->modifiers() & Qt::ControlModifier)
+            && m_canvas.views.size() >= 2) {
             const qreal steps = angle.y() / 120.0;
             if (!qFuzzyIsNull(steps)) {
-                stopCameraAnimation();
-                m_exploring = false;
                 setRoutePosition(m_routePos - steps * kRouteStep);
             }
+            event->accept();
+            return;
         }
-        event->accept();
-        return;
+        // Stop following the route and inspect freely; wheel now pans (or
+        // zooms with Ctrl) without moving the route position.
+        setExploring(true);
     }
     if (event->modifiers() & Qt::ControlModifier) {
         const qreal steps = angle.y() / 120.0;
@@ -898,6 +1161,11 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
     }
     m_pressView = event->position();
     m_pressWorld = viewportToWorld(m_pressView);
+    m_pressCameraCenter = QPointF(m_centerX, m_centerY);
+    m_pressCameraZoom = m_zoom;
+    m_pressWasExploring = m_exploring;
+    m_pressFocusId = m_focusedLinkObject;
+    m_linkActivatedOnPress = false;
     stopCameraAnimation();
     if (m_mode == Mode::Edit) {
         if (hasSelection()) {
@@ -934,9 +1202,18 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-    // Read mode: dragging explores the same canvas without changing the route.
+    // Read mode: clicking a linked object reveals its exact supporting
+    // observation(s); any other press pauses the route and explores freely.
+    const int hit = hitTestObject(m_pressWorld);
+    if (hit >= 0 && activateLinkInRead(hit)) {
+        m_linkActivatedOnPress = !m_pressWasExploring
+            || m_pressFocusId != m_canvas.objects.at(hit).id;
+        event->accept();
+        return;
+    }
+    m_focusedLinkObject.clear();
+    setExploring(true);
     m_drag = Drag::Pan;
-    m_exploring = true;
     m_dragStartCenter = QPointF(m_centerX, m_centerY);
     update();
     event->accept();
@@ -1021,18 +1298,28 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
         }
     } else {
         // Read mode: double-click opens the live source window full-screen;
-        // closing it returns to this exact canvas camera.
-        const int stored = m_selected;
+        // closing it returns to this exact canvas camera. The first click of
+        // the double-click may have revealed a support link and moved the
+        // camera, so undo that camera move before opening the source.
+        const QPointF world = viewportToWorld(event->position());
         const int hit = hitTestObject(world);
         if (hit >= 0) {
             const CanvasObject &object = m_canvas.objects.at(hit);
             if (object.kind == QLatin1String("source")) {
+                if (m_linkActivatedOnPress) {
+                    stopCameraAnimation();
+                    m_focusedLinkObject = m_pressFocusId;
+                    m_exploring = m_pressWasExploring;
+                    setCamera(m_pressCameraCenter.x(), m_pressCameraCenter.y(),
+                              m_pressCameraZoom);
+                    emit exploringChanged(m_exploring);
+                    m_linkActivatedOnPress = false;
+                }
                 emit followSourceRequested(object.sourcePath, object.page, object.sourceRect);
                 event->accept();
                 return;
             }
         }
-        m_selected = stored;
     }
 }
 
@@ -1067,13 +1354,13 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
             return;
         }
         if (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal) {
-            m_exploring = true;
+            setExploring(true);
             startCameraAnimation(QPointF(m_centerX, m_centerY), m_zoom * 1.15, 160);
             event->accept();
             return;
         }
         if (event->key() == Qt::Key_Minus) {
-            m_exploring = true;
+            setExploring(true);
             startCameraAnimation(QPointF(m_centerX, m_centerY), m_zoom / 1.15, 160);
             event->accept();
             return;
