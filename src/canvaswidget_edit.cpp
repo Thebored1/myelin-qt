@@ -299,6 +299,7 @@ void CanvasWidget::removeSelectedObject()
         if (!removedIds.contains(m_canvas.objects.at(i).id)) continue;
         unindexObject(i, objectBounds(i));
         m_textCaches.remove(m_canvas.objects.at(i).id);
+        m_visualCache.remove(m_canvas.objects.at(i).id);
         m_canvas.objects.removeAt(i);
     }
     for (int i = int(m_canvas.groups.size()) - 1; i >= 0; --i) {
@@ -343,6 +344,7 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
     if (next.kind == QLatin1String("source")) {
         m_grayImages.remove(next.sourcePath);
     }
+    clearVisualCache(id);
     indexObject(index, objectBounds(index));
     rebuildSpatialIndex(); // connectors may follow this object's bounds
     recomputeContentHeight();

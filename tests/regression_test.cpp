@@ -945,6 +945,21 @@ int main(int argc, char **argv)
             check(visual.kind == QStringLiteral("visual") && !visual.data.isEmpty()
                       && visual.sourcePath.isEmpty(),
                   qPrintable(QStringLiteral("visual stays data-driven: %1").arg(kind)));
+            if (kind == QStringLiteral("timeline")) {
+                CanvasObject changed = visual;
+                changed.data = QJsonObject{};
+                widget.updateSelectedObject(changed);
+                settle(20);
+                const QImage updated = widget.grab().toImage();
+                int changedPixels = 0;
+                for (int y = 0; y < shot.height(); y += 3) {
+                    for (int x = 0; x < shot.width(); x += 3) {
+                        if (updated.pixel(x, y) != shot.pixel(x, y)) ++changedPixels;
+                    }
+                }
+                check(changedPixels > 20,
+                      "visual cache invalidates on data edit");
+            }
         }
     }
 

@@ -178,9 +178,46 @@ void CanvasWidget::paintConnectorObject(QPainter &painter, const CanvasObject &o
     painter.restore();
 }
 
+void CanvasWidget::clearVisualCache(const QString &id)
+{
+    if (id.isEmpty()) m_visualCache.clear();
+    else m_visualCache.remove(id);
+}
+
 void CanvasWidget::paintVisualObject(QPainter &painter, const CanvasObject &object)
 {
-    CanvasVisuals::paint(painter, object);
+    if (object.w <= 1 || object.h <= 1) return;
+    const qreal scale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
+    VisualCacheEntry &entry = m_visualCache[object.id];
+    if (entry.image.isNull() || entry.visualKind != object.visualKind
+        || !qFuzzyCompare(entry.w, object.w) || !qFuzzyCompare(entry.h, object.h)
+        || !qFuzzyCompare(entry.scale, scale)) {
+        const int pw = qMax(1, qCeil(object.w * scale));
+        const int ph = qMax(1, qCeil(object.h * scale));
+        QImage image(pw, ph, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter cachePainter(&image);
+        cachePainter.scale(scale, scale);
+        CanvasObject local = object;
+        local.x = 0;
+        local.y = 0;
+        CanvasVisuals::paint(cachePainter, local);
+        cachePainter.end();
+        entry.visualKind = object.visualKind;
+        entry.w = object.w;
+        entry.h = object.h;
+        entry.scale = scale;
+        entry.image = std::move(image);
+        if (m_visualCache.size() > 128) {
+            // Bound memory if a canvas has many distinct visuals.
+            QString oldest;
+            for (auto it = m_visualCache.cbegin(); it != m_visualCache.cend(); ++it) {
+                if (it.key() != object.id) { oldest = it.key(); break; }
+            }
+            if (!oldest.isEmpty()) m_visualCache.remove(oldest);
+        }
+    }
+    painter.drawImage(QRectF(object.x, object.y, object.w, object.h), entry.image);
 }
 
 void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &object)

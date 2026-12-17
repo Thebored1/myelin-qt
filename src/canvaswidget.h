@@ -171,6 +171,7 @@ private:
     void paintShapeObject(QPainter &painter, const CanvasObject &object);
     void paintConnectorObject(QPainter &painter, const CanvasObject &object);
     void paintVisualObject(QPainter &painter, const CanvasObject &object);
+    void clearVisualCache(const QString &id = {});
     void paintSelection(QPainter &painter);
     void paintCalloutBadge(QPainter &painter, const QRectF &bounds, int number) const;
     bool connectorEndpoints(const CanvasObject &object, QPointF *from, QPointF *to);
@@ -226,6 +227,15 @@ private:
     QHash<int, QVector<int>> m_strips;
     QHash<QString, int> m_objectIndexById;
     QHash<QString, TextCache> m_textCaches;
+    struct VisualCacheEntry
+    {
+        QString visualKind;
+        qreal w = 0;
+        qreal h = 0;
+        qreal scale = 0;
+        QImage image;
+    };
+    QHash<QString, VisualCacheEntry> m_visualCache;
 
     // Sources rendered live.
     QHash<QString, SourceDoc> m_docs;

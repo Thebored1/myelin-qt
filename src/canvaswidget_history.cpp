@@ -116,6 +116,7 @@ void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
     m_dragChanged = false;
     m_dragStartPositions.clear();
     m_textCaches.clear();
+    m_visualCache.clear();
     m_focusedLinkObject.clear();
     rebuildSpatialIndex();
     m_selected = -1;

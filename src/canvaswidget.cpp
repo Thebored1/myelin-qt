@@ -99,6 +99,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     m_focusedLinkObject.clear();
     m_routePos = 0;
     m_textCaches.clear();
+    m_visualCache.clear();
     m_objectIndexById.clear();
     m_cameraSet = false;
     recomputeContentHeight();
