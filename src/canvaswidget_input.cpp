@@ -87,33 +87,53 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
     m_linkActivatedOnPress = false;
     stopCameraAnimation();
     if (m_mode == Mode::Edit) {
-        if (hasSelection()) {
-            const QRectF bounds = objectBounds(m_selected);
+        const QVector<int> selected = selectionIndices();
+        const int primary = primaryIndex();
+        if (primary >= 0 && selected.size() == 1) {
+            const QRectF bounds = objectBounds(primary);
             const QPointF handle = worldToViewport(bounds.bottomRight());
             if (QLineF(handle, m_pressView).length() <= kHandlePx) {
                 m_drag = Drag::ResizeObject;
-                m_dragStartW = m_canvas.objects.at(m_selected).w;
-                m_dragStartH = m_canvas.objects.at(m_selected).h;
+                m_dragStartW = m_canvas.objects.at(primary).w;
+                m_dragStartH = m_canvas.objects.at(primary).h;
                 m_dragOldBounds = bounds;
-                m_dragObjectStart = QPointF(m_canvas.objects.at(m_selected).x,
-                                            m_canvas.objects.at(m_selected).y);
+                m_dragObjectStart = QPointF(m_canvas.objects.at(primary).x,
+                                            m_canvas.objects.at(primary).y);
                 event->accept();
                 return;
             }
         }
         const int hit = hitTestObject(m_pressWorld);
         if (hit >= 0) {
+            const bool additive = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier);
+            if (additive) {
+                toggleSelection(hit);
+                if (!m_selectionIds.contains(m_canvas.objects.at(hit).id)) {
+                    event->accept();
+                    return;
+                }
+            } else if (!m_selectionIds.contains(m_canvas.objects.at(hit).id)) {
+                selectGroupOf(hit);
+            }
             m_selected = hit;
             m_drag = Drag::MoveObject;
-            m_dragOldBounds = objectBounds(hit);
+            m_dragStartPositions.clear();
+            m_dragOldBounds = QRectF();
+            for (int index : selectionIndices()) {
+                m_dragStartPositions.insert(index, QPointF(m_canvas.objects.at(index).x,
+                                                           m_canvas.objects.at(index).y));
+                m_dragOldBounds = m_dragOldBounds.united(objectBounds(index));
+            }
             m_dragObjectStart = QPointF(m_canvas.objects.at(hit).x, m_canvas.objects.at(hit).y);
             emit selectionChanged();
             update();
             event->accept();
             return;
         }
-        if (m_selected >= 0) {
+        if (!m_selectionIds.isEmpty() || m_selected >= 0) {
             m_selected = -1;
+            m_selectionIds.clear();
+            m_dragStartPositions.clear();
             emit selectionChanged();
         }
         m_drag = Drag::Pan;
@@ -156,23 +176,82 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         m_drag = Drag::None;
         return;
     }
-    const int index = m_selected;
     const QPointF world = viewportToWorld(pos);
+    if (m_drag == Drag::MoveObject) {
+        qreal dx = world.x() - m_pressWorld.x();
+        qreal dy = world.y() - m_pressWorld.y();
+        const QVector<int> selected = selectionIndices();
+        if (selected.isEmpty()) { m_drag = Drag::None; return; }
+        QSet<int> moving;
+        for (int index : selected) moving.insert(index);
+        QRectF proposed;
+        for (int index : selected) {
+            const QPointF start = m_dragStartPositions.value(index, QPointF(m_canvas.objects.at(index).x,
+                                                                          m_canvas.objects.at(index).y));
+            const CanvasObject &object = m_canvas.objects.at(index);
+            const QRectF b = object.isTextLike()
+                ? QRectF(start.x() + dx, start.y() + dy, object.w,
+                         qMax<qreal>(object.h, objectBounds(index).height()))
+                : QRectF(start.x() + dx, start.y() + dy, object.w, object.h);
+            proposed = proposed.united(b);
+        }
+        const QPointF snap = snappedMoveDelta(proposed, moving);
+        dx += snap.x();
+        dy += snap.y();
+        qreal oldBottom = 0;
+        for (int index : selected) {
+            oldBottom = qMax(oldBottom, objectBounds(index).bottom());
+            unindexObject(index, objectBounds(index));
+            const QPointF start = m_dragStartPositions.value(index, QPointF(m_canvas.objects.at(index).x,
+                                                                          m_canvas.objects.at(index).y));
+            CanvasObject &object = m_canvas.objects[index];
+            object.x = start.x() + dx;
+            object.y = start.y() + dy;
+            const QRectF newBounds = objectBounds(index);
+            indexObject(index, newBounds);
+            m_dragOldBounds = m_dragOldBounds.united(newBounds);
+            if (newBounds.bottom() > oldBottom) {
+                m_contentHeight = qMax(m_contentHeight, newBounds.bottom() + 160);
+            }
+        }
+        update();
+        event->accept();
+        return;
+    }
+    const int index = primaryIndex();
+    if (index < 0) { m_drag = Drag::None; return; }
     const qreal oldBottom = objectBounds(index).bottom();
     unindexObject(index, m_dragOldBounds);
     CanvasObject &object = m_canvas.objects[index];
-    if (m_drag == Drag::MoveObject) {
-        object.x = m_dragObjectStart.x() + (world.x() - m_pressWorld.x());
-        object.y = m_dragObjectStart.y() + (world.y() - m_pressWorld.y());
-    } else {
-        const qreal nextW = qMax<qreal>(40, m_dragStartW + (world.x() - m_pressWorld.x()));
-        object.w = nextW;
-        if (object.kind == QLatin1String("source")) {
-            object.h = qMax<qreal>(30, m_dragStartH + (world.y() - m_pressWorld.y()));
-        } else {
-            m_textCaches.remove(object.id);
+    qreal nextW = qMax<qreal>(40, m_dragStartW + (world.x() - m_pressWorld.x()));
+    qreal nextH = qMax<qreal>(30, m_dragStartH + (world.y() - m_pressWorld.y()));
+    // Snap the resized right/bottom edges to the canvas and nearby objects.
+    const qreal threshold = 6.0;
+    const qreal right = object.x + nextW;
+    const qreal bottom = object.y + nextH;
+    qreal bestX = threshold + 1, bestY = threshold + 1;
+    for (qreal line : {0.0, CanvasWork::kWidth / 2, CanvasWork::kWidth}) {
+        const qreal d = line - right;
+        if (qAbs(d) < bestX && qAbs(d) <= threshold) { bestX = qAbs(d); nextW += d; }
+    }
+    for (int i = 0; i < m_canvas.objects.size(); ++i) {
+        if (i == index) continue;
+        const QRectF other = objectBounds(i);
+        if (other.isEmpty()) continue;
+        for (qreal line : {other.left(), other.center().x(), other.right()}) {
+            const qreal d = line - right;
+            if (qAbs(d) < bestX && qAbs(d) <= threshold) { bestX = qAbs(d); nextW += d; }
+        }
+        for (qreal line : {other.top(), other.center().y(), other.bottom()}) {
+            const qreal d = line - bottom;
+            if (qAbs(d) < bestY && qAbs(d) <= threshold) { bestY = qAbs(d); nextH += d; }
         }
     }
+    object.w = qMax<qreal>(40, nextW);
+    if (object.kind != QLatin1String("text") && object.kind != QLatin1String("label")) {
+        object.h = qMax<qreal>(30, nextH);
+    }
+    if (object.isTextLike()) m_textCaches.remove(object.id);
     const QRectF newBounds = objectBounds(index);
     m_dragOldBounds = newBounds;
     indexObject(index, newBounds);
@@ -187,6 +266,7 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
         const Drag finished = m_drag;
         m_drag = Drag::None;
         if (finished == Drag::MoveObject || finished == Drag::ResizeObject) {
+            rebuildSpatialIndex(); // anchored connectors follow their endpoints
             recomputeContentHeight();
             emit edited();
         }
@@ -203,9 +283,9 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
     if (m_mode == Mode::Edit) {
         const int hit = hitTestObject(world);
         if (hit >= 0) {
-            if (m_selected != hit) {
-                m_selected = hit;
-                emit selectionChanged();
+            if (m_selected != hit || m_selectionIds.size() != 1
+                || !m_selectionIds.contains(m_canvas.objects.at(hit).id)) {
+                selectOnly(hit);
             }
             const CanvasObject &object = m_canvas.objects.at(hit);
             if (object.kind == QLatin1String("source")) {
@@ -293,6 +373,7 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         }
         if (event->key() == Qt::Key_Escape) {
             m_selected = -1;
+            m_selectionIds.clear();
             emit selectionChanged();
             update();
             event->accept();
@@ -305,12 +386,14 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         else if (event->key() == Qt::Key_Up) dy = -step;
         else if (event->key() == Qt::Key_Down) dy = step;
         if (dx != 0 || dy != 0) {
-            const int index = m_selected;
-            const QRectF oldBounds = objectBounds(index);
-            unindexObject(index, oldBounds);
-            m_canvas.objects[index].x += dx;
-            m_canvas.objects[index].y += dy;
-            indexObject(index, objectBounds(index));
+            const QVector<int> selected = selectionIndices();
+            for (int index : selected) {
+                unindexObject(index, objectBounds(index));
+                m_canvas.objects[index].x += dx;
+                m_canvas.objects[index].y += dy;
+                indexObject(index, objectBounds(index));
+            }
+            rebuildSpatialIndex();
             recomputeContentHeight();
             emit edited();
             update();

@@ -96,6 +96,7 @@ void CanvasWidget::touchPageLru(const QString &key)
     while (m_pageLru.size() > kMaxPageImages) {
         const QString victim = m_pageLru.takeFirst();
         m_pageImages.remove(victim);
+        m_grayPageImages.remove(victim);
     }
 }
 

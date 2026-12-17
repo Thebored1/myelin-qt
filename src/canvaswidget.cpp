@@ -1,6 +1,10 @@
 #include "canvaswidget.h"
 
+#include "canvasvisuals.h"
 #include "theme.h"
+
+#include <QJsonArray>
+#include <QJsonObject>
 
 #include <QFileInfo>
 #include <QFont>
@@ -69,6 +73,8 @@ void CanvasWidget::clearSourceCaches()
     m_docs.clear();
     m_images.clear();
     m_pageImages.clear();
+    m_grayImages.clear();
+    m_grayPageImages.clear();
     m_pageLru.clear();
     m_pendingPages.clear();
 }
@@ -79,6 +85,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     clearSourceCaches();
     m_canvas = canvas;
     m_selected = -1;
+    m_selectionIds.clear();
     m_drag = Drag::None;
     m_exploring = false;
     m_focusedLinkObject.clear();
@@ -146,20 +153,22 @@ bool CanvasWidget::hasSelection() const
 
 CanvasObject CanvasWidget::selectedObject() const
 {
-    return hasSelection() ? m_canvas.objects.at(m_selected) : CanvasObject();
+    const int index = primaryIndex();
+    return index >= 0 ? m_canvas.objects.at(index) : CanvasObject();
 }
 
 const CanvasWidget::TextCache &CanvasWidget::ensureTextCache(const CanvasObject &object)
 {
     TextCache &cache = m_textCaches[object.id];
+    const qreal layoutWidth = qMax<qreal>(20, object.w - (object.callout > 0 ? 30 : 0));
     if (cache.layout && cache.text == object.text && qFuzzyCompare(cache.fontSize, object.fontSize)
-        && qFuzzyCompare(cache.width, object.w) && cache.bold == object.bold
+        && qFuzzyCompare(cache.width, layoutWidth) && cache.bold == object.bold
         && cache.italic == object.italic && cache.align == object.align) {
         return cache;
     }
     cache.text = object.text;
     cache.fontSize = object.fontSize;
-    cache.width = object.w;
+    cache.width = layoutWidth;
     cache.bold = object.bold;
     cache.italic = object.italic;
     cache.align = object.align;
@@ -177,7 +186,7 @@ const CanvasWidget::TextCache &CanvasWidget::ensureTextCache(const CanvasObject 
     for (;;) {
         QTextLine line = layout->createLine();
         if (!line.isValid()) break;
-        line.setLineWidth(qMax<qreal>(20, object.w));
+        line.setLineWidth(layoutWidth);
         line.setPosition(QPointF(0, y));
         y += line.height();
     }
@@ -191,11 +200,193 @@ QRectF CanvasWidget::objectBounds(int index)
 {
     if (index < 0 || index >= m_canvas.objects.size()) return {};
     const CanvasObject &object = m_canvas.objects.at(index);
-    if (object.kind == QLatin1String("text")) {
+    if (object.isTextLike()) {
         const TextCache &cache = ensureTextCache(object);
-        return QRectF(object.x, object.y, object.w, cache.height);
+        return QRectF(object.x, object.y, object.w, qMax<qreal>(object.h, cache.height));
+    }
+    if (object.kind == QLatin1String("connector")) {
+        QPointF a, b;
+        if (connectorEndpoints(object, &a, &b)) {
+            return QRectF(a, b).normalized().adjusted(-8, -8, 8, 8);
+        }
     }
     return object.bounds();
+}
+
+int CanvasWidget::primaryIndex() const
+{
+    if (m_selected >= 0 && m_selected < m_canvas.objects.size()
+        && m_selectionIds.contains(m_canvas.objects.at(m_selected).id)) {
+        return m_selected;
+    }
+    const QVector<int> selected = selectionIndices();
+    return selected.isEmpty() ? -1 : selected.first();
+}
+
+QVector<int> CanvasWidget::selectionIndices() const
+{
+    QVector<int> out;
+    for (int i = 0; i < m_canvas.objects.size(); ++i) {
+        if (m_selectionIds.contains(m_canvas.objects.at(i).id)) out.append(i);
+    }
+    if (out.isEmpty() && m_selected >= 0 && m_selected < m_canvas.objects.size()) {
+        out.append(m_selected);
+    }
+    return out;
+}
+
+bool CanvasWidget::selectionContainsId(const QString &id) const
+{
+    return m_selectionIds.contains(id);
+}
+
+void CanvasWidget::selectObjects(const QVector<QString> &ids)
+{
+    m_selectionIds.clear();
+    m_selected = -1;
+    for (const QString &id : ids) {
+        const int index = objectIndexForId(id);
+        if (index < 0) continue;
+        m_selectionIds.insert(id);
+        m_selected = index;
+    }
+    emit selectionChanged();
+    update();
+}
+
+QString CanvasWidget::groupIdForObject(const QString &objectId) const
+{
+    for (const CanvasGroup &group : m_canvas.groups) {
+        if (group.objectIds.contains(objectId)) return group.id;
+    }
+    return {};
+}
+
+void CanvasWidget::selectOnly(int index)
+{
+    m_selectionIds.clear();
+    m_selected = index;
+    if (index >= 0 && index < m_canvas.objects.size()) {
+        m_selectionIds.insert(m_canvas.objects.at(index).id);
+    }
+    emit selectionChanged();
+    update();
+}
+
+void CanvasWidget::toggleSelection(int index)
+{
+    if (index < 0 || index >= m_canvas.objects.size()) return;
+    const QString id = m_canvas.objects.at(index).id;
+    if (m_selectionIds.contains(id)) {
+        m_selectionIds.remove(id);
+        if (m_selected == index) {
+            const QVector<int> rest = selectionIndices();
+            m_selected = rest.isEmpty() ? -1 : rest.first();
+        }
+    } else {
+        m_selectionIds.insert(id);
+        m_selected = index;
+    }
+    emit selectionChanged();
+    update();
+}
+
+void CanvasWidget::selectGroupOf(int index)
+{
+    if (index < 0 || index >= m_canvas.objects.size()) return;
+    const QString id = m_canvas.objects.at(index).id;
+    const QString groupId = groupIdForObject(id);
+    m_selectionIds.clear();
+    m_selected = index;
+    if (!groupId.isEmpty()) {
+        for (const CanvasGroup &group : m_canvas.groups) {
+            if (group.id == groupId) {
+                for (const QString &member : group.objectIds) m_selectionIds.insert(member);
+                break;
+            }
+        }
+    } else {
+        m_selectionIds.insert(id);
+    }
+    emit selectionChanged();
+    update();
+}
+
+QRectF CanvasWidget::selectionBounds()
+{
+    QRectF bounds;
+    for (int index : selectionIndices()) bounds = bounds.united(objectBounds(index));
+    return bounds;
+}
+
+QPointF CanvasWidget::snappedMoveDelta(const QRectF &proposed, const QSet<int> &moving)
+{
+    const qreal threshold = 6.0;
+    qreal dx = 0, dy = 0;
+    qreal bestX = threshold + 1, bestY = threshold + 1;
+    const qreal canvasLines[] = {0, CanvasWork::kWidth / 2, CanvasWork::kWidth};
+    for (qreal line : canvasLines) {
+        for (qreal edge : {proposed.left(), proposed.center().x(), proposed.right()}) {
+            const qreal d = line - edge;
+            if (qAbs(d) < bestX && qAbs(d) <= threshold) { bestX = qAbs(d); dx = d; }
+        }
+    }
+    for (int i = 0; i < m_canvas.objects.size(); ++i) {
+        if (moving.contains(i)) continue;
+        const QRectF other = objectBounds(i);
+        if (other.isEmpty()) continue;
+        for (qreal line : {other.left(), other.center().x(), other.right()}) {
+            for (qreal edge : {proposed.left(), proposed.center().x(), proposed.right()}) {
+                const qreal d = line - edge;
+                if (qAbs(d) < bestX && qAbs(d) <= threshold) { bestX = qAbs(d); dx = d; }
+            }
+        }
+        for (qreal line : {other.top(), other.center().y(), other.bottom()}) {
+            for (qreal edge : {proposed.top(), proposed.center().y(), proposed.bottom()}) {
+                const qreal d = line - edge;
+                if (qAbs(d) < bestY && qAbs(d) <= threshold) { bestY = qAbs(d); dy = d; }
+            }
+        }
+    }
+    return QPointF(dx, dy);
+}
+
+void CanvasWidget::reindexSelected()
+{
+    rebuildSpatialIndex();
+}
+
+bool CanvasWidget::connectorEndpoints(const CanvasObject &object, QPointF *from, QPointF *to)
+{
+    if (!from || !to) return false;
+    const int fromIndex = objectIndexForId(object.fromId);
+    const int toIndex = objectIndexForId(object.toId);
+    const bool validFrom = fromIndex >= 0
+        && m_canvas.objects.at(fromIndex).kind != QLatin1String("connector");
+    const bool validTo = toIndex >= 0
+        && m_canvas.objects.at(toIndex).kind != QLatin1String("connector");
+    if (validFrom && validTo) {
+        const QRectF a = objectBounds(fromIndex);
+        const QRectF b = objectBounds(toIndex);
+        *from = QPointF(a.left() + object.fromPort.x() * a.width(),
+                        a.top() + object.fromPort.y() * a.height());
+        *to = QPointF(b.left() + object.toPort.x() * b.width(),
+                      b.top() + object.toPort.y() * b.height());
+        return true;
+    }
+    if (fromIndex >= 0 && toIndex >= 0) return false;
+    const QRectF b = object.bounds();
+    if (object.points.size() >= 2) {
+        *from = QPointF(b.left() + object.points.first().x() * b.width(),
+                        b.top() + object.points.first().y() * b.height());
+        *to = QPointF(b.left() + object.points.last().x() * b.width(),
+                      b.top() + object.points.last().y() * b.height());
+        return true;
+    }
+    if (!object.fromId.isEmpty() && !object.toId.isEmpty()) return false;
+    *from = b.topLeft();
+    *to = b.bottomRight();
+    return true;
 }
 
 void CanvasWidget::unindexObject(int index, const QRectF &bounds)

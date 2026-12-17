@@ -40,6 +40,8 @@
 #include <QScrollBar>
 #include <QTextTable>
 #include <QWheelEvent>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QPdfWriter>
 #include <QPushButton>
 #include <QRandomGenerator>
@@ -914,6 +916,127 @@ int main(int argc, char **argv)
             return 2;
         }
         canvas.resumeRoute();
+    }
+
+    // 8d. Composition paint: editable masks, shapes, callouts, connectors and
+    //     data-driven visuals drawn live on one canvas (never flattened).
+    {
+        CanvasWork work;
+        work.id = QStringLiteral("bench-composition");
+        work.title = QStringLiteral("Composition bench");
+        work.created = work.modified = QDateTime::currentDateTime();
+        const QStringList shapes{QStringLiteral("rect"), QStringLiteral("ellipse"),
+                                 QStringLiteral("frame"), QStringLiteral("line"),
+                                 QStringLiteral("arrow"), QStringLiteral("polygon")};
+        for (int i = 0; i < 90; ++i) {
+            CanvasObject shape;
+            shape.id = QStringLiteral("shape-%1").arg(i);
+            shape.kind = QStringLiteral("shape");
+            shape.shape = shapes.at(i % shapes.size());
+            shape.x = 20 + (i % 9) * 116;
+            shape.y = 20 + (i / 9) * 52;
+            shape.w = 78;
+            shape.h = 34;
+            shape.fill = QStringLiteral("#2a3244");
+            shape.stroke = QStringLiteral("#b4c2dc");
+            shape.strokeWidth = 1.5;
+            shape.opacity = (i % 3 == 0) ? 0.75 : 1.0;
+            if (i % 4 == 0) {
+                shape.mask = QStringLiteral("ellipse");
+                shape.maskRect = QRectF(0.05, 0.05, 0.9, 0.9);
+            } else if (i % 7 == 0) {
+                shape.mask = QStringLiteral("polygon");
+                shape.maskPolygon = {QPointF(0.5, 0), QPointF(1, 0.8), QPointF(0.1, 0.9)};
+            }
+            if (i > 0 && i % 9 != 0) {
+                shape.points = {QPointF(0, 0.5), QPointF(1, 0.5)};
+            }
+            work.objects.append(shape);
+        }
+        for (int i = 0; i < 48; ++i) {
+            CanvasObject label;
+            label.id = QStringLiteral("label-%1").arg(i);
+            label.kind = QStringLiteral("label");
+            label.text = QStringLiteral("Detail %1").arg(i + 1);
+            label.callout = i + 1;
+            label.fontSize = 14;
+            label.bold = true;
+            label.x = 24 + (i % 8) * 128;
+            label.y = 430 + (i / 8) * 42;
+            label.w = 110;
+            label.h = 30;
+            work.objects.append(label);
+        }
+        QVector<QJsonObject> visualData;
+        {
+            QJsonObject event1{{QStringLiteral("at"), 2020}, {QStringLiteral("label"), QStringLiteral("A")}};
+            QJsonObject event2{{QStringLiteral("at"), 2025}, {QStringLiteral("label"), QStringLiteral("B")}};
+            visualData.append(QJsonObject{{QStringLiteral("events"), QJsonArray{event1, event2}}});
+        }
+        visualData.append(QJsonObject{
+            {QStringLiteral("rows"), QJsonArray{QStringLiteral("R1"), QStringLiteral("R2")}},
+            {QStringLiteral("columns"), QJsonArray{QStringLiteral("C1"), QStringLiteral("C2")}},
+            {QStringLiteral("values"), QJsonArray{QJsonArray{1, 0.2}, QJsonArray{0.4, 0.9}}}});
+        visualData.append(QJsonObject{
+            {QStringLiteral("axes"), QJsonArray{QStringLiteral("A"), QStringLiteral("B"),
+                                                QStringLiteral("C"), QStringLiteral("D")}},
+            {QStringLiteral("series"), QJsonArray{QJsonObject{
+                {QStringLiteral("values"), QJsonArray{2, 4, 3, 5}}}}}});
+        {
+            QJsonObject feature{{QStringLiteral("name"), QStringLiteral("A")},
+                                {QStringLiteral("value"), 0.5}};
+            feature.insert(QStringLiteral("polygons"), QJsonArray{QJsonArray{
+                QJsonArray{1, 1}, QJsonArray{8, 1}, QJsonArray{8, 8}, QJsonArray{1, 8}}});
+            visualData.append(QJsonObject{
+                {QStringLiteral("bounds"), QJsonArray{0, 0, 10, 10}},
+                {QStringLiteral("features"), QJsonArray{feature}}});
+        }
+        {
+            QJsonObject nodeA{{QStringLiteral("id"), QStringLiteral("a")},
+                              {QStringLiteral("x"), 0.2}, {QStringLiteral("y"), 0.5}};
+            QJsonObject nodeB{{QStringLiteral("id"), QStringLiteral("b")},
+                              {QStringLiteral("x"), 0.8}, {QStringLiteral("y"), 0.5}};
+            QJsonObject edge{{QStringLiteral("from"), QStringLiteral("a")},
+                             {QStringLiteral("to"), QStringLiteral("b")}};
+            visualData.append(QJsonObject{
+                {QStringLiteral("nodes"), QJsonArray{nodeA, nodeB}},
+                {QStringLiteral("edges"), QJsonArray{edge}}});
+        }
+        const QStringList visualKinds{QStringLiteral("timeline"), QStringLiteral("matrix"),
+                                      QStringLiteral("radar"), QStringLiteral("map"),
+                                      QStringLiteral("relations")};
+        for (int i = 0; i < 10; ++i) {
+            CanvasObject visual;
+            visual.id = QStringLiteral("visual-%1").arg(i);
+            visual.kind = QStringLiteral("visual");
+            visual.visualKind = visualKinds.at(i % visualKinds.size());
+            visual.data = visualData.at(i % visualData.size());
+            visual.recipe = QJsonObject{};
+            visual.x = 40 + (i % 3) * 300;
+            visual.y = 660 + (i / 3) * 160;
+            visual.w = 260;
+            visual.h = 140;
+            work.objects.append(visual);
+        }
+        for (int i = 0; i < 16; ++i) {
+            CanvasObject connector;
+            connector.id = QStringLiteral("connector-%1").arg(i);
+            connector.kind = QStringLiteral("connector");
+            connector.shape = QStringLiteral("connector");
+            connector.fromId = QStringLiteral("shape-%1").arg(i);
+            connector.toId = QStringLiteral("shape-%1").arg(i + 20);
+            connector.stroke = QStringLiteral("#93a9d2");
+            connector.strokeWidth = 1.5;
+            work.objects.append(connector);
+        }
+        CanvasWidget canvas;
+        canvas.resize(900, 700);
+        canvas.show();
+        canvas.setCanvas(work);
+        QApplication::processEvents();
+        results.append({"canvas composition paint", medianMs(30, [&] {
+            canvas.repaint();
+        }), 8});
     }
 
     // 9. Block extraction (background, once per document, cached forever):

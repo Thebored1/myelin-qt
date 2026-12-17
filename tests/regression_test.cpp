@@ -416,6 +416,236 @@ int main(int argc, char **argv)
         }
     }
 
+    // Composition model: masks, vector shapes, callouts, groups, connectors
+    // and data+recipe visuals persist without flattening.
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        work.title = QStringLiteral("Composition regression");
+        CanvasObject source;
+        source.id = QStringLiteral("src1");
+        source.kind = QStringLiteral("source");
+        source.sourcePath = QStringLiteral("/tmp/source.pdf");
+        source.page = 2;
+        source.sourceRect = QRectF(10, 20, 300, 200);
+        source.opacity = 0.65;
+        source.grayscale = true;
+        source.mask = QStringLiteral("ellipse");
+        source.maskRect = QRectF(0.05, 0.06, 0.85, 0.8);
+        CanvasObject shape;
+        shape.id = QStringLiteral("shape1");
+        shape.kind = QStringLiteral("shape");
+        shape.shape = QStringLiteral("polygon");
+        shape.fill = QStringLiteral("#51648a");
+        shape.stroke = QStringLiteral("#b4c2dc");
+        shape.strokeWidth = 3.5;
+        shape.points = {QPointF(0.5, 0), QPointF(1, 1), QPointF(0, 1)};
+        CanvasObject label;
+        label.id = QStringLiteral("label1");
+        label.kind = QStringLiteral("label");
+        label.text = QStringLiteral("Detail one");
+        label.callout = 1;
+        label.opacity = 0.9;
+        CanvasObject connector;
+        connector.id = QStringLiteral("conn1");
+        connector.kind = QStringLiteral("connector");
+        connector.shape = QStringLiteral("connector");
+        connector.fromId = source.id;
+        connector.toId = shape.id;
+        connector.fromPort = QPointF(1, 0.5);
+        connector.toPort = QPointF(0, 0.5);
+        CanvasObject visual;
+        visual.id = QStringLiteral("vis1");
+        visual.kind = QStringLiteral("visual");
+        visual.visualKind = QStringLiteral("timeline");
+        visual.data = QJsonObject{{QStringLiteral("events"), QJsonArray{
+            QJsonObject{{QStringLiteral("at"), 2024},
+                        {QStringLiteral("label"), QStringLiteral("Milestone")}}}}};
+        visual.recipe = QJsonObject{{QStringLiteral("axis"), QStringLiteral("Year")}};
+        work.objects = {source, shape, label, connector, visual};
+        CanvasGroup group;
+        group.id = QStringLiteral("group1");
+        group.name = QStringLiteral("Plate detail");
+        group.objectIds = {source.id, label.id};
+        work.groups = {group};
+        CanvasLink link;
+        link.id = QStringLiteral("link1");
+        link.fromId = shape.id;
+        link.toId = source.id;
+        link.label = QStringLiteral("supports");
+        work.links = {link};
+        group.linkIds = {link.id};
+        work.groups[0] = group;
+        check(store.save(work), "composition canvas saves");
+        CanvasStore reopened;
+        const CanvasWork *loaded = reopened.canvas(work.id);
+        check(loaded != nullptr && loaded->objects.size() == 5 && loaded->groups.size() == 1,
+              "composition canvas reloads objects and groups");
+        if (loaded) {
+            const CanvasObject &s = loaded->objects.at(0);
+            check(s.mask == QStringLiteral("ellipse")
+                      && qAbs(s.opacity - 0.65) < 0.001 && s.grayscale
+                      && qAbs(s.maskRect.width() - 0.85) < 0.001,
+                  "source mask, opacity and grayscale round-trip");
+            const CanvasObject &sh = loaded->objects.at(1);
+            check(sh.points.size() == 3 && qAbs(sh.strokeWidth - 3.5) < 0.001
+                      && sh.fill == QStringLiteral("#51648a"),
+                  "vector shape geometry and colours round-trip");
+            const CanvasObject &lb = loaded->objects.at(2);
+            check(lb.callout == 1 && lb.text == QStringLiteral("Detail one"),
+                  "numbered label stays real text");
+            const CanvasObject &co = loaded->objects.at(3);
+            check(co.fromId == source.id && co.toId == shape.id,
+                  "connector keeps object relationships");
+            const CanvasObject &vi = loaded->objects.at(4);
+            check(vi.visualKind == QStringLiteral("timeline")
+                      && vi.data.value(QStringLiteral("events")).toArray().size() == 1
+                      && vi.recipe.value(QStringLiteral("axis")).toString() == QStringLiteral("Year"),
+                  "visual object keeps data and recipe");
+            check(loaded->groups.first().objectIds.contains(source.id)
+                      && loaded->groups.first().linkIds.contains(link.id),
+                  "group keeps members and relationships");
+        }
+    }
+
+    // Composition operations: selection, grouping, alignment, distribution,
+    // ordering, masks, callout numbering and connector editing.
+    {
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(30);
+        CanvasWork canvas;
+        canvas.id = QStringLiteral("ops");
+        widget.setCanvas(canvas);
+        widget.addShapeObject(QStringLiteral("rect"));
+        const QString id1 = widget.selectedObject().id;
+        widget.addShapeObject(QStringLiteral("rect"));
+        const QString id2 = widget.selectedObject().id;
+        widget.addShapeObject(QStringLiteral("rect"));
+        const QString id3 = widget.selectedObject().id;
+        widget.selectObjects({id1, id2});
+        check(widget.groupSelection() && widget.canvas().groups.size() == 1
+                  && widget.canvas().groups.first().objectIds.size() == 2,
+              "grouping creates an explicit editable group");
+        check(widget.ungroupSelection() == 1 && widget.canvas().groups.isEmpty(),
+              "ungrouping removes the group container only");
+        widget.selectObjects({id1, id2, id3});
+        widget.alignSelection(3); // top
+        const QVector<CanvasObject> &objects = widget.canvas().objects;
+        check(qAbs(objects.at(0).y - objects.at(1).y) < 0.01
+                  && qAbs(objects.at(1).y - objects.at(2).y) < 0.01,
+              "alignment moves selected objects to a common edge");
+        widget.distributeSelection(0);
+        const CanvasObject &d0 = widget.canvas().objects.at(0);
+        const CanvasObject &d1 = widget.canvas().objects.at(1);
+        const CanvasObject &d2 = widget.canvas().objects.at(2);
+        check(qAbs((d1.x - d0.x) - (d2.x - d1.x)) < 1.0,
+              "distribution spaces selected objects evenly");
+        widget.selectObjects({id1});
+        widget.bringToFront();
+        check(widget.canvas().objects.last().id == id1,
+              "bring to front changes vector z-order");
+        widget.sendToBack();
+        check(widget.canvas().objects.first().id == id1,
+              "send to back changes vector z-order");
+        widget.selectObjects({id1, id2, id3});
+        widget.applyMaskToSelection(QStringLiteral("polygon"));
+        check(widget.canvas().objects.first().mask == QStringLiteral("polygon")
+                  && widget.canvas().objects.first().maskPolygon.size() >= 3,
+              "polygon mask geometry is created as vector data");
+        widget.addLabelObject();
+        widget.addShapeObject(QStringLiteral("connector"));
+        CanvasObject conn = widget.selectedObject();
+        conn.fromId = id1;
+        conn.toId = id2;
+        widget.updateSelectedObject(conn);
+        check(widget.selectedObject().fromId == id1 && widget.selectedObject().toId == id2,
+              "connector stores anchored endpoints");
+        widget.addLabelObject();
+        const CanvasObject secondLabel = widget.selectedObject();
+        check(secondLabel.callout == 2, "numbered callouts increment deterministically");
+        const QImage shot = widget.grab().toImage();
+        check(!shot.isNull(), "composition canvas paints");
+    }
+
+    // Mask and grayscale treatment draw from live source bytes; no flattened
+    // replacement object is created.
+    {
+        const QString imagePath = sandbox.filePath(QStringLiteral("detail-red.png"));
+        QImage red(80, 80, QImage::Format_RGB32);
+        red.fill(QColor(220, 40, 40));
+        check(red.save(imagePath), "mask test image is written");
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(30);
+        CanvasWork canvas;
+        canvas.id = QStringLiteral("mask");
+        widget.setCanvas(canvas);
+        check(widget.addSourceObject(imagePath), "source window added for mask test");
+        CanvasObject object = widget.selectedObject();
+        object.x = 200;
+        object.y = 200;
+        object.w = 200;
+        object.h = 200;
+        object.sourceRect = QRectF();
+        object.mask = QStringLiteral("ellipse");
+        object.maskRect = QRectF(0, 0, 1, 1);
+        object.opacity = 1.0;
+        object.grayscale = false;
+        widget.updateSelectedObject(object);
+        settle(20);
+        QImage shot = widget.grab().toImage();
+        const QColor corner = shot.pixelColor(203, 203);
+        const QColor center = shot.pixelColor(300, 300);
+        check(center.red() > 180 && center.green() < 90,
+              "source detail renders live inside its mask");
+        check(!(corner.red() > 180 && corner.green() < 90),
+              "pixels outside an elliptical mask stay clipped");
+        object.grayscale = true;
+        widget.updateSelectedObject(object);
+        settle(20);
+        shot = widget.grab().toImage();
+        const QColor gray = shot.pixelColor(300, 300);
+        check(qAbs(gray.red() - gray.green()) < 4 && qAbs(gray.green() - gray.blue()) < 4,
+              "grayscale treatment applies without replacing the live source");
+        check(widget.canvas().objects.size() == 1
+                  && widget.canvas().objects.first().kind == QStringLiteral("source"),
+              "masked/grey detail remains the original editable source object");
+    }
+
+    // Structured visual objects render from data + recipe across all kinds.
+    {
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(30);
+        for (const QString &kind : {QStringLiteral("timeline"), QStringLiteral("matrix"),
+                                    QStringLiteral("radar"), QStringLiteral("map"),
+                                    QStringLiteral("relations")}) {
+            CanvasWork canvas;
+            canvas.id = QStringLiteral("vis-") + kind;
+            widget.setCanvas(canvas);
+            widget.addVisualObject(kind);
+            settle(20);
+            const QImage shot = widget.grab().toImage();
+            const QRgb background = shot.pixel(2, 2);
+            int differing = 0;
+            for (int y = 120; y < shot.height() - 100; y += 2) {
+                for (int x = 180; x < shot.width() - 180; x += 2) {
+                    if (shot.pixel(x, y) != background) ++differing;
+                }
+            }
+            check(!shot.isNull() && differing > 80,
+                  qPrintable(QStringLiteral("visual object renders: %1").arg(kind)));
+            const CanvasObject visual = widget.canvas().objects.first();
+            check(visual.kind == QStringLiteral("visual") && !visual.data.isEmpty()
+                      && visual.sourcePath.isEmpty(),
+                  qPrintable(QStringLiteral("visual stays data-driven: %1").arg(kind)));
+        }
+    }
+
     std::printf("%s (%d failures)\n",
                 failures ? "regression tests FAILED" : "regression tests ok", failures);
     return failures ? 1 : 0;

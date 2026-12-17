@@ -1,5 +1,6 @@
 #include "canvaswidget.h"
 
+#include "canvasvisuals.h"
 #include "theme.h"
 
 #include <QFileInfo>
@@ -29,14 +30,157 @@
 
 using namespace CanvasDetail;
 
+namespace {
+
+QColor colorOr(const QString &value, const QColor &fallback)
+{
+    if (value.isEmpty()) return fallback;
+    const QColor c(value);
+    return c.isValid() ? c : fallback;
+}
+
+QImage grayscaleCopy(const QImage &image)
+{
+    return image.convertToFormat(QImage::Format_Grayscale8).convertToFormat(QImage::Format_RGB32);
+}
+
+QPainterPath objectMaskPath(const CanvasObject &object)
+{
+    QPainterPath path;
+    if (object.mask == QLatin1String("none") || object.mask.isEmpty()) return path;
+    const QRectF b = object.bounds();
+    if (object.mask == QLatin1String("rect") || object.mask == QLatin1String("ellipse")) {
+        const QRectF r = QRectF(b.x() + object.maskRect.x() * b.width(),
+                                b.y() + object.maskRect.y() * b.height(),
+                                object.maskRect.width() * b.width(),
+                                object.maskRect.height() * b.height());
+        if (object.mask == QLatin1String("ellipse")) path.addEllipse(r);
+        else path.addRect(r);
+    } else if (object.mask == QLatin1String("polygon") && object.maskPolygon.size() >= 3) {
+        QPolygonF polygon;
+        for (const QPointF &p : object.maskPolygon) {
+            polygon << QPointF(b.x() + p.x() * b.width(), b.y() + p.y() * b.height());
+        }
+        path.addPolygon(polygon);
+        path.closeSubpath();
+    }
+    return path;
+}
+
+void drawVectorArrow(QPainter &painter, const QPointF &from, const QPointF &to)
+{
+    const QPointF d = to - from;
+    const qreal len = std::hypot(d.x(), d.y());
+    if (len < 0.1) return;
+    const QPointF u(d.x() / len, d.y() / len);
+    const QPointF n(-u.y(), u.x());
+    const qreal size = qMin<qreal>(14.0, len * 0.3);
+    const QPointF base = to - u * size;
+    const QPen pen = painter.pen();
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(pen.color());
+    painter.drawPolygon(QPolygonF{to, base + n * (size * 0.45), base - n * (size * 0.45)});
+}
+
+QPointF normalizedPoint(const QRectF &b, const QPointF &p)
+{
+    return QPointF(b.x() + p.x() * b.width(), b.y() + p.y() * b.height());
+}
+
+} // namespace
+
+void CanvasWidget::paintCalloutBadge(QPainter &painter, const QRectF &bounds, int number) const
+{
+    if (number <= 0) return;
+    const qreal radius = qMin<qreal>(13, bounds.height() / 2);
+    const QPointF center(bounds.left() + radius, bounds.center().y());
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(QPen(Theme::Ink, 1.2));
+    painter.setBrush(Theme::AccentInk);
+    painter.drawEllipse(center, radius, radius);
+    QFont font(Theme::InterfaceMonoFamily);
+    font.setPixelSize(qMax(8, qRound(radius * 1.15)));
+    font.setBold(true);
+    painter.setFont(font);
+    painter.setPen(Theme::Ink);
+    painter.drawText(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2),
+                     Qt::AlignCenter, QString::number(number));
+    painter.restore();
+}
+
 void CanvasWidget::paintTextObject(QPainter &painter, const CanvasObject &object)
 {
     const TextCache &cache = ensureTextCache(object);
     if (!cache.layout) return;
+    const bool callout = object.callout > 0;
+    const qreal offset = callout ? 30 : 0;
     painter.save();
     painter.setPen(Theme::Text);
-    cache.layout->draw(&painter, QPointF(object.x, object.y));
+    if (callout) {
+        paintCalloutBadge(painter, QRectF(object.x, object.y,
+                                          qMin<qreal>(26, object.w),
+                                          qMin<qreal>(26, qMax<qreal>(object.h, cache.height))),
+                          object.callout);
+    }
+    cache.layout->draw(&painter, QPointF(object.x + offset, object.y));
     painter.restore();
+}
+
+void CanvasWidget::paintShapeObject(QPainter &painter, const CanvasObject &object)
+{
+    const QRectF b = object.bounds();
+    const QColor fill = object.fill.isEmpty() ? QColor(Qt::transparent) : colorOr(object.fill, Qt::transparent);
+    const QColor stroke = object.stroke.isEmpty() ? QColor(Qt::transparent) : colorOr(object.stroke, Theme::AccentInk);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(fill.alpha() > 0 ? QBrush(fill) : QBrush(Qt::NoBrush));
+    painter.setPen(stroke.alpha() > 0 ? QPen(stroke, object.strokeWidth, Qt::SolidLine,
+                                             Qt::RoundCap, Qt::RoundJoin)
+                                      : QPen(Qt::NoPen));
+    if (object.shape == QLatin1String("rect") || object.shape == QLatin1String("frame")) {
+        painter.drawRect(b);
+    } else if (object.shape == QLatin1String("ellipse")) {
+        painter.drawEllipse(b);
+    } else if (object.shape == QLatin1String("polygon")) {
+        QPolygonF polygon;
+        const QVector<QPointF> points = object.points.size() >= 3
+            ? object.points : QVector<QPointF>{{0.5, 0.02}, {0.98, 0.4}, {0.8, 0.98},
+                                                {0.2, 0.98}, {0.02, 0.4}};
+        for (const QPointF &p : points) polygon << normalizedPoint(b, p);
+        painter.drawPolygon(polygon);
+    } else if (object.shape == QLatin1String("line") || object.shape == QLatin1String("arrow")) {
+        QVector<QPointF> points = object.points;
+        if (points.size() < 2) points = {QPointF(0, 0.5), QPointF(1, 0.5)};
+        QPolygonF line;
+        for (const QPointF &p : points) line << normalizedPoint(b, p);
+        painter.drawPolyline(line);
+        if (object.shape == QLatin1String("arrow") && line.size() >= 2) {
+            drawVectorArrow(painter, line.at(line.size() - 2), line.constLast());
+        }
+    }
+    painter.restore();
+}
+
+void CanvasWidget::paintConnectorObject(QPainter &painter, const CanvasObject &object)
+{
+    QPointF from, to;
+    if (!connectorEndpoints(object, &from, &to)) return;
+    const QColor stroke = object.stroke.isEmpty() ? Theme::AccentInk
+                                                   : colorOr(object.stroke, Theme::AccentInk);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(stroke, qMax<qreal>(0.5, object.strokeWidth),
+                        object.shape == QLatin1String("connector") ? Qt::SolidLine : Qt::DashLine));
+    painter.drawLine(from, to);
+    drawVectorArrow(painter, from, to);
+    painter.restore();
+}
+
+void CanvasWidget::paintVisualObject(QPainter &painter, const CanvasObject &object)
+{
+    CanvasVisuals::paint(painter, object);
 }
 
 void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &object)
@@ -53,11 +197,19 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
     if (image) {
         const QImage *img = ensureImage(object.sourcePath);
         if (img && !img->isNull()) {
+            const QImage *shown = img;
+            if (object.grayscale) {
+                auto gray = m_grayImages.constFind(object.sourcePath);
+                if (gray == m_grayImages.cend()) {
+                    gray = m_grayImages.insert(object.sourcePath, grayscaleCopy(*img));
+                }
+                shown = &gray.value();
+            }
             const QRectF whole(QPointF(0, 0), QSizeF(img->size()));
             const QRectF crop = object.sourceRect.isEmpty() ? whole : object.sourceRect;
             painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-            painter.setClipRect(target);
-            painter.drawImage(target, *img, crop);
+            painter.setClipRect(target, Qt::IntersectClip);
+            painter.drawImage(target, *shown, crop);
         } else {
             QFont font(Theme::NoteFamily);
             font.setPixelSize(16);
@@ -81,13 +233,21 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
                 auto imageIt = m_pageImages.constFind(key);
                 if (imageIt != m_pageImages.cend() && !imageIt.value().isNull()) {
                     const QImage &pageImage = imageIt.value();
-                    const QRectF src(crop.x() * pageImage.width() / points.width(),
-                                     crop.y() * pageImage.height() / points.height(),
-                                     crop.width() * pageImage.width() / points.width(),
-                                     crop.height() * pageImage.height() / points.height());
+                    const QImage *shown = &pageImage;
+                    if (object.grayscale) {
+                        auto gray = m_grayPageImages.constFind(key);
+                        if (gray == m_grayPageImages.cend()) {
+                            gray = m_grayPageImages.insert(key, grayscaleCopy(pageImage));
+                        }
+                        shown = &gray.value();
+                    }
+                    const QRectF src(crop.x() * shown->width() / points.width(),
+                                     crop.y() * shown->height() / points.height(),
+                                     crop.width() * shown->width() / points.width(),
+                                     crop.height() * shown->height() / points.height());
                     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                    painter.setClipRect(target);
-                    painter.drawImage(target, pageImage, src);
+                    painter.setClipRect(target, Qt::IntersectClip);
+                    painter.drawImage(target, *shown, src);
                     drawn = true;
                 } else {
                     requestPageImage(object.sourcePath, page);
@@ -104,8 +264,6 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
                                                          : tr("Rendering p. %1…").arg(object.page + 1));
         }
     } else if (!object.sourcePath.isEmpty()) {
-        // Survey / measurements / model or another external source: inspect it
-        // in its own application; the canvas keeps a live card pointing at it.
         const QString name = QFileInfo(object.sourcePath).fileName();
         QFont font(Theme::NoteFamily);
         font.setPixelSize(18);
@@ -215,17 +373,23 @@ void CanvasWidget::paintLinks(QPainter &painter)
 
 void CanvasWidget::paintSelection(QPainter &painter)
 {
-    if (!hasSelection()) return;
-    const QRectF bounds = objectBounds(m_selected);
-    const QPointF tl = worldToViewport(bounds.topLeft());
-    const QPointF br = worldToViewport(bounds.bottomRight());
-    const QRectF viewRect(QPointF(tl.x(), tl.y()), QPointF(br.x(), br.y()));
+    const QVector<int> selected = selectionIndices();
+    if (selected.isEmpty()) return;
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(QPen(Theme::AccentInk, 1.5));
     painter.setBrush(Qt::NoBrush);
-    painter.drawRect(viewRect.adjusted(-1, -1, 1, 1));
-    if (m_mode == Mode::Edit) {
+    for (int index : selected) {
+        const QRectF bounds = objectBounds(index);
+        const QPointF tl = worldToViewport(bounds.topLeft());
+        const QPointF br = worldToViewport(bounds.bottomRight());
+        const QRectF viewRect(QPointF(tl.x(), tl.y()), QPointF(br.x(), br.y()));
+        painter.drawRect(viewRect.adjusted(-1, -1, 1, 1));
+    }
+    const int primary = primaryIndex();
+    if (m_mode == Mode::Edit && selected.size() == 1 && primary >= 0) {
+        const QRectF bounds = objectBounds(primary);
+        const QPointF br = worldToViewport(bounds.bottomRight());
         painter.setPen(QPen(Theme::Canvas, 1.5));
         painter.setBrush(Theme::AccentInk);
         painter.drawRect(QRectF(br.x() - kHandlePx / 2, br.y() - kHandlePx / 2,
@@ -287,11 +451,26 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     const QVector<int> indices = visibleObjects(worldRect);
     for (int index : indices) {
         const CanvasObject &object = m_canvas.objects.at(index);
-        if (object.kind == QLatin1String("text")) {
-            paintTextObject(painter, object);
-        } else {
-            paintSourceObject(painter, object);
+        painter.save();
+        if (object.opacity < 0.999) {
+            painter.setOpacity(qBound<qreal>(0.0, painter.opacity() * object.opacity, 1.0));
         }
+        if (object.mask != QLatin1String("none") && !object.mask.isEmpty()) {
+            const QPainterPath clip = objectMaskPath(object);
+            if (!clip.isEmpty()) painter.setClipPath(clip, Qt::IntersectClip);
+        }
+        if (object.isTextLike()) {
+            paintTextObject(painter, object);
+        } else if (object.kind == QLatin1String("source")) {
+            paintSourceObject(painter, object);
+        } else if (object.kind == QLatin1String("shape")) {
+            paintShapeObject(painter, object);
+        } else if (object.kind == QLatin1String("connector")) {
+            paintConnectorObject(painter, object);
+        } else if (object.kind == QLatin1String("visual")) {
+            paintVisualObject(painter, object);
+        }
+        painter.restore();
     }
     painter.restore();
 

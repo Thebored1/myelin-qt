@@ -3,18 +3,22 @@
 #include <QDateTime>
 #include <QJsonObject>
 #include <QObject>
+#include <QPointF>
 #include <QRectF>
 #include <QString>
 #include <QVector>
 
 // A placed object on a Canvas Work. Coordinates are logical canvas units on
-// a 1080-wide sheet; height is unlimited. Text and source objects share the
-// same frame so the canvas never stores a frozen crop: a source object is a
-// live window onto a region of its original source bytes.
+// a 1080-wide sheet; height is unlimited. Every object kind stays editable:
+//  - text/label: real text (+ optional numbered callout badge)
+//  - source: live source identity + crop region + mask + treatment
+//  - shape/connector: vector geometry
+//  - visual: structured data + visual recipe (timeline/matrix/radar/map/relations)
+// Nothing native is ever flattened into a bitmap.
 struct CanvasObject
 {
     QString id;
-    QString kind;            // "text" | "source"
+    QString kind;            // "text" | "label" | "source" | "shape" | "connector" | "visual"
     qreal x = 0;
     qreal y = 0;
     qreal w = 360;
@@ -24,13 +28,48 @@ struct CanvasObject
     bool bold = false;
     bool italic = false;
     int align = 0;           // 0 left, 1 center, 2 right
+    int callout = 0;         // >0: numbered callout badge for text/label
     QString sourcePath;      // imported private copy inside the canvas folder
     int page = 0;            // PDF page (0-based); images have one surface
     QRectF sourceRect;       // PDF points / image pixels; empty = whole source
+    qreal opacity = 1.0;     // 0..1
+    bool grayscale = false;  // source treatment
+    QString mask = QStringLiteral("none"); // none | rect | ellipse | polygon
+    QRectF maskRect = QRectF(0, 0, 1, 1);   // normalized 0..1 (rect/ellipse)
+    QVector<QPointF> maskPolygon;           // normalized 0..1 (polygon)
+    QString shape;           // rect | ellipse | frame | line | arrow | polygon
+    QString fill;            // color name/hex; empty = transparent
+    QString stroke;          // color name/hex; empty = transparent
+    qreal strokeWidth = 2.0;
+    QVector<QPointF> points; // normalized 0..1 geometry (polygon/line/arrow)
+    QString fromId;          // connector endpoints (empty = use points)
+    QString toId;
+    QPointF fromPort = QPointF(0.5, 0.5);
+    QPointF toPort = QPointF(0.5, 0.5);
+    QString visualKind;      // timeline | matrix | radar | map | relations
+    QJsonObject data;        // structured input records
+    QJsonObject recipe;      // visual recipe (axes, columns, palette, ...)
 
+    bool isTextLike() const
+    {
+        return kind == QLatin1String("text") || kind == QLatin1String("label");
+    }
     QRectF bounds() const { return QRectF(x, y, w, h); }
     QJsonObject toJson() const;
     static CanvasObject fromJson(const QJsonObject &json);
+};
+
+// An explicit editable group: members keep their own object data and the
+// relationships between them stay link IDs, never a rasterized plate.
+struct CanvasGroup
+{
+    QString id;
+    QString name;
+    QVector<QString> objectIds;
+    QVector<QString> linkIds;
+    QString displayName() const;
+    QJsonObject toJson() const;
+    static CanvasGroup fromJson(const QJsonObject &json);
 };
 
 // A directed camera position over the same canvas. Scroll in Read mode moves
@@ -68,6 +107,7 @@ struct CanvasWork
     QDateTime created;
     QDateTime modified;
     QVector<CanvasObject> objects; // vector order is explicit reading / z order
+    QVector<CanvasGroup> groups;   // editable groups of objects + links
     QVector<CanvasView> views;     // ordered camera path
     QVector<CanvasLink> links;     // explicit observation -> decision support
     QVector<QString> sources;      // private source copies owned by this canvas

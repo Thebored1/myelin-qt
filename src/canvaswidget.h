@@ -38,10 +38,27 @@ public:
 
     bool hasSelection() const;
     CanvasObject selectedObject() const;
+    QVector<int> selectionIndices() const; // editable multi-selection
+    void selectObjects(const QVector<QString> &ids);
     void updateSelectedObject(const CanvasObject &object);
     void addTextObject();
+    void addLabelObject();
+    void addShapeObject(const QString &shape);
+    void addVisualObject(const QString &visualKind);
     bool addSourceObject(const QString &path);
     void removeSelectedObject();
+
+    // Editable composition operations. All stay vector/data on the canvas.
+    bool groupSelection();
+    int ungroupSelection();
+    void alignSelection(int mode);      // 0 left,1 hcenter,2 right,3 top,4 vcenter,5 bottom
+    void distributeSelection(int axis); // 0 horizontal, 1 vertical
+    void bringToFront();
+    void sendToBack();
+    void bringForward();
+    void sendBackward();
+    void applyMaskToSelection(const QString &mask);
+    int nextCalloutNumber() const;
 
     // Source metadata for the inspector/follower.
     QSizeF sourceExtent(const QString &path, int page); // PDF points / image pixels
@@ -136,7 +153,21 @@ private:
 
     void paintTextObject(QPainter &painter, const CanvasObject &object);
     void paintSourceObject(QPainter &painter, const CanvasObject &object);
+    void paintShapeObject(QPainter &painter, const CanvasObject &object);
+    void paintConnectorObject(QPainter &painter, const CanvasObject &object);
+    void paintVisualObject(QPainter &painter, const CanvasObject &object);
     void paintSelection(QPainter &painter);
+    void paintCalloutBadge(QPainter &painter, const QRectF &bounds, int number) const;
+    bool connectorEndpoints(const CanvasObject &object, QPointF *from, QPointF *to);
+    QString groupIdForObject(const QString &objectId) const;
+    void selectOnly(int index);
+    void toggleSelection(int index);
+    void selectGroupOf(int index);
+    bool selectionContainsId(const QString &id) const;
+    QRectF selectionBounds();
+    QPointF snappedMoveDelta(const QRectF &proposed, const QSet<int> &moving);
+    void reindexSelected();
+    int primaryIndex() const;
     void paintRouteHud(QPainter &painter);
 
     QPointF viewportSize() const;
@@ -168,8 +199,12 @@ private:
     QHash<QString, SourceDoc> m_docs;
     QHash<QString, QImage> m_images;
     QHash<QString, QImage> m_pageImages;
+    QHash<QString, QImage> m_grayImages;
+    QHash<QString, QImage> m_grayPageImages;
     QList<QString> m_pageLru;
     QSet<QString> m_pendingPages;
+    QSet<QString> m_selectionIds; // multi-selection; m_selected is the primary
+    QHash<int, QPointF> m_dragStartPositions;
 
     // Mouse interaction.
     enum class Drag { None, Pan, MoveObject, ResizeObject };

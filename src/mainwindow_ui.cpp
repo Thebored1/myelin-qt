@@ -292,8 +292,12 @@ void MainWindow::buildUi()
         return b;
     };
     auto *addTextButton = canvasButton(tr("+ Text"), tr("Add a placed text block"));
+    auto *addLabelButton = canvasButton(tr("+ Label"), tr("Add a numbered callout label"));
+    auto *addShapeButton = canvasButton(tr("+ Shape"), tr("Add an editable vector shape or connector"));
+    auto *addVisualButton = canvasButton(tr("+ Visual"), tr("Add a structured visual object (data + recipe)"));
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
+    auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
     m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
     m_canvasDeleteButton = canvasButton(tr("Delete"), tr("Delete the selected object"));
     m_canvasLinkButton = canvasButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
@@ -303,7 +307,11 @@ void MainWindow::buildUi()
     m_canvasModeButton = canvasButton(tr("Read"), tr("Switch between composing and directed reading"));
     m_canvasModeButton->setCheckable(true);
     canvasHeader->addWidget(addTextButton);
+    canvasHeader->addWidget(addLabelButton);
+    canvasHeader->addWidget(addShapeButton);
+    canvasHeader->addWidget(addVisualButton);
     canvasHeader->addWidget(addSourceButton);
+    canvasHeader->addWidget(composeButton);
     canvasHeader->addWidget(m_canvasEditButton);
     canvasHeader->addWidget(m_canvasDeleteButton);
     canvasHeader->addWidget(m_canvasLinkButton);
@@ -363,6 +371,78 @@ void MainWindow::buildUi()
     connect(addTextButton, &QPushButton::clicked, this, [this] {
         m_canvas->addTextObject();
         m_canvas->setFocus();
+    });
+    connect(addLabelButton, &QPushButton::clicked, this, [this] {
+        m_canvas->addLabelObject();
+        m_canvas->setFocus();
+    });
+    auto *shapeMenu = new QMenu(addShapeButton);
+    const QVector<QPair<QString, QString>> shapes{
+        {tr("Rectangle"), QStringLiteral("rect")},
+        {tr("Ellipse"), QStringLiteral("ellipse")},
+        {tr("Frame"), QStringLiteral("frame")},
+        {tr("Line"), QStringLiteral("line")},
+        {tr("Arrow"), QStringLiteral("arrow")},
+        {tr("Polygon"), QStringLiteral("polygon")},
+        {tr("Connector"), QStringLiteral("connector")},
+    };
+    for (const auto &[label, shape] : shapes) {
+        shapeMenu->addAction(label, this, [this, shape] {
+            m_canvas->addShapeObject(shape);
+            m_canvas->setFocus();
+        });
+    }
+    connect(addShapeButton, &QPushButton::clicked, this, [addShapeButton, shapeMenu] {
+        shapeMenu->popup(addShapeButton->mapToGlobal(QPoint(0, addShapeButton->height())));
+    });
+    auto *visualMenu = new QMenu(addVisualButton);
+    const QVector<QPair<QString, QString>> visuals{
+        {tr("Timeline"), QStringLiteral("timeline")},
+        {tr("Matrix"), QStringLiteral("matrix")},
+        {tr("Radar chart"), QStringLiteral("radar")},
+        {tr("Map"), QStringLiteral("map")},
+        {tr("Relational diagram"), QStringLiteral("relations")},
+    };
+    for (const auto &[label, kind] : visuals) {
+        visualMenu->addAction(label, this, [this, kind] {
+            m_canvas->addVisualObject(kind);
+            m_canvas->setFocus();
+        });
+    }
+    connect(addVisualButton, &QPushButton::clicked, this, [addVisualButton, visualMenu] {
+        visualMenu->popup(addVisualButton->mapToGlobal(QPoint(0, addVisualButton->height())));
+    });
+    auto *composeMenu = new QMenu(composeButton);
+    composeMenu->addAction(tr("Group"), this, [this] { m_canvas->groupSelection(); });
+    composeMenu->addAction(tr("Ungroup"), this, [this] { m_canvas->ungroupSelection(); });
+    composeMenu->addSeparator();
+    QMenu *alignMenu = composeMenu->addMenu(tr("Align"));
+    const QVector<QPair<QString, int>> alignModes{
+        {tr("Left"), 0}, {tr("Center"), 1}, {tr("Right"), 2},
+        {tr("Top"), 3}, {tr("Middle"), 4}, {tr("Bottom"), 5}};
+    for (const auto &[label, mode] : alignModes) {
+        alignMenu->addAction(label, this, [this, mode] { m_canvas->alignSelection(mode); });
+    }
+    QMenu *distributeMenu = composeMenu->addMenu(tr("Distribute"));
+    distributeMenu->addAction(tr("Horizontally"), this,
+                              [this] { m_canvas->distributeSelection(0); });
+    distributeMenu->addAction(tr("Vertically"), this,
+                              [this] { m_canvas->distributeSelection(1); });
+    QMenu *orderMenu = composeMenu->addMenu(tr("Order"));
+    orderMenu->addAction(tr("Bring to Front"), this, [this] { m_canvas->bringToFront(); });
+    orderMenu->addAction(tr("Bring Forward"), this, [this] { m_canvas->bringForward(); });
+    orderMenu->addAction(tr("Send Backward"), this, [this] { m_canvas->sendBackward(); });
+    orderMenu->addAction(tr("Send to Back"), this, [this] { m_canvas->sendToBack(); });
+    QMenu *maskMenu = composeMenu->addMenu(tr("Mask"));
+    for (const auto &[label, mask] : QVector<QPair<QString, QString>>{
+             {tr("None"), QStringLiteral("none")},
+             {tr("Rectangle"), QStringLiteral("rect")},
+             {tr("Ellipse"), QStringLiteral("ellipse")},
+             {tr("Polygon"), QStringLiteral("polygon")}}) {
+        maskMenu->addAction(label, this, [this, mask] { m_canvas->applyMaskToSelection(mask); });
+    }
+    connect(composeButton, &QPushButton::clicked, this, [composeButton, composeMenu] {
+        composeMenu->popup(composeButton->mapToGlobal(QPoint(0, composeButton->height())));
     });
     connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
     connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);

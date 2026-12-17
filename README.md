@@ -82,6 +82,19 @@ for the selected object. In Read mode, clicking a linked object frames that exac
 (observation + decision), highlights the relation, and pauses the route; returning to
 the route keeps the reader's place. Deleting an object removes links that referenced it.
 
+**Editable visual composition, not a flattened image.** The canvas is a composition
+tool with a deliberately small set of primitives: live source windows with crop
+rectangles and rectangular/elliptical/polygon masks; vector frames, fills, rectangles,
+ellipses, lines, arrows, polygon shapes and anchored connectors; real text and
+numbered callout labels; opacity and grayscale treatment; editable groups with
+layering, alignment, distribution and snapping. **+ Visual** adds structured objects
+(timeline, matrix, radar chart, map, relational diagram) that render from editable
+`data` + `recipe` JSON — they are never arbitrary drawing surfaces or flattened crops.
+Nothing created on the canvas turns into a PNG placed back on the canvas: a plate
+remains a group of details (source identity + region + transformation), labels (real
+text), shapes (vector geometry), visuals (data + recipe) and groups (objects +
+relationships). Flattening belongs to export only.
+
 Canvas JSON lives under `AppDataLocation/canvases/<id>.json`, with private source copies
 in `canvases/<id>/sources/`. Home lists canvases alongside notes and documents, and
 deleting a canvas removes its copies.
