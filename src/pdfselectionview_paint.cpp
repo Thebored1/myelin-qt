@@ -34,6 +34,13 @@ void PdfSelectionView::paintSelection(QPainter &painter, int page,
                                       const QPdfSelection &selection,
                                       const QColor &color) const
 {
+    paintSelectionBounds(painter, page, selection.bounds(), color);
+}
+
+void PdfSelectionView::paintSelectionBounds(QPainter &painter, int page,
+                                            const QList<QPolygonF> &bounds,
+                                            const QColor &color) const
+{
     const QRectF rect = pageRect(page);
     const QSizeF points = document()->pagePointSize(page);
     if (rect.isEmpty() || points.isEmpty()) {
@@ -48,8 +55,8 @@ void PdfSelectionView::paintSelection(QPainter &painter, int page,
     // where boxes overlap under Multiply. Merge each text line into a single
     // band first, like the export's quote rectangles.
     QVector<QRectF> glyphs;
-    glyphs.reserve(selection.bounds().size());
-    for (const QPolygonF &polygon : selection.bounds()) {
+    glyphs.reserve(bounds.size());
+    for (const QPolygonF &polygon : bounds) {
         const QRectF box = polygon.boundingRect();
         if (!box.isEmpty()) glyphs.append(box);
     }
@@ -284,7 +291,11 @@ void PdfSelectionView::paintEvent(QPaintEvent *event)
     if (m_highlightPage >= 0 && m_highlight && m_highlight->isValid()) {
         paintSelection(painter, m_highlightPage, *m_highlight, m_highlightColor);
     }
-    if (hasSelection()) {
+    if (m_selectionPreview && m_previewPage >= 0 && !m_previewBounds.isEmpty()) {
+        QColor color = palette().color(QPalette::Highlight);
+        color.setAlpha(110);
+        paintSelectionBounds(painter, m_previewPage, m_previewBounds, color);
+    } else if (hasSelection()) {
         QColor color = palette().color(QPalette::Highlight);
         color.setAlpha(110);
         paintSelection(painter, m_selectionPage, *m_selection, color);

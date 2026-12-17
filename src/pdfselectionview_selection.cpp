@@ -34,6 +34,9 @@ void PdfSelectionView::clearSelection()
 {
     m_selectionPage = -1;
     m_selection.reset();
+    m_selectionPreview = false;
+    m_previewBounds.clear();
+    m_previewPage = -1;
     viewport()->update();
 }
 
@@ -115,11 +118,35 @@ void PdfSelectionView::selectSpan(int page, int start, int length)
     }
     m_selectionPage = page;
     m_selection = *selection;
+    m_selectionPreview = false;
+    m_previewBounds.clear();
+    m_previewPage = -1;
     m_dragging = false;
     viewport()->update();
     notify();
 }
 
+
+QList<QPolygonF> PdfSelectionView::previewBoundsForRange(int page, int start, int end) const
+{
+    QList<QPolygonF> polygons;
+    if (!document() || page < 0 || page >= document()->pageCount()) return polygons;
+    const PageChars *chars = pageChars(page);
+    if (!chars || chars->text.isEmpty()) return polygons;
+    const int size = int(chars->text.size());
+    start = qBound(0, start, size);
+    end = qBound(start, end, size);
+    if (end <= start) return polygons;
+    for (int i = 0; i < chars->boxes.size(); ++i) {
+        const int index = i < chars->index.size() ? chars->index.at(i) : -1;
+        if (index < start || index >= end) continue;
+        const QRectF &box = chars->boxes.at(i);
+        QPolygonF polygon;
+        polygon << box.topLeft() << box.topRight() << box.bottomRight() << box.bottomLeft();
+        polygons.append(polygon);
+    }
+    return polygons;
+}
 
 void PdfSelectionView::updateSelection(QPointF to)
 {
@@ -129,6 +156,33 @@ void PdfSelectionView::updateSelection(QPointF to)
     const QPointF start = toPagePoint(m_press, m_selectionPage);
     const QPointF end = toPagePoint(to, m_selectionPage);
     m_selection = document()->getSelection(m_selectionPage, start, end);
+    m_selectionPreview = false;
+    m_previewBounds.clear();
+    m_previewPage = -1;
+    viewport()->update();
+}
+
+void PdfSelectionView::updateSelectionPreview(QPointF to)
+{
+    if (m_selectionPage < 0) return;
+    const QPointF startPoint = toPagePoint(m_press, m_selectionPage);
+    const QPointF endPoint = toPagePoint(to, m_selectionPage);
+    const int a = charAt(m_selectionPage, startPoint);
+    const int b = charAt(m_selectionPage, endPoint);
+    if (a < 0 || b < 0) {
+        updateSelection(to); // pdfium geometry unavailable: exact fallback
+        return;
+    }
+    const int lo = qMin(a, b);
+    const int hi = qMax(a, b) + 1;
+    const QList<QPolygonF> bounds = previewBoundsForRange(m_selectionPage, lo, hi);
+    if (bounds.isEmpty()) {
+        updateSelection(to);
+        return;
+    }
+    m_previewPage = m_selectionPage;
+    m_previewBounds = bounds;
+    m_selectionPreview = true;
     viewport()->update();
 }
 
@@ -145,6 +199,9 @@ void PdfSelectionView::selectSpanAtIndex(int page, int start, int end)
     }
     m_selectionPage = page;
     m_selection = document()->getSelectionAtIndex(page, start, end - start);
+    m_selectionPreview = false;
+    m_previewBounds.clear();
+    m_previewPage = -1;
     m_dragging = false;
     viewport()->update();
     if (hasSelection()) {

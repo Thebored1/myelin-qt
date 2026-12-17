@@ -176,6 +176,7 @@ const PdfSelectionView::PageChars *PdfSelectionView::pageChars(int page) const
         return nullptr;
     }
     const QString qtText = document()->getAllText(page).text();
+    chars.text = qtText;
     QMutexLocker lock(&Pdfium::mutex());
     if (!m_pdfiumDoc) {
         m_pdfiumDoc = pdf->LoadDocument(QFile::encodeName(m_sourcePath).constData(), nullptr);

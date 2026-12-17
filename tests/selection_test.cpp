@@ -195,6 +195,22 @@ int main(int argc, char **argv)
     check(view.hasSelection() && view.selectedText().size() > 5,
           "shift-click extends the page selection");
 
+    // Drag selection: the live preview comes from cached pdfium boxes and
+    // the exact QtPdf selection is committed once on release.
+    {
+        const QPointF from = viewportPoint(view, 0, QPointF(55, 80));
+        const QPointF to = viewportPoint(view, 0, QPointF(190, 80));
+        mouse(view, QEvent::MouseButtonPress, from);
+        mouse(view, QEvent::MouseMove, to);
+        QApplication::processEvents();
+        check(!view.viewport()->grab().isNull(), "drag preview paints");
+        mouse(view, QEvent::MouseButtonRelease, to);
+        check(view.hasSelection()
+                  && view.selectedText().startsWith(QStringLiteral("First"))
+                  && view.selectedText().contains(QStringLiteral("line")),
+              "PDF drag commits the exact QtPdf selection on release");
+    }
+
     // Triple-click asks the block callback for the paragraph, exactly like
     // LiquidView's triple-click.
     bool asked = false;

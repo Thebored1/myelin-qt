@@ -12,6 +12,9 @@
 #include <QPdfSelection>
 #include <QVector>
 
+#include <QList>
+#include <QPolygonF>
+
 #include <functional>
 #include <optional>
 
@@ -156,6 +159,8 @@ private:
     QPointF toPagePoint(QPointF viewPoint, int page) const;
     bool pressInsideCurrentSpan(QPointF viewPoint) const;
     void updateSelection(QPointF to);
+    void updateSelectionPreview(QPointF to);
+    QList<QPolygonF> previewBoundsForRange(int page, int start, int end) const;
     void selectSpanAtIndex(int page, int start, int end);
     void selectAllOnPage();
     void zoomBy(qreal factor);
@@ -179,11 +184,14 @@ private:
     {
         QVector<QRectF> boxes;
         QVector<int> index; // QtPdf character index per box
+        QString text;       // QtPdf page text (offset authority)
     };
     const PageChars *pageChars(int page) const;
     int charAt(int page, QPointF pagePoint) const; // -1 = nothing near
     void paintSelection(QPainter &painter, int page, const QPdfSelection &selection,
                         const QColor &color) const;
+    void paintSelectionBounds(QPainter &painter, int page, const QList<QPolygonF> &bounds,
+                              const QColor &color) const;
     void copySelection() const;
     void notify();
 
@@ -201,6 +209,9 @@ private:
     QPointF m_press;
     int m_selectionPage = -1;
     std::optional<QPdfSelection> m_selection;
+    bool m_selectionPreview = false;
+    int m_previewPage = -1;
+    QList<QPolygonF> m_previewBounds;
     int m_highlightPage = -1;
     std::optional<QPdfSelection> m_highlight;
     QColor m_highlightColor;

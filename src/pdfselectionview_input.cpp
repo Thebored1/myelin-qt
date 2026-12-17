@@ -292,7 +292,7 @@ void PdfSelectionView::mouseMoveEvent(QMouseEvent *event)
             QMetaObject::invokeMethod(this, [this] {
                 m_selectionQueued = false;
                 if (m_dragging) {
-                    updateSelection(m_queuedPoint);
+                    updateSelectionPreview(m_queuedPoint);
                 }
             }, Qt::QueuedConnection);
         }
@@ -326,7 +326,17 @@ void PdfSelectionView::updateWordSelection(QPointF to)
     }
     m_wordSelStart = start;
     m_wordSelEnd = end;
-    m_selection = document()->getSelectionAtIndex(m_selectionPage, start, end - start);
+    const QList<QPolygonF> bounds = previewBoundsForRange(m_selectionPage, start, end);
+    if (!bounds.isEmpty()) {
+        m_previewPage = m_selectionPage;
+        m_previewBounds = bounds;
+        m_selectionPreview = true;
+    } else {
+        m_selection = document()->getSelectionAtIndex(m_selectionPage, start, end - start);
+        m_selectionPreview = false;
+        m_previewBounds.clear();
+        m_previewPage = -1;
+    }
     viewport()->update();
 }
 
@@ -372,6 +382,15 @@ void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
     }
     if (event->button() == Qt::LeftButton && m_wordDrag) {
         m_wordDrag = false;
+        if (m_selectionPreview && m_selectionPage >= 0
+            && m_wordSelEnd > m_wordSelStart) {
+            m_selection = document()->getSelectionAtIndex(
+                m_selectionPage, m_wordSelStart, m_wordSelEnd - m_wordSelStart);
+            m_selectionPreview = false;
+            m_previewBounds.clear();
+            m_previewPage = -1;
+            viewport()->update();
+        }
         if (hasSelection()) {
             notify();
         }
@@ -451,6 +470,9 @@ void PdfSelectionView::mouseDoubleClickEvent(QMouseEvent *event)
     }
     m_selectionPage = page;
     m_selection = document()->getSelectionAtIndex(page, start, end - start);
+    m_selectionPreview = false;
+    m_previewBounds.clear();
+    m_previewPage = -1;
     m_dragging = false;
     m_lastDoubleClick = QDateTime::currentMSecsSinceEpoch();
     // Keep the button held and drag: the selection grows word by word.
