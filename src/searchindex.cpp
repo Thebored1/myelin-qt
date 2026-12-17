@@ -21,6 +21,9 @@ namespace {
 const char *kSchema = R"SQL(
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
+PRAGMA temp_store = MEMORY;
+PRAGMA mmap_size = 67108864;
+PRAGMA cache_size = -16384;
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     note_id UNINDEXED, title, body,
     tokenize = 'unicode61 remove_diacritics 2', prefix = '2 3');
