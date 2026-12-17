@@ -1,8 +1,23 @@
 #include "canvaswidget.h"
 
 #include "canvaswidget_p.h"
+#include "historystore.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
 
 using namespace CanvasDetail;
+
+namespace {
+
+QByteArray canvasSnapshotBytes(const CanvasWork &canvas)
+{
+    QJsonObject object = canvas.toJson();
+    object.remove(QStringLiteral("modified"));
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+} // namespace
 
 CanvasWidget::HistoryEntry CanvasWidget::currentHistoryEntry() const
 {
@@ -30,9 +45,67 @@ void CanvasWidget::pushHistoryState(const HistoryEntry &entry)
     emit historyChanged();
 }
 
-void CanvasWidget::pushUndoSnapshot()
+void CanvasWidget::setHistoryStore(HistoryStore *store)
 {
+    if (m_history == store) return;
+    if (m_history) disconnect(m_history, nullptr, this, nullptr);
+    m_history = store;
+    if (m_history) {
+        connect(m_history, &HistoryStore::changed, this, &CanvasWidget::historyChanged);
+        connect(m_history, &HistoryStore::changed, this, [this] { update(); });
+    }
+    emit historyChanged();
+}
+
+void CanvasWidget::pushUndoSnapshot(const QString &summary)
+{
+    if (m_history) {
+        if (m_canvas.id.isEmpty()) return;
+        if (m_pendingHistory && m_pendingHistorySummary != summary) {
+            flushPendingHistory();
+        }
+        m_pendingHistory = true;
+        m_pendingHistorySummary = summary;
+        emit historyChanged();
+        return;
+    }
     pushHistoryState(currentHistoryEntry());
+}
+
+void CanvasWidget::flushPendingHistory()
+{
+    if (!m_history || !m_pendingHistory) return;
+    const QString summary = m_pendingHistorySummary;
+    m_pendingHistory = false;
+    m_pendingHistorySummary.clear();
+    if (m_canvas.id.isEmpty()) return;
+    m_history->record(QStringLiteral("canvas"), m_canvas.id, canvasSnapshotBytes(m_canvas),
+                      summary);
+    emit historyChanged();
+}
+
+void CanvasWidget::flushHistory()
+{
+    flushPendingHistory();
+}
+
+bool CanvasWidget::canUndo() const
+{
+    if (m_history) {
+        if (m_canvas.id.isEmpty()) return false;
+        if (m_pendingHistory) return true;
+        return m_history->canUndo(QStringLiteral("canvas"), m_canvas.id);
+    }
+    return !m_undoHistory.isEmpty();
+}
+
+bool CanvasWidget::canRedo() const
+{
+    if (m_history) {
+        if (m_canvas.id.isEmpty() || m_pendingHistory) return false;
+        return m_history->canRedo(QStringLiteral("canvas"), m_canvas.id);
+    }
+    return !m_redoHistory.isEmpty();
 }
 
 void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
@@ -44,6 +117,7 @@ void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
     m_dragStartPositions.clear();
     m_textCaches.clear();
     m_focusedLinkObject.clear();
+    rebuildSpatialIndex();
     m_selected = -1;
     m_selectionIds.clear();
     for (const QString &id : entry.selection) {
@@ -53,7 +127,6 @@ void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
     if (m_selected < 0 && !m_selectionIds.isEmpty()) {
         m_selected = selectionIndices().value(0, -1);
     }
-    rebuildSpatialIndex();
     recomputeContentHeight();
     m_routePos = m_canvas.views.isEmpty() ? 0
         : qBound<qreal>(0, m_routePos, qreal(m_canvas.views.size() - 1));
@@ -62,11 +135,50 @@ void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
     }
     emit selectionChanged();
     emit viewsChanged();
+    emit historyRestored();
     update();
+}
+
+void CanvasWidget::restoreFromCanvasBytes(const QByteArray &bytes)
+{
+    HistoryEntry entry;
+    entry.canvas = CanvasWork::fromJson(QJsonDocument::fromJson(bytes).object());
+    for (const QString &id : std::as_const(m_selectionIds)) {
+        for (const CanvasObject &object : entry.canvas.objects) {
+            if (object.id == id) {
+                entry.selection.append(id);
+                break;
+            }
+        }
+    }
+    if (m_selected >= 0 && m_selected < m_canvas.objects.size()) {
+        const QString primaryId = m_canvas.objects.at(m_selected).id;
+        for (const CanvasObject &object : entry.canvas.objects) {
+            if (object.id == primaryId) {
+                entry.primaryId = primaryId;
+                break;
+            }
+        }
+    }
+    restoreHistoryEntry(entry);
 }
 
 void CanvasWidget::undo()
 {
+    if (m_history) {
+        if (m_canvas.id.isEmpty()) return;
+        flushPendingHistory();
+        qint64 newId = 0;
+        if (!m_history->undo(QStringLiteral("canvas"), m_canvas.id, &newId)) return;
+        const HistoryStore::Revision rev = m_history->revision(
+            QStringLiteral("canvas"), m_canvas.id, newId);
+        const QByteArray bytes = m_history->snapshot(rev);
+        if (bytes.isEmpty()) return;
+        restoreFromCanvasBytes(bytes);
+        emit historyChanged();
+        emit edited();
+        return;
+    }
     if (m_undoHistory.isEmpty()) return;
     const HistoryEntry current = currentHistoryEntry();
     const HistoryEntry previous = m_undoHistory.takeLast();
@@ -79,6 +191,20 @@ void CanvasWidget::undo()
 
 void CanvasWidget::redo()
 {
+    if (m_history) {
+        if (m_canvas.id.isEmpty()) return;
+        flushPendingHistory();
+        qint64 newId = 0;
+        if (!m_history->redo(QStringLiteral("canvas"), m_canvas.id, &newId)) return;
+        const HistoryStore::Revision rev = m_history->revision(
+            QStringLiteral("canvas"), m_canvas.id, newId);
+        const QByteArray bytes = m_history->snapshot(rev);
+        if (bytes.isEmpty()) return;
+        restoreFromCanvasBytes(bytes);
+        emit historyChanged();
+        emit edited();
+        return;
+    }
     if (m_redoHistory.isEmpty()) return;
     const HistoryEntry current = currentHistoryEntry();
     HistoryEntry next = m_redoHistory.takeLast();
@@ -87,4 +213,34 @@ void CanvasWidget::redo()
     restoreHistoryEntry(next);
     emit historyChanged();
     emit edited();
+}
+
+bool CanvasWidget::restoreHistoryRevision(qint64 revisionId)
+{
+    if (!m_history || m_canvas.id.isEmpty()) return false;
+    flushPendingHistory();
+    const qint64 newId = m_history->restore(QStringLiteral("canvas"), m_canvas.id, revisionId);
+    if (newId <= 0) return false;
+    const HistoryStore::Revision rev = m_history->revision(
+        QStringLiteral("canvas"), m_canvas.id, newId);
+    const QByteArray bytes = m_history->snapshot(rev);
+    if (bytes.isEmpty()) return false;
+    restoreFromCanvasBytes(bytes);
+    emit historyChanged();
+    emit edited();
+    return true;
+}
+
+void CanvasWidget::setTitle(const QString &title)
+{
+    if (m_canvas.title == title) return;
+    m_canvas.title = title;
+    if (m_history) {
+        if (m_pendingHistory && m_pendingHistorySummary != QLatin1String("Rename canvas")) {
+            flushPendingHistory();
+        }
+        m_pendingHistory = true;
+        m_pendingHistorySummary = QStringLiteral("Rename canvas");
+        emit historyChanged();
+    }
 }

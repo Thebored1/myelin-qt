@@ -278,7 +278,14 @@ void SourcePane::buildUi()
     m_liquidButton->setCheckable(true);
     m_liquidButton->setCursor(Qt::PointingHandCursor);
     m_liquidButton->setToolTip(tr("Reflow this source into a reading column"));
+    m_historyButton = new QPushButton(tr("History"), this);
+    m_historyButton->setObjectName(QStringLiteral("Ghost"));
+    m_historyButton->setCursor(Qt::PointingHandCursor);
+    m_historyButton->setToolTip(tr("View, restore or delete PDF marks history"));
+    m_historyButton->setFocusPolicy(Qt::NoFocus);
+    m_historyButton->setEnabled(false);
     buttons->addWidget(m_liquidButton);
+    buttons->addWidget(m_historyButton);
     buttons->addWidget(m_addButton);
     buttons->addWidget(m_removeButton);
 
@@ -482,6 +489,7 @@ void SourcePane::buildUi()
     connect(m_pinButton, &QPushButton::clicked, this, &SourcePane::pinQuote);
     connect(m_dock, &SourceDock::clicked, this, &SourcePane::select);
     connect(m_liquidButton, &QPushButton::toggled, this, &SourcePane::setLiquidMode);
+    connect(m_historyButton, &QPushButton::clicked, this, &SourcePane::openHistory);
     connect(m_liquidView, &LiquidView::pinRequested, this, &SourcePane::pinQuote);
     connect(m_liquidView, &LiquidView::transientCleared, this, [this] {
         m_paragraphHighlightActive = false;

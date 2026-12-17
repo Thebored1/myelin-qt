@@ -1,6 +1,9 @@
 #include "sourcepane.h"
 #include "sourcedock.h"
 
+#include "historydialog.h"
+#include "historystore.h"
+
 #include <QApplication>
 #include <QClipboard>
 #include <QPdfBookmarkModel>
@@ -112,6 +115,36 @@ void SourcePane::updateMarkButtons()
     if (m_undoButton) m_undoButton->setEnabled(m_pdfView->canUndo());
     if (m_redoButton) m_redoButton->setEnabled(m_pdfView->canRedo());
     if (m_deleteMarkButton) m_deleteMarkButton->setEnabled(m_pdfView->hasSelectedMark());
+    if (m_historyButton) {
+        m_historyButton->setEnabled(m_history != nullptr && m_pdfDocument != nullptr
+                                    && !m_markSha.isEmpty());
+    }
+}
+
+void SourcePane::setHistoryStore(HistoryStore *store)
+{
+    m_history = store;
+    m_pdfView->setHistoryStore(store);
+    if (store) {
+        connect(store, &HistoryStore::changed, this, &SourcePane::updateMarkButtons);
+    }
+    updateMarkButtons();
+}
+
+void SourcePane::openHistory()
+{
+    if (!m_history || !m_pdfDocument || m_markSha.isEmpty()
+        || m_index < 0 || m_index >= m_paths.size()) {
+        return;
+    }
+    m_pdfView->flushHistory();
+    const QString title = QFileInfo(m_paths.at(m_index)).fileName();
+    HistoryDialog dialog(m_history, QStringLiteral("marks"),
+                         QString::fromLatin1(m_markSha.toHex()), title,
+                         [this](qint64 id) { return m_pdfView->restoreHistoryRevision(id); },
+                         this);
+    dialog.exec();
+    updateMarkButtons();
 }
 
 

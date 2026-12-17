@@ -14,6 +14,7 @@
 #include "sourceblock.h"
 #include "sourcemark.h"
 
+class HistoryStore;
 class LiquidView;
 class SourceDock;
 class QLabel;
@@ -65,6 +66,8 @@ public:
     void setReferencedAnchors(const QVector<bool> &referenced);
     // Turns a picked file into the note's private copy (empty = failed).
     void setImporter(std::function<QString(const QString &)> importer);
+    void setHistoryStore(HistoryStore *store);
+    void openHistory();
     void showAnchor(const Anchor &anchor, AnchorStatus status, int matchCount);
     // Highlight a semantic-search paragraph (page-local offsets) and scroll
     // to it. Used by the "find the paragraph I remember" palette. The
@@ -251,6 +254,8 @@ private:
     void updatePageLabel();
     void updateMarkButtons();
     QPushButton *m_liquidButton = nullptr;
+    QPushButton *m_historyButton = nullptr;
+    HistoryStore *m_history = nullptr;
     bool m_liquidMode = false;
     QString m_blockPath;
     QString m_blockRequestedPath;

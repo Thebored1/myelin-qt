@@ -18,6 +18,7 @@ class NoteStore;
 class DocumentStore;
 class CanvasStore;
 class CanvasWidget;
+class HistoryStore;
 class SourcePane;
 class PaperFetcher;
 class SearchIndex;
@@ -74,6 +75,12 @@ private slots:
     void openSearchForCursor();
     void previewParagraph(const ParagraphHit &hit);
     void insertCitation(const ParagraphHit &hit);
+    void noteUndo();
+    void noteRedo();
+    void openNoteHistory();
+    void openCanvasHistory();
+    void onHistoryLarge(qint64 bytes, qint64 limit);
+    void flushNoteHistory();
     // Anchors pinned before blocks existed get their block ID written once,
     // when the block worker finds a block whose text at the span is the quote.
     void requestBlockAssignments(const QByteArray &onlySha = {});
@@ -138,6 +145,9 @@ private:
     void saveSourcePaneWidth();
     QString currentWorkKey() const;
     void saveUiState();
+    void ensureNoteHistoryCurrent(const QString &summary = {});
+    void initializeNoteHistory(const Note &note);
+    void applyNoteHistoryRevision(qint64 revisionId);
 
     NoteStore *m_store = nullptr;
     DocumentStore *m_documents = nullptr;
@@ -197,6 +207,12 @@ private:
     QTimer *m_filterTimer = nullptr;
     QSplitter *m_splitter = nullptr;
     QTimer *m_uiStateTimer = nullptr;
+    QTimer *m_historyTimer = nullptr;
+    HistoryStore *m_history = nullptr;
+    QString m_pendingHistoryNoteId;
+    QString m_pendingHistorySummary;
+    bool m_applyingHistory = false;
+    bool m_historyNoticeShown = false;
     int m_sourcePaneWidth = 440;
     bool m_useGpuModel = true;
     QString m_currentId;

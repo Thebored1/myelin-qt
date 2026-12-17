@@ -44,6 +44,7 @@ qt_add_library(myelin-core STATIC
     src/mainwindow_sources.cpp
     src/mainwindow_ui.cpp
     src/mainwindow_worklist.cpp
+    src/mainwindow_history.cpp
     src/anchor.h
     src/anchor.cpp
     src/markdowneditor.h
@@ -94,6 +95,7 @@ qt_add_library(myelin-core STATIC
     src/pdfselectionview_input.cpp
     src/pdfselectionview_paint.cpp
     src/pdfselectionview_selection.cpp
+    src/pdfselectionview_history.cpp
     src/sourcemark.h
     src/sourcemark.cpp
     src/modelmanifest.h
@@ -122,6 +124,10 @@ qt_add_library(myelin-core STATIC
     src/liquidview_selection.cpp
     src/theme.h
     src/theme.cpp
+    src/historystore.h
+    src/historystore.cpp
+    src/historydialog.h
+    src/historydialog.cpp
     src/activitybar.h
     src/sourcedock.h
     src/sourcedock.cpp

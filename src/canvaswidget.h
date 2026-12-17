@@ -14,6 +14,7 @@
 
 #include <memory>
 
+class HistoryStore;
 class QPdfDocument;
 class QPdfPageRenderer;
 class QTextLayout;
@@ -62,10 +63,15 @@ public:
     int nextCalloutNumber() const;
 
     // Undo/redo covers every canvas edit (objects, links, groups, views).
-    bool canUndo() const { return !m_undoHistory.isEmpty(); }
-    bool canRedo() const { return !m_redoHistory.isEmpty(); }
+    // When a HistoryStore is attached, history persists across restarts.
+    void setHistoryStore(HistoryStore *store);
+    void flushHistory();
+    bool restoreHistoryRevision(qint64 revisionId);
+    bool canUndo() const;
+    bool canRedo() const;
     void undo();
     void redo();
+    void setTitle(const QString &title);
 
     // Source metadata for the inspector/follower.
     QSizeF sourceExtent(const QString &path, int page); // PDF points / image pixels
@@ -105,6 +111,7 @@ signals:
     void exploringChanged(bool exploring);
     void statusMessage(const QString &message);
     void historyChanged();
+    void historyRestored();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -185,10 +192,15 @@ private:
     };
     HistoryEntry currentHistoryEntry() const;
     void pushHistoryState(const HistoryEntry &entry);
-    void pushUndoSnapshot();
+    void pushUndoSnapshot(const QString &summary = QStringLiteral("Canvas edit"));
     void restoreHistoryEntry(const HistoryEntry &entry);
+    void restoreFromCanvasBytes(const QByteArray &bytes);
+    void flushPendingHistory();
     HistoryEntry m_dragBefore;
     bool m_dragChanged = false;
+    HistoryStore *m_history = nullptr;
+    QString m_pendingHistorySummary;
+    bool m_pendingHistory = false;
 
     QPointF viewportSize() const;
     qreal currentScale() const;

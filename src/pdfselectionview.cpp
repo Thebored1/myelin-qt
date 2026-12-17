@@ -1,5 +1,6 @@
 #include "pdfselectionview.h"
 #include "theme.h"
+#include "historystore.h"
 #include "pdfiumlib.h"
 #include "sourceblock.h"
 
@@ -162,7 +163,10 @@ void PdfSelectionView::setMarkWidth(qreal width)
 void PdfSelectionView::setDocumentSha(const QByteArray &sha)
 {
     if (m_docSha == sha) return;
+    if (m_history && !m_docSha.isEmpty()) flushPendingMarksHistory();
     m_docSha = sha;
+    m_pendingHistory = false;
+    m_pendingHistorySummary.clear();
     m_selectionCacheKey = QString::fromLatin1(sha.toHex());
     m_annotations.clear();
     m_annotationsByPage.clear();
@@ -180,15 +184,32 @@ void PdfSelectionView::setAnnotations(const QVector<SourceMark> &marks)
     }
     m_undo.clear();
     m_redo.clear();
+    m_pendingHistory = false;
+    m_pendingHistorySummary.clear();
     m_selectedMark = -1;
     rebuildAnnotationIndex();
+    if (m_history && !m_docSha.isEmpty()) {
+        const QString scope = QString::fromLatin1(m_docSha.toHex());
+        const QByteArray live = marksSnapshotJson().toUtf8();
+        if (!m_history->hasAny(QStringLiteral("marks"), scope)) {
+            m_history->record(QStringLiteral("marks"), scope, live, QStringLiteral("Initial marks"));
+        } else {
+            const QByteArray current = m_history->currentSnapshot(QStringLiteral("marks"), scope);
+            if (current.isEmpty()) {
+                m_history->record(QStringLiteral("marks"), scope, live, QStringLiteral("Opened marks"));
+            } else if (current != live) {
+                m_history->record(QStringLiteral("marks"), scope, live,
+                                  QStringLiteral("Recovered mark state"));
+            }
+        }
+    }
     viewport()->update();
 }
 
 void PdfSelectionView::addAnnotation(const SourceMark &mark)
 {
     if (!mark.isValid()) return;
-    pushAnnotationHistory();
+    pushAnnotationHistory(QStringLiteral("Add mark"));
     m_annotations.append(mark);
     m_selectedMark = int(m_annotations.size()) - 1;
     commitAnnotations();

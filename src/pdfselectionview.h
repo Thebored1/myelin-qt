@@ -15,6 +15,8 @@
 #include <functional>
 #include <optional>
 
+class HistoryStore;
+
 // QPdfView renders pages but has no text selection. This adds it: drag to
 // select (live highlight), double-click for a word, triple-click for the
 // block/paragraph, shift-click to extend, Ctrl+A for the page, Ctrl+C and
@@ -82,8 +84,14 @@ public:
     void deleteSelectedMark();
     void setSelectedMarkColor(const QColor &color);
     void setSelectedMarkWidth(qreal width);
-    bool canUndo() const { return !m_undo.isEmpty(); }
-    bool canRedo() const { return !m_redo.isEmpty(); }
+    // Undo/redo covers marks. With a HistoryStore attached the revision log
+    // is persisted per document SHA across restarts.
+    void setHistoryStore(HistoryStore *store);
+    void flushHistory();
+    bool restoreHistoryRevision(qint64 revisionId);
+    bool hasHistory() const;
+    bool canUndo() const;
+    bool canRedo() const;
     void undo();
     void redo();
 
@@ -155,7 +163,10 @@ private:
     QTransform pageTransform(int page) const;
     int annotationAt(int page, QPointF pagePoint) const;
     int handleAt(const SourceMark &mark, QPointF pagePoint) const;
-    void pushAnnotationHistory();
+    void pushAnnotationHistory(const QString &summary = QStringLiteral("Mark edit"));
+    void flushPendingMarksHistory();
+    void restoreFromMarksBytes(const QByteArray &bytes);
+    QString marksSnapshotJson() const;
     void commitAnnotations();
     void rebuildAnnotationIndex();
     void paintAnnotations(QPainter &painter);
@@ -223,6 +234,9 @@ private:
     QHash<int, QVector<int>> m_annotationsByPage;
     QVector<QVector<SourceMark>> m_undo;
     QVector<QVector<SourceMark>> m_redo;
+    HistoryStore *m_history = nullptr;
+    QString m_pendingHistorySummary;
+    bool m_pendingHistory = false;
     std::function<void()> m_annotationsChanged;
     std::function<void()> m_selectionChanged;
     std::function<void(int, const QRectF &)> m_regionSelected;

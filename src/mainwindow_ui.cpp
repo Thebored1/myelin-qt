@@ -300,6 +300,8 @@ void MainWindow::buildUi()
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
     auto *undoButton = canvasButton(QStringLiteral("↶"), tr("Undo canvas edit (Ctrl+Z)"));
     auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
+    auto *canvasHistoryButton = canvasButton(tr("History"),
+                                             tr("View, restore or delete this canvas's history"));
     undoButton->setEnabled(false);
     redoButton->setEnabled(false);
     m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
@@ -318,6 +320,7 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(composeButton);
     canvasHeader->addWidget(undoButton);
     canvasHeader->addWidget(redoButton);
+    canvasHeader->addWidget(canvasHistoryButton);
     canvasHeader->addWidget(m_canvasEditButton);
     canvasHeader->addWidget(m_canvasDeleteButton);
     canvasHeader->addWidget(m_canvasLinkButton);
@@ -453,6 +456,7 @@ void MainWindow::buildUi()
     connect(composeButton, &QPushButton::clicked, this, [composeButton, composeMenu] {
         composeMenu->popup(composeButton->mapToGlobal(QPoint(0, composeButton->height())));
     });
+    connect(canvasHistoryButton, &QPushButton::clicked, this, &MainWindow::openCanvasHistory);
     connect(undoButton, &QPushButton::clicked, this, [this] {
         m_canvas->undo();
         m_canvas->setFocus();
@@ -484,7 +488,10 @@ void MainWindow::buildUi()
         updateCanvasActions();
         m_canvas->setFocus();
     });
-    connect(m_canvasTitle, &QLineEdit::textEdited, this, [this] { markCanvasDirty(); });
+    connect(m_canvasTitle, &QLineEdit::textEdited, this, [this](const QString &text) {
+        if (m_canvas) m_canvas->setTitle(text);
+        markCanvasDirty();
+    });
     connect(addViewButton, &QPushButton::clicked, this, [this] {
         m_canvas->addView();
         refreshCanvasViews();
@@ -519,6 +526,14 @@ void MainWindow::buildUi()
         m_canvasStatus->setText(message);
     });
     connect(m_canvas, &CanvasWidget::followSourceRequested, this, &MainWindow::showSourceExcursion);
+    connect(m_canvas, &CanvasWidget::historyRestored, this, [this] {
+        if (!m_canvas || !m_canvasTitle) return;
+        const QString title = m_canvas->canvas().title;
+        if (m_canvasTitle->text() != title) {
+            m_canvasTitle->setText(title);
+            m_canvasTitle->setCursorPosition(0);
+        }
+    });
 
     // Home sidebar: part of the frame. Workspace card, navigation, notes.
     auto *sidebar = new QWidget(home);
@@ -658,6 +673,11 @@ void MainWindow::buildUi()
     m_title->setFont(titleFont);
     m_title->setFrame(false);
     editorHeader->addWidget(m_title, 1);
+    auto *noteHistoryButton = ghost(tr("History"), editor,
+                                    tr("View, restore or delete this note's history"));
+    noteHistoryButton->setFocusPolicy(Qt::NoFocus);
+    editorHeader->addWidget(noteHistoryButton);
+    connect(noteHistoryButton, &QPushButton::clicked, this, &MainWindow::openNoteHistory);
     // Shown only while the source pane is hidden (note has no sources).
     auto *addSource = ghost(tr("+ Source"), editor, tr("Attach a PDF, arXiv paper or DOI"));
     editorHeader->addWidget(addSource);

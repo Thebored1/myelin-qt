@@ -325,6 +325,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
     }
     m_loading = false;
     updateEditorState();
+    if (!m_applyingHistory && !m_currentId.isEmpty()) {
+        if (const Note *note = m_store->note(m_currentId)) initializeNoteHistory(*note);
+    }
 }
 
 

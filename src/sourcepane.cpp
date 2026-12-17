@@ -91,6 +91,7 @@ SourcePane::~SourcePane()
         m_findThread->quit();
         m_findThread->wait();
     }
+    m_pdfView->flushHistory();
     delete m_markStore;
     m_markStore = nullptr;
 }

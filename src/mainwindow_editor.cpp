@@ -7,6 +7,7 @@
 #include "canvaswidget.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
+#include "historystore.h"
 #include "findbar.h"
 #include "homewidgets.h"
 #include "paperfetch.h"
@@ -191,6 +192,23 @@ void MainWindow::saveCurrentEditor()
 void MainWindow::onNoteSaved(const QString &id)
 {
     m_filterCacheValid = false;
+    if (m_history && m_history->isOpen()) {
+        if (m_applyingHistory) {
+            // Saving a restored revision must not create another revision.
+        } else if (id == m_currentId) {
+            m_pendingHistoryNoteId = id;
+            if (m_pendingHistorySummary.isEmpty()) {
+                m_pendingHistorySummary = QStringLiteral("Edited note");
+            }
+            if (m_historyTimer) m_historyTimer->start();
+        } else if (const Note *note = m_store->note(id)) {
+            QJsonObject object = note->toJson();
+            object.remove(QStringLiteral("modified"));
+            m_history->record(QStringLiteral("note"), id,
+                              QJsonDocument(object).toJson(QJsonDocument::Compact),
+                              QStringLiteral("Edited note"));
+        }
+    }
     if (const Note *note = m_store->note(id)) {
         m_index->indexNote(id, note->title, note->body); // queued to the worker
     }

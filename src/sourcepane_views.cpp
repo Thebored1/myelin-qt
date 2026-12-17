@@ -422,7 +422,10 @@ void SourcePane::select(int index)
         return;
     }
     const bool changed = (index != m_index);
-    if (changed) persistCurrentView();
+    if (changed) {
+        persistCurrentView();
+        m_pdfView->flushHistory();
+    }
     m_index = index;
     m_dock->setCurrent(index);
     if (changed) {
@@ -479,6 +482,7 @@ void SourcePane::select(int index)
         m_pdfView->setAnnotations({});
         m_pdfTools->hide();
         updateNavigator();
+        updateMarkButtons();
         if (!sameDocument) {
             m_pageTexts.clear();
             // The same loader the block extractor uses: liquid blocks, this

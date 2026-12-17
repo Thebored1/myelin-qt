@@ -95,6 +95,24 @@ remains a group of details (source identity + region + transformation), labels (
 text), shapes (vector geometry), visuals (data + recipe) and groups (objects +
 relationships). Flattening belongs to export only.
 
+### Local history (persistent undo/redo)
+
+Every note, canvas and PDF source keeps a local revision history in
+`AppDataLocation/history.sqlite`. Snapshots are content-addressed and
+zlib-compressed; each scope (note id, canvas id, PDF SHA-256) has a persistent
+cursor and redo stack, so **Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z work across
+restarts** instead of disappearing when the app closes. Notes coalesce typing
+into edit revisions; canvas and PDF mark edits record per operation. Duplicate
+snapshots are deduplicated and old snapshots are never automatically deleted.
+
+Press **History** in the note header, canvas header or PDF source header to
+view revisions (with a preview), restore any revision (non-destructively,
+creating a new revision), or delete history yourself: revisions older than N
+days for one surface or all work, or all history for a surface. History has no
+hard size budget; when the compressed store crosses the configurable warning
+limit (default 50 MB) Myelin notifies you that history has grown large so you
+can prune it. Live work is never modified by deleting history.
+
 Canvas JSON lives under `AppDataLocation/canvases/<id>.json`, with private source copies
 in `canvases/<id>/sources/`. Home lists canvases alongside notes and documents, and
 deleting a canvas removes its copies.

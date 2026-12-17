@@ -137,7 +137,7 @@ void CanvasWidget::addTextObject()
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - 40);
     object.y = qMax<qreal>(0, center.y() - 60);
     object.h = 80;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Add text"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
     m_objectIndexById.insert(object.id, index);
@@ -161,7 +161,7 @@ void CanvasWidget::addLabelObject()
     object.h = 44;
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Add label"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
     m_objectIndexById.insert(object.id, index);
@@ -208,7 +208,7 @@ void CanvasWidget::addShapeObject(const QString &shape)
     }
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Add shape"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
     m_objectIndexById.insert(object.id, index);
@@ -231,7 +231,7 @@ void CanvasWidget::addVisualObject(const QString &visualKind)
     const QPointF center = viewportToWorld(QPointF(width() / 2.0, height() / 2.0));
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Add visual"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
     m_objectIndexById.insert(object.id, index);
@@ -260,7 +260,7 @@ bool CanvasWidget::addSourceObject(const QString &path)
     const QPointF center = viewportToWorld(QPointF(width() / 2.0, height() / 2.0));
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - 40);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Add source"));
     m_canvas.objects.append(object);
     if (!m_canvas.sources.contains(path)) m_canvas.sources.append(path);
     const int index = m_canvas.objects.size() - 1;
@@ -276,7 +276,7 @@ void CanvasWidget::removeSelectedObject()
 {
     const QVector<int> selected = selectionIndices();
     if (selected.isEmpty()) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Delete objects"));
     QSet<QString> removedIds;
     for (int index : selected) removedIds.insert(m_canvas.objects.at(index).id);
     // Remove connectors attached to removed objects as well.
@@ -328,7 +328,7 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
 {
     const int index = primaryIndex();
     if (index < 0) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Edit object"));
     const QRectF oldBounds = objectBounds(index);
     unindexObject(index, oldBounds);
     const QString id = m_canvas.objects.at(index).id;
@@ -357,7 +357,7 @@ bool CanvasWidget::groupSelection()
         emit statusMessage(tr("Select two or more objects to group"));
         return false;
     }
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Group objects"));
     QSet<QString> ids;
     CanvasGroup group;
     group.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -399,7 +399,7 @@ int CanvasWidget::ungroupSelection()
         if (touches) toRemove.append(i);
     }
     if (toRemove.isEmpty()) return 0;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Ungroup objects"));
     for (int index : toRemove) m_canvas.groups.removeAt(index);
     emit edited();
     emit statusMessage(tr("Ungrouped %1 group(s)").arg(toRemove.size()));
@@ -411,7 +411,7 @@ void CanvasWidget::alignSelection(int mode)
 {
     const QVector<int> selected = selectionIndices();
     if (selected.size() < 2) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Align objects"));
     const QRectF all = selectionBounds();
     for (int index : selected) {
         const QRectF b = objectBounds(index);
@@ -436,7 +436,7 @@ void CanvasWidget::distributeSelection(int axis)
 {
     QVector<int> selected = selectionIndices();
     if (selected.size() < 3) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Distribute objects"));
     std::sort(selected.begin(), selected.end(), [&](int a, int b) {
         const QRectF ra = objectBounds(a);
         const QRectF rb = objectBounds(b);
@@ -473,7 +473,7 @@ void CanvasWidget::bringToFront()
         else rest.append(object);
     }
     if (selected.isEmpty() || rest.isEmpty()) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Bring to front"));
     m_canvas.objects = rest + selected;
     rebuildSpatialIndex();
     if (!primaryId.isEmpty()) m_selected = objectIndexForId(primaryId);
@@ -492,7 +492,7 @@ void CanvasWidget::sendToBack()
         else rest.append(object);
     }
     if (selected.isEmpty() || rest.isEmpty()) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Send to back"));
     m_canvas.objects = selected + rest;
     rebuildSpatialIndex();
     if (!primaryId.isEmpty()) m_selected = objectIndexForId(primaryId);
@@ -513,7 +513,7 @@ void CanvasWidget::bringForward()
         }
     }
     if (!canMove) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Bring forward"));
     bool moved = false;
     for (int i = int(m_canvas.objects.size()) - 2; i >= 0; --i) {
         if (m_selectionIds.contains(m_canvas.objects.at(i).id)
@@ -542,7 +542,7 @@ void CanvasWidget::sendBackward()
         }
     }
     if (!canMove) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Send backward"));
     bool moved = false;
     for (int i = 1; i < m_canvas.objects.size(); ++i) {
         if (m_selectionIds.contains(m_canvas.objects.at(i).id)
@@ -562,7 +562,7 @@ void CanvasWidget::applyMaskToSelection(const QString &mask)
 {
     const QVector<int> selected = selectionIndices();
     if (selected.isEmpty()) return;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Apply mask"));
     for (int index : selected) {
         CanvasObject &object = m_canvas.objects[index];
         object.mask = (mask == QLatin1String("rect") || mask == QLatin1String("ellipse")
@@ -607,7 +607,7 @@ bool CanvasWidget::addSupportLink(const QString &fromId, const QString &toId, co
     link.fromId = fromId;
     link.toId = toId;
     link.label = label.trimmed().isEmpty() ? QStringLiteral("supports") : label.trimmed();
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Link objects"));
     m_canvas.links.append(link);
     const QString fromGroup = groupIdForObject(fromId);
     if (!fromGroup.isEmpty() && fromGroup == groupIdForObject(toId)) {
@@ -633,7 +633,7 @@ int CanvasWidget::removeLinksForSelected()
         if (ids.contains(link.fromId) || ids.contains(link.toId)) { any = true; break; }
     }
     if (!any) return 0;
-    pushUndoSnapshot();
+    pushUndoSnapshot(QStringLiteral("Remove links"));
     int removed = 0;
     QSet<QString> removedLinkIds;
     for (int i = int(m_canvas.links.size()) - 1; i >= 0; --i) {

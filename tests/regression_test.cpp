@@ -8,6 +8,7 @@
 #include "canvaswidget.h"
 #include "markdowneditor.h"
 #include "mainwindow.h"
+#include "historystore.h"
 #include "paragraphindex.h"
 #include "pdfselectionview.h"
 #include "searchindex.h"
@@ -348,6 +349,22 @@ int main(int argc, char **argv)
             }
             check(saved, "note flush writes title and body to disk");
 
+            // Persistent-history shortcuts on the note surface: undo back to
+            // the initial empty note, then redo the saved edit.
+            {
+                QKeyEvent undoKey(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
+                QApplication::sendEvent(editor, &undoKey);
+                settle(20);
+                check(editor->markdownSource().isEmpty() && title->text() == QStringLiteral("Untitled"),
+                      "note Ctrl+Z restores the previous revision");
+                QKeyEvent redoKey(QEvent::KeyPress, Qt::Key_Y, Qt::ControlModifier);
+                QApplication::sendEvent(editor, &redoKey);
+                settle(20);
+                check(editor->markdownSource() == QStringLiteral("# Alpha\n\nbody one")
+                          && title->text() == QStringLiteral("Regression Saved"),
+                      "note Ctrl+Y reapplies the revision");
+            }
+
             title->setText(QStringLiteral("Regression Dirty"));
             editor->setMarkdownSource(QStringLiteral("# Alpha\n\nbody two"));
             settle(10);
@@ -414,6 +431,22 @@ int main(int argc, char **argv)
                     canvasSaved = true;
             }
             check(canvasSaved, "closing the window flushes a dirty canvas");
+
+            // The note history database persisted the note revisions and
+            // cursor alongside the live note.
+            const QString historyPath =
+                QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                    .filePath(QStringLiteral("history.sqlite"));
+            HistoryStore reopenedHistory(historyPath);
+            check(reopenedHistory.open(), "MainWindow history database reopens");
+            bool noteHistoryPersisted = false;
+            for (const QJsonObject &note : notes) {
+                const QString id = note.value(QStringLiteral("id")).toString();
+                if (!id.isEmpty() && reopenedHistory.hasAny(QStringLiteral("note"), id)) {
+                    noteHistoryPersisted = true;
+                }
+            }
+            check(noteHistoryPersisted, "note history persists after closing the window");
         } else {
             window.close();
         }
@@ -473,6 +506,179 @@ int main(int argc, char **argv)
         view.setDocumentSha(QByteArray(32, 'b'));
         check(!view.canUndo() && !view.canRedo() && view.annotations().isEmpty(),
               "switching PDF sources clears mark history");
+    }
+
+    // Persistent local history: content-addressed snapshots, cursor and
+    // undo/redo state survive reopening the store.
+    {
+        const QString historyPath = sandbox.filePath(QStringLiteral("history-unit.sqlite"));
+        qint64 firstId = -1;
+        qint64 thirdId = -1;
+        {
+            HistoryStore store(historyPath);
+            QString openError;
+            check(store.open(&openError), "history store opens");
+            int largeSignals = 0;
+            QObject::connect(&store, &HistoryStore::historyLarge, [&](qint64, qint64) {
+                ++largeSignals;
+            });
+            store.setLimitBytes(1);
+            const QByteArray a = QByteArrayLiteral("{\"text\":\"first\"}");
+            const QByteArray b = QByteArrayLiteral("{\"text\":\"second\"}");
+            const QByteArray c = QByteArrayLiteral("{\"text\":\"third\"}");
+            firstId = store.record(QStringLiteral("note"), QStringLiteral("scope1"), a,
+                                   QStringLiteral("First"));
+            check(firstId > 0 && store.currentId(QStringLiteral("note"), QStringLiteral("scope1")) == firstId,
+                  "history records a baseline revision");
+            check(store.record(QStringLiteral("note"), QStringLiteral("scope1"), a,
+                               QStringLiteral("Duplicate")) == firstId,
+                  "history deduplicates identical snapshots");
+            const qint64 secondId = store.record(QStringLiteral("note"), QStringLiteral("scope1"), b,
+                                                 QStringLiteral("Second"));
+            check(secondId > firstId && store.canUndo(QStringLiteral("note"), QStringLiteral("scope1")),
+                  "new history revision creates undo state");
+            check(largeSignals > 0, "history emits a notification above its limit");
+            store.undo(QStringLiteral("note"), QStringLiteral("scope1"));
+            check(store.currentSnapshot(QStringLiteral("note"), QStringLiteral("scope1")) == a
+                      && store.canRedo(QStringLiteral("note"), QStringLiteral("scope1")),
+                  "history undo moves the persistent cursor");
+        }
+        {
+            HistoryStore reopened(historyPath);
+            check(reopened.open(), "history store reopens");
+            const QString kind = QStringLiteral("note");
+            const QString scope = QStringLiteral("scope1");
+            check(reopened.currentSnapshot(kind, scope)
+                      == QByteArrayLiteral("{\"text\":\"first\"}")
+                      && reopened.canRedo(kind, scope),
+                  "history cursor and redo stack persist across restart");
+            reopened.redo(kind, scope);
+            check(reopened.currentSnapshot(kind, scope)
+                      == QByteArrayLiteral("{\"text\":\"second\"}"),
+                  "redo after restart restores the next revision");
+            reopened.undo(kind, scope);
+            thirdId = reopened.record(kind, scope,
+                                      QByteArrayLiteral("{\"text\":\"third\"}"),
+                                      QStringLiteral("Third"));
+            check(thirdId > 0 && !reopened.canRedo(kind, scope)
+                      && reopened.currentSnapshot(kind, scope)
+                             == QByteArrayLiteral("{\"text\":\"third\"}"),
+                  "new edit after undo starts a new branch and clears redo");
+            const qint64 restored = reopened.restore(kind, scope, firstId,
+                                                     QStringLiteral("Restored first"));
+            check(restored > 0 && restored != firstId
+                      && reopened.currentSnapshot(kind, scope)
+                             == QByteArrayLiteral("{\"text\":\"first\"}"),
+                  "restoring a revision creates a new non-destructive revision");
+            reopened.undo(kind, scope);
+            check(reopened.currentSnapshot(kind, scope)
+                      == QByteArrayLiteral("{\"text\":\"third\"}"),
+                  "undo after restore returns to the prior live revision");
+            reopened.redo(kind, scope);
+            // Separate scope must survive a scoped delete.
+            reopened.record(QStringLiteral("canvas"), QStringLiteral("can1"),
+                            QByteArrayLiteral("{\"canvas\":1}"), QStringLiteral("Canvas"));
+            const int removed = reopened.deleteBefore(QDateTime::currentDateTime().addMSecs(1),
+                                                      kind, scope);
+            check(removed > 0
+                      && reopened.revisions(kind, scope).size() == 1
+                      && reopened.currentSnapshot(kind, scope)
+                             == QByteArrayLiteral("{\"text\":\"first\"}"),
+                  "delete older history keeps the current revision");
+            check(reopened.revisions(QStringLiteral("canvas"), QStringLiteral("can1")).size() == 1,
+                  "scoped history deletion leaves other surfaces untouched");
+            check(reopened.deleteAll(), "delete all history empties the store");
+            check(reopened.totalRevisions() == 0 && reopened.totalBytes() == 0,
+                  "deleted history releases its blobs");
+        }
+    }
+
+    // Persistent canvas history survives widget/restart boundaries.
+    {
+        const QString historyPath = sandbox.filePath(QStringLiteral("history-canvas.sqlite"));
+        CanvasWork live;
+        qint64 firstRevision = -1;
+        {
+            HistoryStore store(historyPath);
+            check(store.open(), "canvas history store opens");
+            CanvasWidget widget;
+            widget.resize(900, 700);
+            widget.show();
+            widget.setHistoryStore(&store);
+            CanvasWork canvas;
+            canvas.id = QStringLiteral("canvas-persist");
+            widget.setCanvas(canvas);
+            widget.addShapeObject(QStringLiteral("rect"));
+            widget.flushHistory();
+            live = widget.canvas();
+            const auto revisions = store.revisions(QStringLiteral("canvas"), canvas.id);
+            check(revisions.size() >= 2, "canvas records revision history");
+            if (!revisions.isEmpty()) firstRevision = revisions.first().id;
+        }
+        {
+            HistoryStore store(historyPath);
+            check(store.open(), "canvas history store reopens");
+            CanvasWidget widget;
+            widget.resize(900, 700);
+            widget.show();
+            widget.setHistoryStore(&store);
+            widget.setCanvas(live);
+            const int before = store.revisions(QStringLiteral("canvas"),
+                                               QStringLiteral("canvas-persist")).size();
+            check(before >= 2, "canvas history persists across restart");
+            check(widget.canUndo(), "canvas undo survives restart");
+            widget.undo();
+            check(widget.canvas().objects.isEmpty(), "canvas undo after restart restores old state");
+            check(widget.canRedo(), "canvas redo survives restart");
+            widget.redo();
+            check(widget.canvas().objects.size() == 1, "canvas redo after restart restores live state");
+            check(firstRevision > 0 && widget.restoreHistoryRevision(firstRevision),
+                  "canvas history revision restores");
+            check(widget.canvas().objects.isEmpty(), "canvas restore applies selected revision");
+        }
+    }
+
+    // Persistent PDF mark history is scoped by document SHA.
+    {
+        const QString historyPath = sandbox.filePath(QStringLiteral("history-marks.sqlite"));
+        HistoryStore store(historyPath);
+        check(store.open(), "marks history store opens");
+        const QByteArray sha(32, 'c');
+        const QString scope = QString::fromLatin1(sha.toHex());
+        SourceMark mark;
+        mark.id = QStringLiteral("persist-mark");
+        mark.docSha256 = sha;
+        mark.page = 0;
+        mark.kind = SourceMarkKind::Box;
+        mark.rect = QRectF(20, 20, 60, 40);
+        mark.color = QColor(255, 180, 40);
+        mark.width = 2.0;
+        mark.created = mark.modified = QDateTime::currentDateTime();
+        {
+            PdfSelectionView view;
+            view.setHistoryStore(&store);
+            view.setDocumentSha(sha);
+            view.setAnnotations({});
+            view.addAnnotation(mark);
+            view.flushHistory();
+            check(store.revisions(QStringLiteral("marks"), scope).size() >= 2,
+                  "PDF marks record persistent revisions");
+        }
+        {
+            PdfSelectionView view;
+            view.setHistoryStore(&store);
+            view.setDocumentSha(sha);
+            view.setAnnotations({mark});
+            check(view.canUndo(), "PDF mark undo survives widget restart");
+            view.undo();
+            check(view.annotations().isEmpty(), "PDF mark undo after restart removes the mark");
+            view.redo();
+            check(view.annotations().size() == 1, "PDF mark redo after restart restores the mark");
+            const auto revisions = store.revisions(QStringLiteral("marks"), scope);
+            check(!revisions.isEmpty() && view.restoreHistoryRevision(revisions.first().id)
+                      && view.annotations().isEmpty(),
+                  "PDF mark history restore applies a selected revision");
+        }
     }
 
     // Composition model: masks, vector shapes, callouts, groups, connectors

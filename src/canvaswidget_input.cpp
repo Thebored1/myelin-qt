@@ -183,6 +183,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const QPointF world = viewportToWorld(pos);
     if (m_drag == Drag::MoveObject) {
+        if (!m_dragChanged && m_history) pushUndoSnapshot(QStringLiteral("Move objects"));
         m_dragChanged = true;
         qreal dx = world.x() - m_pressWorld.x();
         qreal dy = world.y() - m_pressWorld.y();
@@ -226,6 +227,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const int index = primaryIndex();
     if (index < 0) { m_drag = Drag::None; return; }
+    if (!m_dragChanged && m_history) pushUndoSnapshot(QStringLiteral("Resize object"));
     m_dragChanged = true;
     const qreal oldBottom = objectBounds(index).bottom();
     unindexObject(index, m_dragOldBounds);
@@ -275,7 +277,10 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
         if (finished == Drag::MoveObject || finished == Drag::ResizeObject) {
             rebuildSpatialIndex(); // anchored connectors follow their endpoints
             recomputeContentHeight();
-            if (m_dragChanged) pushHistoryState(m_dragBefore);
+            if (m_dragChanged) {
+                if (m_history) flushPendingHistory();
+                else pushHistoryState(m_dragBefore);
+            }
             m_dragChanged = false;
             emit edited();
         }
@@ -410,7 +415,7 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         if (dx != 0 || dy != 0) {
             const QVector<int> selected = selectionIndices();
             if (selected.isEmpty()) return;
-            pushUndoSnapshot();
+            pushUndoSnapshot(QStringLiteral("Move objects"));
             for (int index : selected) {
                 unindexObject(index, objectBounds(index));
                 m_canvas.objects[index].x += dx;

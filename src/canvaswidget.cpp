@@ -1,9 +1,11 @@
 #include "canvaswidget.h"
 
 #include "canvasvisuals.h"
+#include "historystore.h"
 #include "theme.h"
 
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 
 #include <QFileInfo>
@@ -81,12 +83,15 @@ void CanvasWidget::clearSourceCaches()
 
 void CanvasWidget::setCanvas(const CanvasWork &canvas)
 {
+    if (m_history) flushPendingHistory();
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
     m_undoHistory.clear();
     m_redoHistory.clear();
     m_dragChanged = false;
+    m_pendingHistory = false;
+    m_pendingHistorySummary.clear();
     m_selected = -1;
     m_selectionIds.clear();
     m_drag = Drag::None;
@@ -101,6 +106,25 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     if (m_mode == Mode::Read && !m_canvas.views.isEmpty()) {
         setRoutePosition(0);
         applyRouteCamera();
+    }
+    if (m_history && !m_canvas.id.isEmpty()) {
+        QJsonObject object = m_canvas.toJson();
+        object.remove(QStringLiteral("modified"));
+        const QByteArray live = QJsonDocument(object).toJson(QJsonDocument::Compact);
+        if (!m_history->hasAny(QStringLiteral("canvas"), m_canvas.id)) {
+            m_history->record(QStringLiteral("canvas"), m_canvas.id, live,
+                              QStringLiteral("Initial canvas"));
+        } else {
+            const QByteArray current = m_history->currentSnapshot(QStringLiteral("canvas"),
+                                                                   m_canvas.id);
+            if (current.isEmpty()) {
+                m_history->record(QStringLiteral("canvas"), m_canvas.id, live,
+                                  QStringLiteral("Opened canvas"));
+            } else if (current != live) {
+                m_history->record(QStringLiteral("canvas"), m_canvas.id, live,
+                                  QStringLiteral("Recovered canvas state"));
+            }
+        }
     }
     emit historyChanged();
     update();

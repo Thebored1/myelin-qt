@@ -7,6 +7,7 @@
 #include "canvaswidget.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
+#include "historystore.h"
 #include "findbar.h"
 #include "homewidgets.h"
 #include "paperfetch.h"
@@ -97,6 +98,27 @@ MainWindow::MainWindow(QWidget *parent)
 
     m_saveTimer->setSingleShot(true);
     m_saveTimer->setInterval(kAutoSaveDelayMs);
+    m_history = new HistoryStore(QFileInfo(m_store->notesDirectory()).dir()
+                                     .filePath(QStringLiteral("history.sqlite")), this);
+    QString historyError;
+    if (!m_history->open(&historyError)) {
+        qWarning().noquote() << "history store unavailable:" << historyError;
+    } else {
+        const int limitMb = qBound(1, QSettings().value(QStringLiteral("history/limitMb"), 50).toInt(), 100000);
+        m_history->setLimitBytes(qint64(limitMb) * 1024 * 1024);
+    }
+    m_historyTimer = new QTimer(this);
+    m_historyTimer->setSingleShot(true);
+    m_historyTimer->setInterval(2000);
+    connect(m_historyTimer, &QTimer::timeout, this, &MainWindow::flushNoteHistory);
+    connect(m_history, &HistoryStore::historyLarge, this, &MainWindow::onHistoryLarge);
+    if (m_history->isOpen() && m_history->isLarge()) {
+        const qint64 bytes = m_history->totalBytes();
+        const qint64 limit = m_history->limitBytes();
+        QTimer::singleShot(0, this, [this, bytes, limit] {
+            onHistoryLarge(bytes, limit);
+        });
+    }
     m_canvasSaveTimer = new QTimer(this);
     m_canvasSaveTimer->setSingleShot(true);
     m_canvasSaveTimer->setInterval(kAutoSaveDelayMs);
@@ -137,6 +159,8 @@ MainWindow::MainWindow(QWidget *parent)
     }
 
     buildUi();
+    m_sources->setHistoryStore(m_history);
+    m_canvas->setHistoryStore(m_history);
     connectSignals();
     // The app opens on Home: populate the lists but do not load any work's
     // sources until the user opens it (or a note is created/restored).
@@ -217,7 +241,10 @@ void MainWindow::connectSignals()
     connect(m_title, &QLineEdit::textEdited, this, &MainWindow::onEditorChanged);
     connect(m_body, &MarkdownEditor::sourceChanged, this, &MainWindow::onEditorChanged);
     connect(m_body, &MarkdownEditor::sourceEdited, this, &MainWindow::onEditorSourceEdited);
-    connect(m_saveTimer, &QTimer::timeout, this, &MainWindow::flushPendingSave);
+    connect(m_saveTimer, &QTimer::timeout, this, [this] {
+        saveCurrentEditor();
+        saveCurrentCanvas();
+    });
     connect(m_store, &NoteStore::notesChanged, this, &MainWindow::refreshList);
     connect(m_store, &NoteStore::notesChanged, this, [this] {
         if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
@@ -487,6 +514,8 @@ void MainWindow::flushPendingSave()
     // nothing changed or the other work kind is active.
     saveCurrentEditor();
     saveCurrentCanvas();
+    flushNoteHistory();
+    if (m_canvas) m_canvas->flushHistory();
 }
 
 void MainWindow::openNewWork()
@@ -567,6 +596,29 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
     }
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
+        if (!QApplication::activeModalWidget() && m_screens
+            && m_screens->currentWidget() == m_noteScreen && !m_currentId.isEmpty()) {
+            QWidget *focus = QApplication::focusWidget();
+            const bool inSource = focus && (focus == m_sources || m_sources->isAncestorOf(focus));
+            const bool textEntry = (qobject_cast<QLineEdit *>(focus) && focus != m_title)
+                || qobject_cast<QPlainTextEdit *>(focus)
+                || (qobject_cast<QTextEdit *>(focus) && focus != m_body);
+            const bool ctrl = key->modifiers() == Qt::ControlModifier;
+            const bool ctrlShift = key->modifiers()
+                == (Qt::ControlModifier | Qt::ShiftModifier);
+            if (!inSource && !textEntry) {
+                if ((ctrl && key->key() == Qt::Key_Z) || key->matches(QKeySequence::Undo)) {
+                    noteUndo();
+                    return true;
+                }
+                if ((ctrl && key->key() == Qt::Key_Y)
+                    || (ctrlShift && key->key() == Qt::Key_Z)
+                    || key->matches(QKeySequence::Redo)) {
+                    noteRedo();
+                    return true;
+                }
+            }
+        }
         if (key->key() == Qt::Key_Control) {
             m_sources->setSourcesExpanded(true);
         }

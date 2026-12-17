@@ -30,8 +30,14 @@
 
 using namespace PdfSelectionDetail;
 
-void PdfSelectionView::pushAnnotationHistory()
+void PdfSelectionView::pushAnnotationHistory(const QString &summary)
 {
+    if (m_history && !m_docSha.isEmpty()) {
+        if (m_pendingHistory && m_pendingHistorySummary != summary) flushPendingMarksHistory();
+        m_pendingHistory = true;
+        m_pendingHistorySummary = summary;
+        return;
+    }
     m_undo.append(m_annotations);
     if (m_undo.size() > 100) m_undo.removeFirst();
     m_redo.clear();
@@ -56,7 +62,7 @@ void PdfSelectionView::rebuildAnnotationIndex()
 void PdfSelectionView::deleteSelectedMark()
 {
     if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
-    pushAnnotationHistory();
+    pushAnnotationHistory(QStringLiteral("Delete mark"));
     m_annotations.removeAt(m_selectedMark);
     m_selectedMark = -1;
     m_activeHandle = -1;
@@ -68,7 +74,7 @@ void PdfSelectionView::setSelectedMarkColor(const QColor &color)
 {
     if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
     if (!color.isValid()) return;
-    pushAnnotationHistory();
+    pushAnnotationHistory(QStringLiteral("Change mark colour"));
     m_annotations[m_selectedMark].color = color;
     m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
     commitAnnotations();
@@ -77,29 +83,9 @@ void PdfSelectionView::setSelectedMarkColor(const QColor &color)
 void PdfSelectionView::setSelectedMarkWidth(qreal width)
 {
     if (m_selectedMark < 0 || m_selectedMark >= m_annotations.size()) return;
-    pushAnnotationHistory();
+    pushAnnotationHistory(QStringLiteral("Change mark width"));
     m_annotations[m_selectedMark].width = qBound<qreal>(0.5, width, 24.0);
     m_annotations[m_selectedMark].modified = QDateTime::currentDateTime();
-    commitAnnotations();
-}
-
-void PdfSelectionView::undo()
-{
-    if (m_undo.isEmpty()) return;
-    m_redo.append(m_annotations);
-    m_annotations = m_undo.takeLast();
-    m_selectedMark = -1;
-    m_activeHandle = -1;
-    commitAnnotations();
-}
-
-void PdfSelectionView::redo()
-{
-    if (m_redo.isEmpty()) return;
-    m_undo.append(m_annotations);
-    m_annotations = m_redo.takeLast();
-    m_selectedMark = -1;
-    m_activeHandle = -1;
     commitAnnotations();
 }
 
