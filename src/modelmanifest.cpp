@@ -37,6 +37,15 @@ QString homePath(const QString &relative)
         .filePath(relative);
 }
 
+// Machine-specific development fallbacks and LM Studio discovery are opt-in:
+// shipped builds only search the documented locations and PATH.
+bool devPathsEnabled()
+{
+    const QByteArray value = qgetenv("MYELIN_DEV_PATHS");
+    return !value.isEmpty() && value != "0"
+        && value.compare("false", Qt::CaseInsensitive) != 0;
+}
+
 QStringList backendServers()
 {
     // LM Studio keeps one llama-server per backend build. Prefer a CUDA
@@ -119,9 +128,11 @@ QStringList modelCandidates()
     candidates.append(defaultModelPath());
     candidates.append(QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
                           .filePath(manifest.filename));
-    // Development fallback; harmless when it does not exist, and the pinned
-    // hash still has to match before anything is loaded.
-    candidates.append(homePath(QStringLiteral("work/scifact-bench/quants/") + manifest.filename));
+    // Development fallback, only with MYELIN_DEV_PATHS=1; the pinned hash
+    // still has to match before anything is loaded.
+    if (devPathsEnabled()) {
+        candidates.append(homePath(QStringLiteral("work/scifact-bench/quants/") + manifest.filename));
+    }
     return candidates;
 }
 
@@ -137,8 +148,10 @@ QStringList serverCandidates()
     if (!onPath.isEmpty()) {
         candidates.append(onPath);
     }
-    candidates.append(homePath(QStringLiteral("work/llama.cpp/build/bin/llama-server")));
-    candidates.append(backendServers());
+    if (devPathsEnabled()) {
+        candidates.append(homePath(QStringLiteral("work/llama.cpp/build/bin/llama-server")));
+        candidates.append(backendServers());
+    }
     return candidates;
 }
 

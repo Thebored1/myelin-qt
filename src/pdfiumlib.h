@@ -11,10 +11,10 @@
 // QtPdf does not expose: per-character boxes, font sizes and weights, and
 // image/path object bounds. QtPdf keeps rendering and selection.
 //
-// The library is dlopen()ed with RTLD_LOCAL | RTLD_DEEPBIND: it carries its
-// own FreeType, and its symbols must never replace the FreeType Qt uses for
-// fonts (or the other way round). pdfium is not thread-safe, so every use
-// holds Pdfium::mutex().
+// The library is loaded at runtime (LoadLibrary on Windows, dlopen with
+// RTLD_LOCAL | RTLD_DEEPBIND on ELF): it carries its own FreeType, and its
+// symbols must never replace the FreeType Qt uses for fonts (or the other way
+// round). pdfium is not thread-safe, so every use holds Pdfium::mutex().
 namespace Pdfium {
 
 struct Api

@@ -1,5 +1,6 @@
 #include "documentstore.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -124,10 +125,15 @@ void DocumentStore::load()
     for (const QFileInfo &info : files) {
         QFile file(info.filePath());
         if (!file.open(QIODevice::ReadOnly)) {
+            qWarning().noquote() << "document store: cannot read" << info.filePath() << ":"
+                                 << file.errorString() << "(skipped)";
             continue;
         }
-        const QJsonDocument json = QJsonDocument::fromJson(file.readAll());
-        if (!json.isObject()) {
+        QJsonParseError error;
+        const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !json.isObject()) {
+            qWarning().noquote() << "document store: skipping corrupt record"
+                                 << info.filePath() << ":" << error.errorString();
             continue;
         }
         const QJsonObject object = json.object();
@@ -140,6 +146,8 @@ void DocumentStore::load()
         document.modified = QDateTime::fromString(
             object.value(QStringLiteral("modified")).toString(), Qt::ISODateWithMs);
         if (document.id.isEmpty() || document.id != info.completeBaseName()) {
+            qWarning().noquote() << "document store: skipping record with mismatched id"
+                                 << info.filePath();
             continue;
         }
         if (document.path.isEmpty()) {

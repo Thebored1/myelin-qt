@@ -14,7 +14,8 @@ void collectHtml(const MD_CHAR *data, MD_SIZE size, void *userData)
 }
 } // namespace
 
-QString MarkdownRenderer::toHtml(const QString &markdown)
+namespace {
+QString render(const QString &markdown, unsigned parserFlags)
 {
     const QByteArray input = markdown.toUtf8();
     QString output;
@@ -22,13 +23,24 @@ QString MarkdownRenderer::toHtml(const QString &markdown)
             static_cast<MD_SIZE>(input.size()),
             collectHtml,
             &output,
-            MD_DIALECT_GITHUB,
+            MD_DIALECT_GITHUB | parserFlags,
             0);
 
     // md4c emits a bare <table>; give it a visible border in Qt's renderer.
     output.replace(QStringLiteral("<table>"),
                    QStringLiteral("<table border=\"1\" cellspacing=\"0\" cellpadding=\"6\">"));
     return output;
+}
+} // namespace
+
+QString MarkdownRenderer::toHtml(const QString &markdown)
+{
+    return render(markdown, 0);
+}
+
+QString MarkdownRenderer::toExportHtml(const QString &markdown)
+{
+    return render(markdown, MD_FLAG_NOHTML);
 }
 
 QString MarkdownRenderer::toQtHtml(const QString &markdown)

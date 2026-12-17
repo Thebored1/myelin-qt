@@ -1,5 +1,6 @@
 #include "canvasstore.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -286,12 +287,24 @@ void CanvasStore::load()
     const QDir dir(m_directory);
     for (const QFileInfo &info : dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
         QFile file(info.filePath());
-        if (!file.open(QIODevice::ReadOnly)) continue;
+        if (!file.open(QIODevice::ReadOnly)) {
+            qWarning().noquote() << "canvas store: cannot read" << info.filePath() << ":"
+                                 << file.errorString() << "(skipped)";
+            continue;
+        }
         QJsonParseError error;
         const QJsonDocument json = QJsonDocument::fromJson(file.readAll(), &error);
-        if (error.error != QJsonParseError::NoError || !json.isObject()) continue;
+        if (error.error != QJsonParseError::NoError || !json.isObject()) {
+            qWarning().noquote() << "canvas store: skipping corrupt record"
+                                 << info.filePath() << ":" << error.errorString();
+            continue;
+        }
         CanvasWork canvas = CanvasWork::fromJson(json.object());
-        if (canvas.id.isEmpty() || canvas.id != info.completeBaseName()) continue;
+        if (canvas.id.isEmpty() || canvas.id != info.completeBaseName()) {
+            qWarning().noquote() << "canvas store: skipping record with mismatched id"
+                                 << info.filePath();
+            continue;
+        }
         m_canvases.append(canvas);
     }
 }

@@ -180,6 +180,9 @@ screens the exported reader turns its two panes into two screens: clicking an
 anchor opens the source full-screen with a **← Back to work** button, and going
 back restores the reader's exact scroll position.
 
+Raw HTML in a note is rendered as text in exports (never as markup), and the
+exported reader page carries a Content-Security-Policy.
+
 At export every anchor is checked against the author's copy. Only if the
 quote is at its offsets does it get `verified_at_export: true` and its
 geometry: the `block` row (page, box, text range, recipe; never the block's
@@ -240,12 +243,15 @@ free OpenAlex API key can be set in **Settings** if you hit rate limits.
 
 - CMake 3.16+
 - A C++20 compiler
-- Qt 6.8 LTS (Core, Gui, Widgets, Pdf, PdfWidgets). Chosen over Qt 6.12
+- Qt 6.8 LTS (Core, Gui, Widgets, Pdf, PdfWidgets, Network). Chosen over Qt 6.12
   LTS: 6.8 is supported to 2029 and remains maintained, while 6.12 is the
   newest LTS and no Myelin feature needs it; 6.8 is what this tree is built and
   tested against. See [docs/qt-lts.md](docs/qt-lts.md).
 - md4c (development package: `libmd4c-dev` on Debian/Ubuntu)
 - zlib (`zlib1g-dev` on Debian/Ubuntu)
+- pdfium runtime shared library (bundled under `third_party/pdfium/lib` for
+  Linux x86-64; on other platforms pass a matching build with
+  `-DPDFIUM_LIBRARY_SOURCE=/path/to/library`)
 
 ## Build and run
 
@@ -267,6 +273,7 @@ Qt modules used, all under **LGPLv3**:
 
 - Qt Core, Qt Gui, Qt Widgets
 - Qt Pdf and Qt Pdf Widgets (Debian copyright: "LGPL-3 or GPL-2"; used under LGPLv3)
+- Qt Network (OpenAlex/arXiv/publisher lookups and the local model connection)
 
 No GPL-only Qt modules (such as Qt Charts, Qt Data Visualization or
 Qt Virtual Keyboard) are used. Qt is linked dynamically, as required when
@@ -334,4 +341,11 @@ budget. Set `MYELIN_PERF_SCALE=2` to loosen budgets on slow machines.
 
 ```
 cmake --build build && (cd build && ctest --output-on-failure)
+```
+
+For a sanitizer build (GCC/Clang):
+
+```sh
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMYELIN_SANITIZE=ON
+cmake --build build-asan && (cd build-asan && ctest --output-on-failure)
 ```

@@ -8,6 +8,7 @@
 #include "paragraphrank.h"
 #include "paragraphsplit.h"
 #include "pdfiumlib.h"
+#include "searchindex.h"
 #include "sourceblock.h"
 #include "sourcemark.h"
 
@@ -59,6 +60,35 @@ int main(int argc, char **argv)
     check(manifest.embeddingDim == 1024, "embedding dimension pinned");
     check(manifest.queryPrefix.startsWith(QStringLiteral("Instruct: Given a web search query")),
           "model query prefix pinned");
+
+    // Machine-specific development paths are opt-in; a shipped build only
+    // searches the documented locations and PATH.
+    {
+        const QByteArray savedDevPaths = qgetenv("MYELIN_DEV_PATHS");
+        qunsetenv("MYELIN_DEV_PATHS");
+        bool devModel = false;
+        for (const QString &path : ModelFiles::modelCandidates()) {
+            if (path.contains(QStringLiteral("scifact-bench"))) devModel = true;
+        }
+        bool devServer = false;
+        for (const QString &path : ModelFiles::serverCandidates()) {
+            if (path.contains(QStringLiteral("work/llama.cpp"))
+                || path.contains(QStringLiteral(".lmstudio"))) devServer = true;
+        }
+        check(!devModel && !devServer, "development model paths are off by default");
+        qputenv("MYELIN_DEV_PATHS", "1");
+        bool devModelOn = false;
+        for (const QString &path : ModelFiles::modelCandidates()) {
+            if (path.contains(QStringLiteral("scifact-bench"))) devModelOn = true;
+        }
+        bool devServerOn = false;
+        for (const QString &path : ModelFiles::serverCandidates()) {
+            if (path.contains(QStringLiteral("work/llama.cpp"))) devServerOn = true;
+        }
+        check(devModelOn && devServerOn, "development paths require MYELIN_DEV_PATHS");
+        if (savedDevPaths.isNull()) qunsetenv("MYELIN_DEV_PATHS");
+        else qputenv("MYELIN_DEV_PATHS", savedDevPaths);
+    }
 
     // Paragraph ranges are exact slices of the page text, in order, with no
     // overlaps. This is what makes a hit highlightable and pinnable.
@@ -563,7 +593,8 @@ int main(int argc, char **argv)
                 forged.id = QStringLiteral("aforg2");
                 note.anchors = {good, forged};
                 note.body = Note::anchorLink(good.id, good.text) + QStringLiteral("\n\n")
-                    + Note::anchorLink(forged.id, forged.text);
+                    + Note::anchorLink(forged.id, forged.text)
+                    + QStringLiteral("\n\nA literal <script>alert(1)</script> block.\n");
                 const QString out = dir.filePath(QStringLiteral("export"));
                 QDir().mkpath(out);
                 QString exportError;
@@ -588,6 +619,15 @@ int main(int argc, char **argv)
                           && !f.contains(QStringLiteral("block")) && !f.contains(QStringLiteral("quote_rects"))
                           && !f.contains(QStringLiteral("crop")),
                       "a quote not at its offsets exports no position");
+                QFile pageFile(QDir(out).filePath(QStringLiteral("note.html")));
+                pageFile.open(QIODevice::ReadOnly);
+                const QString pageHtml = QString::fromUtf8(pageFile.readAll());
+                check(!pageHtml.contains(QStringLiteral("<script>alert(1)")),
+                      "raw HTML in a note is not executed on export");
+                check(pageHtml.contains(QStringLiteral("&lt;script&gt;alert(1)")),
+                      "raw HTML is escaped as text on export");
+                check(pageHtml.contains(QStringLiteral("Content-Security-Policy")),
+                      "exported reader carries a content security policy");
                 if (qEnvironmentVariableIsSet("MYELIN_KEEP_EXPORT")) {
                     const QString keep = qEnvironmentVariable("MYELIN_KEEP_EXPORT");
                     QDir().mkpath(keep);
@@ -630,6 +670,24 @@ int main(int argc, char **argv)
                   && loaded->title == document.title,
               "documents persist and reload without a note");
 
+        // Corrupt and mismatched records are skipped (with a warning) without
+        // hiding valid work.
+        {
+            const QDir documents(store.documentsDirectory());
+            QFile corrupt(documents.filePath(QStringLiteral("corrupt.json")));
+            check(corrupt.open(QIODevice::WriteOnly), "corrupt record is writable");
+            corrupt.write("{not json");
+            corrupt.close();
+            QFile mismatched(documents.filePath(QStringLiteral("other-name.json")));
+            check(mismatched.open(QIODevice::WriteOnly), "mismatched record is writable");
+            mismatched.write("{\"id\":\"different-id\",\"title\":\"X\"}");
+            mismatched.close();
+            DocumentStore filtered;
+            check(filtered.documents().size() == 1
+                      && filtered.document(document.id) != nullptr,
+                  "corrupt records do not hide valid documents");
+        }
+
         check(store.remove(document.id), "a document can be removed");
         check(store.document(document.id) == nullptr
                   && !QFileInfo::exists(document.path),
@@ -639,6 +697,33 @@ int main(int argc, char **argv)
         const SourceDocument missing = store.createFromFile(
             appData.filePath(QStringLiteral("missing.txt")), &error);
         check(missing.id.isEmpty() && !error.isEmpty(), "a missing file is refused");
+    }
+
+    // Text search uses the same visible-text loader as the reader/blocks:
+    // HTML markup is not indexed and its content is searchable.
+    {
+        const QString htmlPath = appData.filePath(QStringLiteral("index-source.html"));
+        QFile source(htmlPath);
+        check(source.open(QIODevice::WriteOnly), "search test HTML is writable");
+        source.write("<html><body><p>Visible alphauniqueword here.</p>"
+                     "<p><strong>betauniqueword</strong> follows.</p></body></html>");
+        source.close();
+        SearchIndex index(appData.filePath(QStringLiteral("search-test.sqlite")));
+        index.indexNote(QStringLiteral("note-1"), QStringLiteral("Search test"),
+                        QStringLiteral("Body text."));
+        index.indexSource(QStringLiteral("doc-1"), htmlPath);
+        index.flush();
+        const QVector<SearchIndex::Hit> hits =
+            index.search(QStringLiteral("alphauniqueword"), 10);
+        bool foundPage = false;
+        for (const SearchIndex::Hit &hit : hits) {
+            if (hit.kind == SearchIndex::Hit::Page && hit.path == htmlPath && hit.page == 0) {
+                foundPage = true;
+            }
+        }
+        check(foundPage, "HTML source is indexed by its visible text");
+        check(index.search(QStringLiteral("strong"), 10).isEmpty(),
+              "HTML markup is not indexed as text");
     }
 
     // Canvas works: a 1080-wide sheet with placed text/source objects and an

@@ -1,16 +1,20 @@
 #include "searchindex.h"
 
+#include "sourceblock.h"
+
 #include <QDateTime>
 #include <QFileInfo>
 #include <QPdfDocument>
 #include <QPdfSelection>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QTextDocument>
 #include <QThread>
 
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <atomic>
 
 namespace {
 
@@ -45,8 +49,8 @@ sqlite3 *openDb(const QString &path)
     // source is re-indexed once with the new rules.
     sqlite3_exec(db,
         "BEGIN;"
-        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '2';"
-        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '2');"
+        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '3';"
+        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '3');"
         "COMMIT;", nullptr, nullptr, nullptr);
     return db;
 }
@@ -164,9 +168,11 @@ public:
         sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
     }
 
+    void requestStop() { m_stop.store(true); }
+
     void indexSource(const QString &noteId, const QString &path)
     {
-        if (!m_db) return;
+        if (!m_db || m_stop.load()) return;
         const QFileInfo info(path);
         if (!info.isFile()) {
             removeSource(noteId, path);
@@ -196,6 +202,7 @@ public:
             if (doc.load(path) != QPdfDocument::Error::None) return;
             pages.reserve(doc.pageCount());
             for (int p = 0; p < doc.pageCount(); ++p) {
+                if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
                 reportProgress(path, p, doc.pageCount());
                 QString text = doc.getAllText(p).text();
                 // Rejoin words hyphenated at line breaks: pdfium emits U+FFFE
@@ -206,38 +213,56 @@ public:
                 pages.append(text);
             }
         } else {
-            // Text sources (txt/md/html/epub) have no pages. Index them in
+            // Text sources (txt/md/html/epub) have no pages. Use the same
+            // loader as the reader and block extractor so HTML/EPUB index
+            // their visible text rather than markup, then split it into
             // ~3000-character sections: FTS5 ranking and snippet() cost grows
             // with row size, and one book-sized row made a common-word query
             // take seconds. Sections keep every row page-sized.
-            QFile file(path);
-            if (file.open(QIODevice::ReadOnly)) {
-                const QString text = QString::fromUtf8(file.readAll());
-                constexpr qsizetype kSection = 3000;
-                qsizetype from = 0;
-                while (from < text.size()) {
-                    qsizetype to = qMin(from + kSection, text.size());
-                    if (to < text.size()) {
-                        const qsizetype space = text.lastIndexOf(QLatin1Char(' '), to);
-                        if (space > from) to = space;
-                    }
-                    pages.append(text.mid(from, to - from));
-                    from = to;
+            bool plain = false;
+            const QString raw = SourceBlockExtractor::sourceContent(path, &plain);
+            if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
+            if (raw.isNull()) return;
+            QString text = raw;
+            if (!plain) {
+                QTextDocument document;
+                document.setHtml(raw);
+                text = document.toPlainText();
+            }
+            constexpr qsizetype kSection = 3000;
+            qsizetype from = 0;
+            while (from < text.size()) {
+                if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
+                qsizetype to = qMin(from + kSection, text.size());
+                if (to < text.size()) {
+                    const qsizetype space = text.lastIndexOf(QLatin1Char(' '), to);
+                    if (space > from) to = space;
                 }
+                pages.append(text.mid(from, to - from));
+                from = to;
             }
         }
 
+        if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
         sqlite3_exec(m_db, "BEGIN", nullptr, nullptr, nullptr);
         bind(m_deletePages, 1, noteId);
         bind(m_deletePages, 2, path);
         run(m_deletePages);
         for (int p = 0; p < pages.size(); ++p) {
+            if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) {
+                sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+                return;
+            }
             if (pages.at(p).trimmed().isEmpty()) continue;
             bind(m_insertPage, 1, noteId);
             bind(m_insertPage, 2, path);
             sqlite3_bind_int(m_insertPage, 3, p);
             bind(m_insertPage, 4, pages.at(p));
             run(m_insertPage);
+        }
+        if (m_stop.load()) {
+            sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+            return;
         }
         bind(m_setFile, 1, noteId);
         bind(m_setFile, 2, path);
@@ -250,6 +275,7 @@ public:
 private:
     QString m_path;
     sqlite3 *m_db = nullptr;
+    std::atomic<bool> m_stop{false};
     sqlite3_stmt *m_deleteNote = nullptr, *m_insertNote = nullptr, *m_deletePages = nullptr,
                  *m_insertPage = nullptr, *m_fileState = nullptr, *m_setFile = nullptr,
                  *m_deleteFile = nullptr, *m_deleteNoteFiles = nullptr, *m_deleteNotePages = nullptr;
@@ -257,6 +283,7 @@ private:
 
 SearchIndex::SearchIndex(const QString &databasePath, QObject *parent)
     : QObject(parent)
+    , m_state(std::make_shared<SharedState>())
     , m_thread(new QThread(this))
     , m_worker(new Worker(databasePath))
 {
@@ -296,6 +323,12 @@ SearchIndex::SearchIndex(const QString &databasePath, QObject *parent)
 
 SearchIndex::~SearchIndex()
 {
+    // Reject callbacks first, then cooperate with the reader and writer:
+    // queries are interrupted through sqlite3 and source extraction checks
+    // the stop flag between pages/sections, so both threads drain promptly.
+    m_state->alive.store(false);
+    m_worker->requestStop();
+    m_thread->requestInterruption();
     if (m_db) sqlite3_interrupt(m_db);
     m_readerThread->quit();
     m_readerThread->wait();
@@ -366,21 +399,22 @@ QString SearchIndex::toFtsQuery(const QString &text)
 
 quint64 SearchIndex::searchAsync(const QString &text, int limit, QObject *receiver, Callback done)
 {
-    const quint64 generation = ++m_generation;
+    const std::shared_ptr<SharedState> state = m_state;
+    const quint64 generation = ++state->generation;
     if (m_db) {
         sqlite3_interrupt(m_db); // abort a stale query mid-flight (thread-safe)
     }
     QPointer<QObject> target(receiver);
-    QMetaObject::invokeMethod(m_reader, [this, generation, text, limit, target, done] {
-        if (generation != m_generation.load()) {
+    QMetaObject::invokeMethod(m_reader, [this, state, generation, text, limit, target, done] {
+        if (!state->alive.load() || generation != state->generation.load()) {
             return; // superseded before it started
         }
         const QVector<Hit> hits = runQuery(text, limit);
-        if (generation != m_generation.load() || !target) {
+        if (!state->alive.load() || generation != state->generation.load() || !target) {
             return;
         }
-        QMetaObject::invokeMethod(target, [this, generation, hits, done] {
-            if (generation == m_generation.load()) {
+        QMetaObject::invokeMethod(target, [state, generation, hits, done] {
+            if (state->alive.load() && generation == state->generation.load()) {
                 done(generation, hits);
             }
         }, Qt::QueuedConnection);

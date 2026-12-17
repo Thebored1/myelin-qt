@@ -183,7 +183,7 @@ public:
         if (!m_blocks->open(&blockError)) m_blocks.reset();
     }
 
-    void requestStop() { m_stop = true; }
+    void requestStop() { m_stop.store(true); }
     bool idle() const { return !m_processing && !m_haveCurrent && m_jobs.isEmpty(); }
 
     void setUseGpu(bool useGpu)
@@ -238,6 +238,10 @@ public:
     {
         QVector<ParagraphHit> hits;
         if (query.trimmed().isEmpty()) {
+            return hits;
+        }
+        if (m_stop.load()) {
+            if (error) *error = tr("Stopping.");
             return hits;
         }
         ensureCache();
@@ -785,6 +789,10 @@ private:
         if (!m_verified) {
             publish(ParagraphStatus::Starting, tr("Checking the paragraph model…"));
             m_modelPath = ModelFiles::findModel();
+            if (m_stop.load()) {
+                if (error) *error = tr("Stopping.");
+                return false;
+            }
             if (m_modelPath.isEmpty() || !QFileInfo(m_modelPath).isFile()) {
                 return fail(tr("Paragraph model not found. Expected %1 (or set "
                                "MYELIN_HARRIER_MODEL).")
@@ -796,6 +804,10 @@ private:
                                 .arg(m_modelPath).arg(size).arg(m_manifest.sizeBytes), error);
             }
             const QByteArray sha = AnchorResolver::cachedFileSha256(m_modelPath);
+            if (m_stop.load()) {
+                if (error) *error = tr("Stopping.");
+                return false;
+            }
             if (QString::fromLatin1(sha.toHex()) != m_manifest.sha256) {
                 return fail(tr("%1 does not match the pinned SHA-256 %2… — refusing to load it.")
                                 .arg(m_modelPath)
@@ -1026,6 +1038,7 @@ private:
 
 ParagraphIndex::ParagraphIndex(const QString &databasePath, bool useGpu, QObject *parent)
     : QObject(parent)
+    , m_state(std::make_shared<SharedState>())
     , m_thread(new QThread(this))
     , m_worker(new Worker(this, databasePath, useGpu))
     , m_useGpu(useGpu)
@@ -1040,12 +1053,15 @@ ParagraphIndex::ParagraphIndex(const QString &databasePath, bool useGpu, QObject
 
 ParagraphIndex::~ParagraphIndex()
 {
+    // Cooperative shutdown: in-flight HTTP requests abort on the stop tick,
+    // extraction checks thread interruption between pages, and server
+    // startup loops poll the stop flag. No QThread::terminate() (which could
+    // interrupt SQLite or leave the child process behind).
+    m_state->alive.store(false);
     m_worker->requestStop();
+    m_thread->requestInterruption();
     m_thread->quit();
-    if (!m_thread->wait(12000)) {
-        m_thread->terminate();
-        m_thread->wait(2000);
-    }
+    m_thread->wait();
 }
 
 void ParagraphIndex::publishStatus(ParagraphStatus status, const QString &message,
@@ -1091,19 +1107,20 @@ void ParagraphIndex::setUseGpu(bool useGpu)
 quint64 ParagraphIndex::searchAsync(const QString &query, int limit, QObject *receiver,
                                     Callback done, const QString &noteFilter)
 {
-    const quint64 generation = ++m_generation;
+    const std::shared_ptr<SharedState> state = m_state;
+    const quint64 generation = ++state->generation;
     QPointer<QObject> target(receiver);
-    QMetaObject::invokeMethod(m_worker, [this, generation, query, limit, target, done, noteFilter] {
-        if (generation != m_generation.load()) {
+    QMetaObject::invokeMethod(m_worker, [this, state, generation, query, limit, target, done, noteFilter] {
+        if (!state->alive.load() || generation != state->generation.load()) {
             return;
         }
         QString error;
         const QVector<ParagraphHit> hits = m_worker->searchBlocking(query, limit, &error, noteFilter);
-        if (generation != m_generation.load() || !target) {
+        if (!state->alive.load() || generation != state->generation.load() || !target) {
             return;
         }
-        QMetaObject::invokeMethod(target, [this, generation, hits, error, done] {
-            if (generation == m_generation.load()) {
+        QMetaObject::invokeMethod(target, [state, generation, hits, error, done] {
+            if (state->alive.load() && generation == state->generation.load()) {
                 done(generation, hits, error);
             }
         }, Qt::QueuedConnection);

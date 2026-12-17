@@ -36,7 +36,8 @@ QString defaultServerPath();
 //   MYELIN_HARRIER_MODEL / MYELIN_LLAMA_SERVER
 //   app-data models/ and bin/
 //   llama-server on PATH (runtime only)
-//   development fallbacks for this machine's built trees
+//   development fallbacks for this machine's built trees, only when
+//   MYELIN_DEV_PATHS=1 (also enables LM Studio backend discovery)
 QString findModel();
 QString findLlamaServer();
 QStringList modelCandidates();

@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 
 class QThread;
 
@@ -89,9 +90,16 @@ private:
     class Worker;
     void publishStatus(ParagraphStatus status, const QString &message, int done = 0, int total = 0);
 
+    // Shared with queued callbacks so they never dereference a destroyed
+    // ParagraphIndex; generation and lifetime are both lock-free atomics.
+    struct SharedState
+    {
+        std::atomic<quint64> generation{0};
+        std::atomic<bool> alive{true};
+    };
+    std::shared_ptr<SharedState> m_state;
     QThread *m_thread = nullptr;
     Worker *m_worker = nullptr;
-    std::atomic<quint64> m_generation{0};
     bool m_useGpu = true;
     ParagraphStatus m_status = ParagraphStatus::Unavailable;
     QString m_statusMessage;

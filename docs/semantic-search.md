@@ -38,11 +38,12 @@ The app looks, in order, at:
    and `<AppDataLocation>/bin/llama-server`
    (on Linux: `~/.local/share/Myelin/Myelin Notes/`)
 3. `llama-server` on `PATH`
-4. development fallbacks (`~/work/llama.cpp/build/bin/...`, then LM Studio
-   backend builds under `~/.lmstudio/extensions/backends/`)
+4. development fallbacks, only when `MYELIN_DEV_PATHS=1`:
+   `~/work/scifact-bench/quants/...` (model), `~/work/llama.cpp/build/bin/...`
+   and LM Studio backend builds under `~/.lmstudio/extensions/backends/`
 
-A symlink is fine. On this machine they point at the benchmark copy of the
-model and the CUDA llama.cpp backend:
+A symlink is fine. On the development machine the installed symlinks point at
+the benchmark copy of the model and the CUDA llama.cpp backend:
 
 ```sh
 mkdir -p ~/.local/share/Myelin/"Myelin Notes"/{models,bin}

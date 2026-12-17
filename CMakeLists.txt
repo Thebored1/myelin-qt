@@ -5,9 +5,9 @@ project(MyelinNotes VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Only LGPL-licensed Qt modules are used: Core, Gui and Widgets.
-# Do not add GPL-only modules (Qt Charts, Qt Data Visualization,
-# Qt Virtual Keyboard, ...).
+# Only LGPL-licensed Qt modules are used: Core, Gui, Widgets, Pdf,
+# PdfWidgets and Network. Do not add GPL-only modules (Qt Charts,
+# Qt Data Visualization, Qt Virtual Keyboard, ...).
 # QtPdf is available as LGPL-3 (Debian copyright: "LGPL-3 or GPL-2");
 # we use it under LGPLv3. No GPL-only Qt module is used.
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Pdf PdfWidgets Network)
@@ -21,6 +21,17 @@ find_library(MD4C_HTML_LIBRARY NAMES md4c-html REQUIRED)
 find_package(SQLite3 REQUIRED)
 
 qt_standard_project_setup()
+
+option(MYELIN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(MYELIN_SANITIZE)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+        add_link_options(-fsanitize=address,undefined)
+        add_compile_definitions(MYELIN_SANITIZE=1)
+    else()
+        message(WARNING "MYELIN_SANITIZE is only supported with GCC and Clang")
+    endif()
+endif()
 
 # App code lives in a static library so the performance benchmark links the
 # exact same code as the app.
@@ -106,14 +117,28 @@ qt_add_resources(myelin-core "fonts"
 target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR})
 
 # pdfium (BSD-3/Apache-2.0, prebuilt from bblanchon/pdfium-binaries) for PDF
-# geometry QtPdf does not expose. Loaded at runtime with dlopen (see
+# geometry QtPdf does not expose. Loaded at runtime (LoadLibrary / dlopen, see
 # pdfiumlib.h), never linked: it carries its own FreeType. Only its headers
 # are used at build time; the library is copied next to the executables.
 set(PDFIUM_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/pdfium)
+if(WIN32)
+    set(PDFIUM_LIBRARY_NAME "pdfium.dll")
+elseif(APPLE)
+    set(PDFIUM_LIBRARY_NAME "libpdfium.dylib")
+else()
+    set(PDFIUM_LIBRARY_NAME "libpdfium.so")
+endif()
+set(PDFIUM_LIBRARY_SOURCE "${PDFIUM_DIR}/lib/${PDFIUM_LIBRARY_NAME}" CACHE FILEPATH
+    "Platform pdfium shared library copied next to the executables")
+if(NOT EXISTS "${PDFIUM_LIBRARY_SOURCE}")
+    message(FATAL_ERROR
+        "pdfium library not found at ${PDFIUM_LIBRARY_SOURCE}. "
+        "Provide a platform build for ${PDFIUM_LIBRARY_NAME} via -DPDFIUM_LIBRARY_SOURCE=/path/to/library.")
+endif()
 target_include_directories(myelin-core PUBLIC ${PDFIUM_DIR}/include)
 target_compile_definitions(myelin-core PRIVATE
-    MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_DIR}/lib/libpdfium.so")
-configure_file(${PDFIUM_DIR}/lib/libpdfium.so ${CMAKE_CURRENT_BINARY_DIR}/libpdfium.so COPYONLY)
+    MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_LIBRARY_SOURCE}")
+configure_file("${PDFIUM_LIBRARY_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/${PDFIUM_LIBRARY_NAME}" COPYONLY)
 if(APPLE)
     enable_language(OBJCXX)
     target_sources(myelin-core PRIVATE src/windowchrome_mac.mm)
@@ -156,9 +181,16 @@ if(MYELIN_BUILD_BENCH)
     qt_add_executable(selection-test tests/selection_test.cpp)
     target_link_libraries(selection-test PRIVATE myelin-core Qt6::Test)
     add_test(NAME selection COMMAND selection-test)
-    set_tests_properties(performance PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
-        TIMEOUT 300)
+
+    qt_add_executable(regression-test tests/regression_test.cpp)
+    target_link_libraries(regression-test PRIVATE myelin-core)
+    add_test(NAME regression COMMAND regression-test)
+
+    set_tests_properties(performance network-dialog formatting semantic selection regression
+        PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(performance PROPERTIES TIMEOUT 300)
+    set_tests_properties(network-dialog formatting semantic selection regression
+        PROPERTIES TIMEOUT 120)
 endif()
 
 include(GNUInstallDirs)

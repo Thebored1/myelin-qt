@@ -1,5 +1,6 @@
 #include "notestore.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -150,17 +151,23 @@ void NoteStore::load()
     for (const QFileInfo &info : files) {
         QFile file(info.filePath());
         if (!file.open(QIODevice::ReadOnly)) {
+            qWarning().noquote() << "note store: cannot read" << info.filePath() << ":"
+                                 << file.errorString() << "(skipped)";
             continue;
         }
 
         QJsonParseError error;
         const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
         if (error.error != QJsonParseError::NoError || !document.isObject()) {
+            qWarning().noquote() << "note store: skipping corrupt record" << info.filePath()
+                                 << ":" << error.errorString();
             continue;
         }
 
         Note note = Note::fromJson(document.object());
         if (note.id.isEmpty() || note.id != info.completeBaseName()) {
+            qWarning().noquote() << "note store: skipping record with mismatched id"
+                                 << info.filePath();
             continue;
         }
         if (!note.modified.isValid()) {

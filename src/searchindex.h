@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <functional>
+#include <memory>
 
 struct sqlite3;
 struct sqlite3_stmt;
@@ -50,7 +51,7 @@ public:
     // The GUI thread never waits on a query.
     using Callback = std::function<void(quint64 generation, const QVector<Hit> &hits)>;
     quint64 searchAsync(const QString &text, int limit, QObject *receiver, Callback done);
-    quint64 latestGeneration() const { return m_generation.load(); }
+    quint64 latestGeneration() const { return m_state->generation.load(); }
 
     // Blocking variant (tests/benchmarks).
     QVector<Hit> search(const QString &text, int limit = 30);
@@ -73,11 +74,18 @@ private:
     QVector<Hit> runQuery(const QString &text, int limit) const; // reader thread only
 
     class Worker;
+    // Shared with queued callbacks so a callback can never touch a destroyed
+    // SearchIndex, and stale generations are rejected without a lock.
+    struct SharedState
+    {
+        std::atomic<quint64> generation{0};
+        std::atomic<bool> alive{true};
+    };
+    std::shared_ptr<SharedState> m_state;
     QThread *m_thread = nullptr;
     Worker *m_worker = nullptr;
     QThread *m_readerThread = nullptr;
     QObject *m_reader = nullptr;          // context object living on the reader thread
-    std::atomic<quint64> m_generation{0};
     sqlite3 *m_db = nullptr; // read connection, used only on the reader thread
     // Two steps per table: rank (rowid + bm25 only), then snippet for the
     // few rows shown, looked up by rowid.

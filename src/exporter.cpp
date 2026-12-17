@@ -330,7 +330,7 @@ bool exportNote(const Note &note, const QString &directory, const QString &block
     }
     const QJsonDocument anchorsDoc(anchors);
 
-    QString body = MarkdownRenderer::toHtml(note.body);
+    QString body = MarkdownRenderer::toExportHtml(note.body);
     static const QRegularExpression link(QStringLiteral("<a href=\"anchor:([a-z][a-z0-9]*)\">(.*?)</a>"));
     QString out;
     qsizetype last = 0;

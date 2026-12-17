@@ -22,8 +22,11 @@ import hashlib, json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def sha256(path):
+    h = hashlib.sha256()
     with open(path, 'rb') as f:
-        return hashlib.sha256(f.read()).hexdigest()
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
 
 def pages_of(path):
     if path.lower().endswith('.pdf'):

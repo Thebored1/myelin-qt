@@ -1003,11 +1003,8 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
 
 
 
-QStringList epubEntries(const QString &path)
+QStringList epubEntries(const QByteArray &data)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    const QByteArray data = file.readAll();
     if (data.size() < 22) return {};
     int eocd = -1;
     for (int i = data.size() - 22; i >= 0; --i) {
@@ -1054,13 +1051,10 @@ QStringList epubEntries(const QString &path)
     return names;
 }
 
-QString readEpubEntry(const QString &path, const QString &spec)
+QString readEpubEntry(const QByteArray &data, const QString &spec)
 {
     const QStringList parts = spec.split(QLatin1Char('|'));
     if (parts.size() != 4) return {};
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) return {};
-    const QByteArray data = file.readAll();
     const int local = parts.at(0).toInt();
     if (local < 0 || local + 30 > data.size()) return {};
     auto u16 = [&data](int at) {
@@ -1738,9 +1732,14 @@ QString SourceBlockExtractor::sourceContent(const QString &path, bool *plain)
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (plain) *plain = false;
     if (suffix == QLatin1String("epub")) {
+        // Read the archive once; per-chapter reads used to re-open and
+        // re-read the whole file for every entry (O(entries x size)).
+        QFile archive(path);
+        if (!archive.open(QIODevice::ReadOnly)) return QString();
+        const QByteArray data = archive.readAll();
         QString html;
-        for (const QString &entry : epubEntries(path)) {
-            html += readEpubEntry(path, entry);
+        for (const QString &entry : epubEntries(data)) {
+            html += readEpubEntry(data, entry);
         }
         return html;
     }
