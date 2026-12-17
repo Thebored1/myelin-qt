@@ -37,11 +37,23 @@ endif()
 # exact same code as the app.
 qt_add_library(myelin-core STATIC
     src/mainwindow.h
+    src/mainwindow_p.h
     src/mainwindow.cpp
+    src/mainwindow_canvas.cpp
+    src/mainwindow_editor.cpp
+    src/mainwindow_sources.cpp
+    src/mainwindow_ui.cpp
+    src/mainwindow_worklist.cpp
     src/anchor.h
     src/anchor.cpp
     src/markdowneditor.h
+    src/markdowneditor_p.h
     src/markdowneditor.cpp
+    src/markdowneditor_edit.cpp
+    src/markdowneditor_format.cpp
+    src/markdowneditor_render.cpp
+    src/markdowneditor_scroll.cpp
+    src/markdowneditor_tables.cpp
     src/markdownrenderer.h
     src/markdownrenderer.cpp
     src/note.h
@@ -53,13 +65,32 @@ qt_add_library(myelin-core STATIC
     src/canvasstore.h
     src/canvasstore.cpp
     src/canvaswidget.h
+    src/canvaswidget_p.h
     src/canvaswidget.cpp
+    src/canvaswidget_camera.cpp
+    src/canvaswidget_edit.cpp
+    src/canvaswidget_input.cpp
+    src/canvaswidget_paint.cpp
+    src/canvaswidget_sources.cpp
     src/sourceexcursion.h
     src/sourceexcursion.cpp
     src/sourcepane.h
+    src/sourcepane_p.h
     src/sourcepane.cpp
+    src/sourcepane_find.cpp
+    src/sourcepane_helpers.cpp
+    src/sourcepane_liquid.cpp
+    src/sourcepane_marks.cpp
+    src/sourcepane_ui.cpp
+    src/sourcepane_views.cpp
     src/pdfselectionview.h
+    src/pdfselectionview_p.h
     src/pdfselectionview.cpp
+    src/pdfselectionview_annotations.cpp
+    src/pdfselectionview_geometry.cpp
+    src/pdfselectionview_input.cpp
+    src/pdfselectionview_paint.cpp
+    src/pdfselectionview_selection.cpp
     src/sourcemark.h
     src/sourcemark.cpp
     src/modelmanifest.h
@@ -72,10 +103,20 @@ qt_add_library(myelin-core STATIC
     src/paragraphindex.cpp
     src/sourceblock.h
     src/sourceblock.cpp
+    src/sourceblockstore.cpp
+    src/sourceblockextract.cpp
+    src/sourceblocktext.cpp
+    src/sourceblockindex.cpp
     src/pdfiumlib.h
     src/pdfiumlib.cpp
     src/liquidview.h
+    src/liquidview_p.h
     src/liquidview.cpp
+    src/liquidview_crops.cpp
+    src/liquidview_input.cpp
+    src/liquidview_layout.cpp
+    src/liquidview_paint.cpp
+    src/liquidview_selection.cpp
     src/theme.h
     src/theme.cpp
     src/activitybar.h

@@ -1,0 +1,277 @@
+#include "canvaswidget.h"
+
+#include "theme.h"
+
+#include <QFileInfo>
+#include <QFont>
+#include <QFontMetrics>
+#include <QFontMetricsF>
+#include <QLineF>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPdfDocument>
+#include <QPdfDocumentRenderOptions>
+#include <QPdfPageRenderer>
+#include <QPolygonF>
+#include <QTextLayout>
+#include <QTextOption>
+#include <QUuid>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+
+
+#include "canvaswidget_p.h"
+
+using namespace CanvasDetail;
+
+qreal CanvasWidget::cameraScale() const
+{
+    if (width() <= 0) return 1.0;
+    return width() * m_zoom / CanvasWork::kWidth;
+}
+
+qreal CanvasWidget::currentScale() const
+{
+    return qMax<qreal>(0.001, cameraScale());
+}
+
+QPointF CanvasWidget::worldToViewport(const QPointF &world) const
+{
+    const qreal s = currentScale();
+    return QPointF((world.x() - m_centerX) * s + width() / 2.0,
+                   (world.y() - m_centerY) * s + height() / 2.0);
+}
+
+QPointF CanvasWidget::viewportToWorld(const QPointF &view) const
+{
+    const qreal s = currentScale();
+    return QPointF((view.x() - width() / 2.0) / s + m_centerX,
+                   (view.y() - height() / 2.0) / s + m_centerY);
+}
+
+void CanvasWidget::resetCamera()
+{
+    if (width() <= 0) return;
+    m_cameraSet = true;
+    m_zoom = 1.0;
+    m_centerX = CanvasWork::kWidth / 2;
+    const qreal s = currentScale();
+    const qreal visibleHeight = height() / qMax<qreal>(0.001, s);
+    m_centerY = visibleHeight / 2.0; // top of the canvas at the top of the viewport
+    update();
+}
+
+void CanvasWidget::setCamera(qreal centerX, qreal centerY, qreal zoom)
+{
+    m_centerX = centerX;
+    m_centerY = centerY;
+    m_zoom = qBound<qreal>(kMinZoom, zoom, kMaxZoom);
+    m_cameraSet = true;
+    update();
+}
+
+void CanvasWidget::startCameraAnimation(const QPointF &center, qreal zoom, int durationMs)
+{
+    if (durationMs <= 0) {
+        stopCameraAnimation();
+        setCamera(center.x(), center.y(), zoom);
+        return;
+    }
+    m_animating = true;
+    m_animDuration = durationMs;
+    m_animFromX = m_centerX;
+    m_animFromY = m_centerY;
+    m_animFromZoom = m_zoom;
+    m_animToX = center.x();
+    m_animToY = center.y();
+    m_animToZoom = qBound<qreal>(kMinZoom, zoom, kMaxZoom);
+    m_animClock.restart();
+    if (!m_animTimer->isActive()) m_animTimer->start();
+}
+
+void CanvasWidget::stopCameraAnimation()
+{
+    if (m_animTimer) m_animTimer->stop();
+    m_animating = false;
+}
+
+void CanvasWidget::tickCameraAnimation()
+{
+    if (!m_animating) {
+        m_animTimer->stop();
+        return;
+    }
+    const qreal t = m_animDuration > 0
+        ? qBound<qreal>(0.0, qreal(m_animClock.elapsed()) / m_animDuration, 1.0)
+        : 1.0;
+    const qreal e = t * t * (3.0 - 2.0 * t);
+    m_centerX = m_animFromX + (m_animToX - m_animFromX) * e;
+    m_centerY = m_animFromY + (m_animToY - m_animFromY) * e;
+    m_zoom = qBound<qreal>(kMinZoom,
+        std::exp(std::log(m_animFromZoom) + (std::log(m_animToZoom) - std::log(m_animFromZoom)) * e),
+        kMaxZoom);
+    if (t >= 1.0) {
+        m_centerX = m_animToX;
+        m_centerY = m_animToY;
+        m_zoom = m_animToZoom;
+        m_animating = false;
+        m_animTimer->stop();
+    }
+    update();
+}
+
+void CanvasWidget::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (!m_cameraSet && width() > 0) resetCamera();
+    update();
+}
+
+
+void CanvasWidget::setExploring(bool exploring)
+{
+    if (m_mode != Mode::Read) exploring = false;
+    if (m_exploring == exploring) return;
+    m_exploring = exploring;
+    emit exploringChanged(m_exploring);
+    update();
+}
+
+void CanvasWidget::pauseRoute()
+{
+    if (m_mode != Mode::Read) return;
+    setExploring(true);
+}
+
+void CanvasWidget::addView()
+{
+    CanvasView view;
+    view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    view.centerX = m_centerX;
+    view.centerY = m_centerY;
+    view.zoom = m_zoom;
+    m_canvas.views.append(view);
+    m_routePos = m_canvas.views.size() - 1;
+    m_focusedLinkObject.clear();
+    setExploring(false);
+    recomputeContentHeight();
+    emit viewsChanged();
+    emit edited();
+    emit statusMessage(tr("Recorded view %1").arg(m_canvas.views.size()));
+    update();
+}
+
+void CanvasWidget::removeView(int index)
+{
+    if (index < 0 || index >= m_canvas.views.size()) return;
+    m_canvas.views.removeAt(index);
+    m_routePos = m_canvas.views.isEmpty() ? 0
+        : qBound<qreal>(0, m_routePos, qreal(m_canvas.views.size() - 1));
+    if (m_mode == Mode::Read && !m_exploring && !m_canvas.views.isEmpty()) applyRouteCamera();
+    emit viewsChanged();
+    emit edited();
+    update();
+}
+
+void CanvasWidget::moveView(int from, int to)
+{
+    if (from < 0 || from >= m_canvas.views.size()) return;
+    to = qBound(0, to, int(m_canvas.views.size()) - 1);
+    if (from == to) return;
+    m_canvas.views.move(from, to);
+    if (m_mode == Mode::Read && !m_exploring && !m_canvas.views.isEmpty()) applyRouteCamera();
+    emit viewsChanged();
+    emit edited();
+    update();
+}
+
+void CanvasWidget::goToView(int index, bool animate)
+{
+    if (index < 0 || index >= m_canvas.views.size()) return;
+    stopCameraAnimation();
+    m_routePos = index;
+    const bool wasExploring = m_exploring;
+    m_exploring = false;
+    m_focusedLinkObject.clear();
+    if (wasExploring) emit exploringChanged(false);
+    const CanvasView &view = m_canvas.views.at(index);
+    if (animate) {
+        startCameraAnimation(QPointF(view.centerX, view.centerY), view.zoom);
+    } else {
+        setCamera(view.centerX, view.centerY, view.zoom);
+    }
+    update();
+}
+
+void CanvasWidget::overview()
+{
+    const qreal h = qMax<qreal>(1, contentHeight());
+    const qreal padding = 36;
+    const qreal cropW = qMax<qreal>(100, width() - padding * 2);
+    const qreal cropH = qMax<qreal>(100, height() - padding * 2);
+    const qreal scale = qMin(cropW / CanvasWork::kWidth, cropH / h);
+    const qreal zoom = qBound<qreal>(kMinZoom, scale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
+    if (m_mode == Mode::Read) {
+        m_focusedLinkObject.clear();
+        setExploring(true);
+    }
+    startCameraAnimation(QPointF(CanvasWork::kWidth / 2, h / 2), zoom);
+    emit statusMessage(tr("Canvas overview"));
+}
+
+void CanvasWidget::resumeRoute()
+{
+    if (m_mode != Mode::Read) return;
+    const bool wasExploring = m_exploring;
+    m_exploring = false;
+    m_focusedLinkObject.clear();
+    if (wasExploring) emit exploringChanged(false);
+    if (m_canvas.views.isEmpty()) {
+        resetCamera();
+        return;
+    }
+    const int index = qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1);
+    m_routePos = index;
+    const CanvasView &view = m_canvas.views.at(index);
+    startCameraAnimation(QPointF(view.centerX, view.centerY), view.zoom);
+    update();
+}
+
+void CanvasWidget::applyRouteCamera()
+{
+    if (m_canvas.views.isEmpty()) return;
+    const int n = int(m_canvas.views.size());
+    const qreal pos = qBound<qreal>(0, m_routePos, qreal(n - 1));
+    const int i = qMin(int(std::floor(pos)), n - 1);
+    const int j = qMin(i + 1, n - 1);
+    const qreal f = pos - i;
+    const CanvasView &a = m_canvas.views.at(i);
+    const CanvasView &b = m_canvas.views.at(j);
+    m_centerX = a.centerX + (b.centerX - a.centerX) * f;
+    m_centerY = a.centerY + (b.centerY - a.centerY) * f;
+    m_zoom = qBound<qreal>(kMinZoom,
+        std::exp(std::log(a.zoom) + (std::log(b.zoom) - std::log(a.zoom)) * f), kMaxZoom);
+    m_cameraSet = true;
+    update();
+}
+
+void CanvasWidget::setRoutePosition(qreal position)
+{
+    const qreal maxPos = m_canvas.views.isEmpty() ? 0 : qreal(m_canvas.views.size() - 1);
+    m_routePos = qBound<qreal>(0, position, maxPos);
+    stopCameraAnimation();
+    if (m_mode == Mode::Read) {
+        const bool wasExploring = m_exploring;
+        m_exploring = false;
+        m_focusedLinkObject.clear();
+        if (wasExploring) emit exploringChanged(false);
+        applyRouteCamera();
+    }
+    update();
+}
+

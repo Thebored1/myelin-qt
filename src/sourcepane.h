@@ -130,6 +130,7 @@ protected:
     bool eventFilter(QObject *object, QEvent *event) override;
 
 private:
+    void buildUi();
     QVector<QString> m_paths;
     int m_index = -1;
     QPdfDocument *m_pdfDocument = nullptr;

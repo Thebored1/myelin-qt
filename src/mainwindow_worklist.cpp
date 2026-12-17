@@ -1,0 +1,638 @@
+#include "mainwindow.h"
+
+#include "markdowneditor.h"
+#include "activitybar.h"
+#include "documentstore.h"
+#include "canvasstore.h"
+#include "canvaswidget.h"
+#include "sourceexcursion.h"
+#include "exporter.h"
+#include "findbar.h"
+#include "homewidgets.h"
+#include "paperfetch.h"
+#include "paragraphindex.h"
+#include "searchindex.h"
+#include "searchpalette.h"
+#include "markdownrenderer.h"
+#include "note.h"
+#include "notestore.h"
+#include "sourcepane.h"
+#include "theme.h"
+#include "windowchrome.h"
+
+#include <QAction>
+#include <QResizeEvent>
+#include <functional>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QLocale>
+#include <QGridLayout>
+#include <QScrollArea>
+#include <QStackedWidget>
+#include <QFrame>
+#include <QFontDatabase>
+#include <QApplication>
+#include <QInputDialog>
+#include <QMenu>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QSaveFile>
+#include <QUrlQuery>
+#include <QJsonObject>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QImageReader>
+#include <QPlainTextEdit>
+#include <QSpinBox>
+#include <QPdfDocument>
+#include <QPixmap>
+#include <QScreen>
+#include <QCloseEvent>
+#include <QDir>
+#include <QSettings>
+#include <QEvent>
+#include <QFile>
+#include <QFileDialog>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QFont>
+#include <QKeyEvent>
+#include <QKeySequence>
+#include <QShowEvent>
+#include <QHBoxLayout>
+#include <QKeySequence>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSplitter>
+#include <QSignalBlocker>
+#include <QStatusBar>
+#include <QTime>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <QVector>
+
+#include <algorithm>
+
+#include "mainwindow_p.h"
+
+using namespace MainWindowDetail;
+
+void MainWindow::ensureFilterCache()
+{
+    const QString filter = m_search->text().trimmed();
+    if (m_filterCacheValid && m_filterCacheText == filter) return;
+    m_filterCacheValid = true;
+    m_filterCacheText = filter;
+    m_filterMatchedNotes.clear();
+    m_filterMatchedDocs.clear();
+    m_filterMatchedCanvases.clear();
+    if (filter.isEmpty()) return;
+    for (const Note &note : m_store->notes()) {
+        if (note.title.contains(filter, Qt::CaseInsensitive)
+            || note.body.contains(filter, Qt::CaseInsensitive)) {
+            m_filterMatchedNotes.insert(note.id);
+        }
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        if (document.title.contains(filter, Qt::CaseInsensitive)
+            || QFileInfo(document.path).fileName().contains(filter, Qt::CaseInsensitive)) {
+            m_filterMatchedDocs.insert(document.id);
+        }
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        bool match = canvas.title.contains(filter, Qt::CaseInsensitive);
+        if (!match) {
+            for (const CanvasObject &object : canvas.objects) {
+                if (object.kind == QLatin1String("text")
+                    && object.text.contains(filter, Qt::CaseInsensitive)) {
+                    match = true;
+                    break;
+                }
+            }
+        }
+        if (match) m_filterMatchedCanvases.insert(canvas.id);
+    }
+}
+
+QString MainWindow::populateWorkList(bool selectCurrent)
+{
+    const QString preferredId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
+        : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
+    const QString filter = m_search->text().trimmed();
+    ensureFilterCache();
+
+    struct Entry
+    {
+        QString id;
+        QString title;
+        QString tooltip;
+        QString kind;
+        QDateTime modified;
+    };
+    QVector<Entry> entries;
+    entries.reserve(m_store->notes().size() + m_documents->documents().size()
+                    + m_canvases->canvases().size());
+    for (const Note &note : m_store->notes()) {
+        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
+        entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
+                        QStringLiteral("note"), note.modified});
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
+        const QString name = QFileInfo(document.path).fileName();
+        entries.append({document.id, document.displayTitle(),
+                        tr("Document · %1").arg(name), QStringLiteral("document"),
+                        document.modified});
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
+        entries.append({canvas.id, canvas.displayTitle(),
+                        tr("Canvas · %1 objects · %2 views").arg(canvas.objects.size())
+                            .arg(canvas.views.size()),
+                        QStringLiteral("canvas"), canvas.modified});
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.modified > b.modified;
+    });
+
+    m_list->blockSignals(true);
+    m_list->clear();
+    for (const Entry &entry : std::as_const(entries)) {
+        auto *item = new QListWidgetItem(entry.title, m_list);
+        item->setData(Qt::UserRole, entry.id);
+        item->setData(Qt::UserRole + 1, entry.kind);
+        item->setToolTip(entry.tooltip);
+    }
+    int preferredRow = -1;
+    for (int row = 0; row < m_list->count(); ++row) {
+        if (m_list->item(row)->data(Qt::UserRole).toString() == preferredId) {
+            preferredRow = row;
+            break;
+        }
+    }
+    if (selectCurrent) {
+        m_list->setCurrentRow(preferredRow);
+        m_list->blockSignals(false);
+        return {};
+    }
+    m_list->blockSignals(false);
+
+    if (preferredRow >= 0) return preferredId;
+    if (m_list->count() > 0) {
+        return m_list->item(0)->data(Qt::UserRole).toString();
+    }
+    return {};
+}
+
+void MainWindow::refreshList()
+{
+    flushPendingSave();
+    m_filterCacheValid = false;
+    openWork(populateWorkList(false));
+    updateEditorState();
+}
+
+void MainWindow::applyWorkFilter()
+{
+    populateWorkList(true);
+    if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
+}
+
+
+void MainWindow::pruneOrphanedContent()
+{
+    QVector<QString> liveSources;
+    QVector<QByteArray> keepDocs;
+    for (const Note &note : m_store->notes()) {
+        for (const QString &path : note.documents) liveSources.append(path);
+        for (const Anchor &anchor : note.anchors) {
+            if (anchor.sourceSha256.size() == 32) keepDocs.append(anchor.sourceSha256);
+        }
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        liveSources.append(document.path);
+    }
+    m_sources->pruneOrphanedContent(liveSources, keepDocs);
+}
+
+void MainWindow::onSelectionChanged()
+{
+    const QListWidgetItem *item = m_list->currentItem();
+    if (!item) {
+        openWork(QString());
+        return;
+    }
+    const QString kind = item->data(Qt::UserRole + 1).toString();
+    const QString id = item->data(Qt::UserRole).toString();
+    if (kind == QLatin1String("canvas")) {
+        switchToCanvas(id);
+    } else if (kind == QLatin1String("document")) {
+        openDocument(id);
+    } else {
+        switchToNote(id);
+    }
+}
+
+void MainWindow::switchToNote(const QString &id)
+{
+    if (id != m_currentId || !m_currentDocumentId.isEmpty() || !m_currentCanvasId.isEmpty()) {
+        flushPendingSave();
+        saveSourcePaneWidth(); // the work being left keeps its own width
+        m_currentDocumentId.clear();
+        m_currentCanvasId.clear();
+        m_canvasDirty = false;
+        m_currentId = id;
+        loadSourcePaneWidth();
+        if (m_editorPane) m_editorPane->show();
+        loadNoteIntoEditor(id);
+    }
+
+    selectWorkInList(id);
+}
+
+void MainWindow::loadNoteIntoEditor(const QString &id)
+{
+    m_loading = true;
+    if (const Note *existing = m_store->note(id)) {
+        // Older notes point at the user's original files: take private
+        // copies once. Same bytes, so every anchor's hash still matches.
+        bool migrated = false;
+        Note copy = *existing;
+        for (QString &path : copy.documents) {
+            if (m_store->ownsSource(id, path)) {
+                continue;
+            }
+            const QString imported = m_store->importSource(id, path);
+            if (imported.isEmpty()) {
+                continue; // original missing; leave it to show as broken
+            }
+            for (Anchor &anchor : copy.anchors) {
+                if (anchor.sourceUri == path) {
+                    anchor.sourceUri = imported;
+                }
+            }
+            if (copy.sourceInfo.contains(path)) {
+                copy.sourceInfo.insert(imported, copy.sourceInfo.take(path));
+            }
+            path = imported;
+            migrated = true;
+        }
+        if (Note::migrateToAnchorIds(copy)) {
+            migrated = true;
+        }
+        if (migrated) {
+            m_store->save(copy);
+        }
+        const Note *note = m_store->note(id);
+        m_title->setText(note->title);
+        m_title->setCursorPosition(0); // show the start of long titles
+        m_body->setMarkdownSource(note->body);
+        m_referenceBody = note->body;
+        m_anchorRefCounts.clear();
+        m_anchorCountsValid = false;
+        if (m_noteFind && m_noteFind->isVisible()) {
+            m_noteFind->setCount(-1, -1); // the query stays; Enter finds in this note
+        }
+        m_status->setText(tr("Saved %1").arg(note->modified.time().toString(QStringLiteral("HH:mm:ss"))));
+        // The note's text paints first; its sources (PDF parse, page layout,
+        // first page render: 10-100 ms) load right after that frame. The
+        // queued call lands behind the pending repaint, so a tap shows the
+        // note at once, and a newer switch cancels a stale load.
+        const quint64 serial = ++m_sourceLoadSerial;
+        m_sourcesPending = true;
+        m_pendingSourceNote = id;
+        QMetaObject::invokeMethod(this, [this, serial] {
+            if (serial == m_sourceLoadSerial) loadPendingSources();
+        }, Qt::QueuedConnection);
+    } else {
+        ++m_sourceLoadSerial;
+        m_sourcesPending = false;
+        m_title->clear();
+        m_sources->loadNoteDocuments({}, false);
+        m_body->setMarkdownSource(QString());
+        m_referenceBody.clear();
+        m_anchorRefCounts.clear();
+        m_anchorCountsValid = false;
+        m_status->clear();
+    }
+    m_loading = false;
+    updateEditorState();
+}
+
+
+void MainWindow::rebuildRecent()
+{
+    // Home's table: filtered by the tab and the search, newest first. Built
+    // only while Home is shown (or about to be); rows are plain data.
+    const QString filter = m_search->text().trimmed();
+    const int tab = m_homeTabs->current(); // 0 all, 1 notes, 2 documents, 3 canvases
+    ensureFilterCache();
+    QVector<NotesTable::Row> rows;
+    rows.reserve(m_store->notes().size() + m_documents->documents().size()
+                 + m_canvases->canvases().size());
+    static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
+    int noteCount = 0;
+    int documentCount = 0;
+    int canvasCount = 0;
+    for (const Note &note : m_store->notes()) {
+        ++noteCount;
+        if (tab != 0 && tab != 1) continue;
+        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
+        QString preview = note.body.left(240);
+        preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
+        rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(),
+                     int(note.documents.size()), note.modified, false, false});
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        ++documentCount;
+        if (tab != 0 && tab != 2) continue;
+        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
+        const QString name = QFileInfo(document.path).fileName();
+        rows.append({document.id, document.displayTitle(), name, 1,
+                     document.modified, true, false});
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        ++canvasCount;
+        if (tab != 0 && tab != 3) continue;
+        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
+        int sourceObjects = 0;
+        QStringList textPreview;
+        for (const CanvasObject &object : canvas.objects) {
+            if (object.kind == QLatin1String("source")) ++sourceObjects;
+            else if (!object.text.trimmed().isEmpty() && textPreview.size() < 3) {
+                textPreview.append(object.text.simplified().left(50));
+            }
+        }
+        const QString preview = textPreview.isEmpty()
+            ? tr("%1 objects · %2 views").arg(canvas.objects.size()).arg(canvas.views.size())
+            : textPreview.join(QStringLiteral(" · "));
+        rows.append({canvas.id, canvas.displayTitle(), preview, sourceObjects,
+                     canvas.modified, false, true});
+    }
+    std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
+        return a.modified > b.modified;
+    });
+    m_notesTable->setRows(rows);
+    const QString currentId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
+        : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
+    m_notesTable->setCurrentId(currentId);
+    QString subtitle = noteCount == 1 ? tr("1 note") : tr("%1 notes").arg(noteCount);
+    if (documentCount > 0) subtitle += tr(" · %1 docs").arg(documentCount);
+    if (canvasCount > 0) subtitle += tr(" · %1 canvases").arg(canvasCount);
+    m_workspaceCard->setSubtitle(subtitle);
+}
+
+void MainWindow::loadPendingSources()
+{
+    // Runs after the switched-to note has painted, or at once when a search
+    // result must show a source of a note that was just opened.
+    if (!m_sourcesPending) return;
+    m_sourcesPending = false;
+    const Note *note = m_store->note(m_pendingSourceNote);
+    if (!note) return;
+    m_sources->setKnownAnchors(note->anchors);
+    refreshReferencedAnchors(*note,
+        m_currentId == note->id ? m_body->markdownSource() : note->body);
+    pushSourceLabels(*note);
+    m_sources->loadNoteDocuments(note->documents, true);
+    // An anchor under the opening cursor could not be shown before its
+    // source was loaded.
+    m_lastCursorAnchor.clear();
+    onCursorAnchor();
+}
+
+
+void MainWindow::createDocumentFromFile()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open document"), QString(),
+        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    QString error;
+    const SourceDocument document = m_documents->createFromFile(path, &error);
+    if (document.id.isEmpty()) {
+        QMessageBox::warning(this, tr("Open document"),
+                             error.isEmpty() ? tr("The document could not be opened.") : error);
+        return;
+    }
+    m_index->indexSource(document.id, document.path);
+    if (m_paragraphs) {
+        m_paragraphs->indexSource(document.id, document.path);
+    }
+    openDocument(document.id);
+    showNoteScreen();
+    m_sources->setFocus();
+}
+
+void MainWindow::createNote()
+{
+    flushPendingSave();
+    if (!m_search->text().isEmpty()) {
+        m_search->clear();
+    }
+
+    const Note note = m_store->createNote();
+    switchToNote(note.id);
+    showNoteScreen();
+    m_title->setFocus();
+    m_title->selectAll();
+}
+
+
+void MainWindow::openWork(const QString &id)
+{
+    if (id.isEmpty()) {
+        switchToNote(QString());
+        return;
+    }
+    if (m_canvases->canvas(id)) {
+        switchToCanvas(id);
+    } else if (m_documents->document(id)) {
+        openDocument(id);
+    } else {
+        switchToNote(id);
+    }
+}
+
+void MainWindow::selectWorkInList(const QString &id)
+{
+    m_list->blockSignals(true);
+    int row = -1;
+    for (int i = 0; i < m_list->count(); ++i) {
+        if (m_list->item(i)->data(Qt::UserRole).toString() == id) {
+            row = i;
+            break;
+        }
+    }
+    m_list->setCurrentRow(row);
+    m_list->blockSignals(false);
+}
+
+void MainWindow::openDocument(const QString &id, bool deferSources)
+{
+    const SourceDocument *document = m_documents->document(id);
+    if (!document) {
+        return;
+    }
+    if (id == m_currentDocumentId) {
+        const QString path = document->path;
+        if (!deferSources && !m_sources->documents().contains(path)) {
+            ++m_sourceLoadSerial; // cancel a queued deferred load
+            m_sources->loadNoteDocuments({path}, false);
+            m_currentSource = m_sources->currentIndex();
+        }
+        selectWorkInList(id);
+        return;
+    }
+
+    flushPendingSave();
+    saveSourcePaneWidth(); // the work being left keeps its own width
+    ++m_sourceLoadSerial;
+    m_sourcesPending = false;
+    m_pendingSourceNote.clear();
+
+    m_loading = true;
+    m_currentId.clear();
+    m_currentDocumentId = id;
+    m_currentCanvasId.clear();
+    m_canvasDirty = false;
+    m_canvasSaveTimer->stop();
+    loadSourcePaneWidth();
+    if (m_editorPane) m_editorPane->hide();
+    m_title->clear();
+    m_body->setMarkdownSource(QString());
+    m_lastCursorAnchor.clear();
+
+    m_sources->setKnownAnchors({});
+    m_sources->setReferencedAnchors({});
+    QHash<QString, QString> titles;
+    titles.insert(document->path, document->displayTitle());
+    m_sources->setSourceTitles(titles);
+    QHash<QString, QString> labels;
+    labels.insert(document->path, tr("Document"));
+    m_sources->setSourceLabels(labels);
+    m_referenceBody.clear();
+    m_anchorRefCounts.clear();
+    m_anchorCountsValid = false;
+    const QString documentPath = document->path;
+    m_currentSource = -1;
+    m_loading = false;
+    if (deferSources) {
+        // Like a note switch: show the document pane first, then load/parse
+        // the source on the next event-loop pass.
+        const quint64 serial = ++m_sourceLoadSerial;
+        QMetaObject::invokeMethod(this, [this, serial, documentPath] {
+            if (serial != m_sourceLoadSerial) return;
+            m_sources->loadNoteDocuments({documentPath}, false);
+            m_currentSource = m_sources->currentIndex();
+        }, Qt::QueuedConnection);
+    } else {
+        m_sources->loadNoteDocuments({documentPath}, false);
+        m_currentSource = m_sources->currentIndex();
+    }
+
+    m_previousSource = -1;
+    updateEditorState();
+    selectWorkInList(id);
+}
+
+void MainWindow::deleteCurrentNote()
+{
+    if (!m_currentCanvasId.isEmpty()) {
+        const CanvasWork *canvas = m_canvases->canvas(m_currentCanvasId);
+        if (!canvas) return;
+        const auto answer = QMessageBox::question(
+            this,
+            tr("Delete canvas"),
+            tr("Delete the canvas “%1”? This cannot be undone.").arg(canvas->displayTitle()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (answer != QMessageBox::Yes) return;
+        const QString id = m_currentCanvasId;
+        m_canvasSaveTimer->stop();
+        m_canvasDirty = false;
+        m_currentCanvasId.clear();
+        if (m_canvases->remove(id)) {
+            showHome();
+        } else {
+            m_currentCanvasId = id;
+            QMessageBox::warning(this, tr("Delete canvas"),
+                                 tr("The canvas could not be deleted."));
+        }
+        return;
+    }
+    if (!m_currentDocumentId.isEmpty()) {
+        const SourceDocument *document = m_documents->document(m_currentDocumentId);
+        if (!document) {
+            return;
+        }
+        const auto answer = QMessageBox::question(
+            this,
+            tr("Delete document"),
+            tr("Delete the document “%1”? This cannot be undone.").arg(document->displayTitle()),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+        const QString id = m_currentDocumentId;
+        m_currentDocumentId.clear();
+        if (m_documents->remove(id)) {
+            m_index->removeNote(id);
+            if (m_paragraphs) {
+                m_paragraphs->removeNote(id);
+            }
+            pruneOrphanedContent();
+            showHome();
+        } else {
+            m_currentDocumentId = id;
+            QMessageBox::warning(this, tr("Delete document"),
+                                 tr("The document could not be deleted."));
+        }
+        return;
+    }
+
+    if (m_currentId.isEmpty()) {
+        return;
+    }
+    const Note *note = m_store->note(m_currentId);
+    if (!note) {
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this,
+        tr("Delete note"),
+        tr("Delete “%1”? This cannot be undone.").arg(note->displayTitle()),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    const QString id = m_currentId;
+    m_saveTimer->stop();
+    m_currentId.clear();
+    if (m_store->remove(id)) {
+        m_index->removeNote(id);
+        if (m_paragraphs) {
+            m_paragraphs->removeNote(id);
+        }
+        pruneOrphanedContent();
+    } else {
+        m_currentId = id;
+        loadNoteIntoEditor(id);
+        QMessageBox::warning(this, tr("Delete note"), tr("The note could not be deleted."));
+    }
+}
+

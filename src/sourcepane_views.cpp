@@ -1,0 +1,604 @@
+#include "sourcepane.h"
+#include "sourcedock.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QPdfBookmarkModel>
+#include <QPdfDocument>
+#include <QPdfDocumentRenderOptions>
+#include <QPdfPageNavigator>
+#include <QPdfPageRenderer>
+#include <QPdfView>
+#include <QPdfWriter>
+#include <QPageSize>
+
+#include "anchor.h"
+#include "liquidview.h"
+#include "pdfselectionview.h"
+#include "sourceblock.h"
+#include "theme.h"
+
+#include <QButtonGroup>
+#include <QColorDialog>
+#include <QCryptographicHash>
+#include <QFileDialog>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QIcon>
+#include <QInputDialog>
+#include <QLabel>
+#include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPdfSelection>
+#include <QHBoxLayout>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPixmap>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QPlainTextEdit>
+
+#include <atomic>
+#include <cstdio>
+#include <memory>
+#include <QThread>
+#include <QTimer>
+#include <QElapsedTimer>
+#include <QEvent>
+#include <QSignalBlocker>
+#include <QStandardPaths>
+#include <QScrollBar>
+#include <QSettings>
+#include <QSpinBox>
+#include <QTabWidget>
+#include <QTextBrowser>
+#include <QTreeView>
+#include <QUuid>
+
+#include <limits>
+#include <QVBoxLayout>
+
+#include <zlib.h>
+
+#include <algorithm>
+
+#include "sourcepane_p.h"
+
+using namespace SourcePaneDetail;
+
+void SourcePane::persistCurrentView()
+{
+    if (m_viewSaveTimer) m_viewSaveTimer->stop();
+    saveSourceView();
+}
+
+void SourcePane::updatePageLabel()
+{
+    if (!m_pageLabel) return;
+    const int pages = m_pdfDocument ? m_pdfDocument->pageCount() : 0;
+    const int page = m_pdfView->pageNavigator() ? m_pdfView->pageNavigator()->currentPage() : 0;
+    m_pageLabel->setText(pages > 0 ? QStringLiteral("%1 / %2").arg(page + 1).arg(pages)
+                                   : QStringLiteral("– / –"));
+    if (m_thumbnails && m_thumbnails->count() > 0
+        && m_thumbnails->currentRow() != page && page < m_thumbnails->count()) {
+        QSignalBlocker blocker(m_thumbnails);
+        m_thumbnails->setCurrentRow(page);
+    }
+}
+
+void SourcePane::updateNavigator()
+{
+    if (!m_navigator || !m_thumbnails || !m_outline) return;
+    const bool pdf = m_index >= 0 && m_index < m_paths.size()
+        && QFileInfo(m_paths.at(m_index)).suffix().compare(QStringLiteral("pdf"),
+                                                          Qt::CaseInsensitive) == 0;
+    const bool visible = m_navigatorButton && m_navigatorButton->isChecked();
+    if (!pdf || !m_pdfDocument || !visible) {
+        m_navigator->hide();
+        m_thumbnails->clear();
+        m_thumbRenderer->setDocument(nullptr);
+        m_bookmarkModel->setDocument(nullptr);
+        return;
+    }
+    m_thumbRenderer->setDocument(m_pdfDocument);
+    m_bookmarkModel->setDocument(m_pdfDocument);
+    m_outline->expandAll();
+    m_thumbnails->clear();
+    for (int page = 0; page < m_pdfDocument->pageCount(); ++page) {
+        auto *item = new QListWidgetItem(QString::number(page + 1));
+        item->setTextAlignment(Qt::AlignHCenter);
+        item->setSizeHint(QSize(128, 148));
+        m_thumbnails->addItem(item);
+        const QSizeF size = m_pdfDocument->pagePointSize(page);
+        if (size.width() <= 0) continue;
+        const QSize target(96, qMax(24, qRound(96 * size.height() / size.width())));
+        QPdfDocumentRenderOptions options;
+        options.setScaledSize(target);
+        m_thumbRenderer->requestPage(page, target, options);
+    }
+    m_navigator->setVisible(m_navigatorButton && m_navigatorButton->isChecked());
+    updatePageLabel();
+}
+
+
+void SourcePane::saveSourceView()
+{
+    if (m_markSha.isEmpty() || m_index < 0 || m_index >= m_paths.size()) return;
+    const QString &path = m_paths.at(m_index);
+    if (QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) != 0) {
+        return;
+    }
+    QSettings settings;
+    settings.beginGroup(sourceViewGroupFor(path));
+    settings.setValue(QStringLiteral("page"),
+                      m_pdfView->pageNavigator() ? m_pdfView->pageNavigator()->currentPage() : 0);
+    settings.setValue(QStringLiteral("zoomMode"), int(m_pdfView->zoomMode()));
+    settings.setValue(QStringLiteral("zoomFactor"), m_pdfView->zoomFactor());
+    settings.setValue(QStringLiteral("markup"), m_pdfView->markupVisible());
+    settings.endGroup();
+}
+
+void SourcePane::restoreSourceView()
+{
+    if (m_markSha.isEmpty() || !m_pdfDocument || m_index < 0 || m_index >= m_paths.size()) return;
+    const QString &path = m_paths.at(m_index);
+    QSettings settings;
+    settings.beginGroup(sourceViewGroupFor(path));
+    if (!settings.contains(QStringLiteral("page")) && !m_markSha.isEmpty()) {
+        // Older builds stored page/zoom under the document hash (shared by
+        // identical copies). Read that once and migrate it to this source's
+        // path-keyed group.
+        QSettings legacy;
+        legacy.beginGroup(QStringLiteral("sourceview/")
+                          + QString::fromLatin1(m_markSha.toHex()));
+        if (legacy.contains(QStringLiteral("page"))) {
+            for (const char *key : {"page", "zoomMode", "zoomFactor", "markup"}) {
+                const QString k = QLatin1String(key);
+                if (legacy.contains(k)) settings.setValue(k, legacy.value(k));
+            }
+        }
+        legacy.endGroup();
+    }
+    m_restoringView = true;
+    if (!settings.contains(QStringLiteral("page"))) {
+        // A source opened for the first time gets its own default view. It
+        // must not inherit the page and zoom of the source shown before it.
+        if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+            navigator->jump(0, QPointF());
+        }
+        m_pdfView->setZoomMode(QPdfView::ZoomMode::FitToWidth);
+        m_pdfView->setMarkupVisible(true);
+        if (m_markupButton) {
+            const QSignalBlocker blocker(m_markupButton);
+            m_markupButton->setChecked(true);
+        }
+        m_restoringView = false;
+        settings.endGroup();
+        updatePageLabel();
+        return;
+    }
+    const int page = qBound(0, settings.value(QStringLiteral("page"), 0).toInt(),
+                            qMax(0, m_pdfDocument->pageCount() - 1));
+    if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+        navigator->jump(page, QPointF());
+    }
+    const int mode = settings.value(QStringLiteral("zoomMode"),
+                                    int(QPdfView::ZoomMode::FitToWidth)).toInt();
+    m_pdfView->setZoomMode(QPdfView::ZoomMode(qBound(0, mode, 2)));
+    if (m_pdfView->zoomMode() == QPdfView::ZoomMode::Custom) {
+        m_pdfView->setZoomFactor(qBound<qreal>(0.25,
+            settings.value(QStringLiteral("zoomFactor"), 1.0).toReal(), 5.0));
+    }
+    const bool markup = settings.value(QStringLiteral("markup"), true).toBool();
+    m_pdfView->setMarkupVisible(markup);
+    if (m_markupButton) {
+        QSignalBlocker blocker(m_markupButton);
+        m_markupButton->setChecked(markup);
+    }
+    settings.endGroup();
+    m_restoringView = false;
+    updatePageLabel();
+}
+
+QTextDocument *SourcePane::textDocument() const
+{
+    return m_plainShown ? m_plainView->document() : mTextView->document();
+}
+
+QString SourcePane::loadedText()
+{
+    if (!m_textSourceValid) {
+        m_textSource = m_plainShown ? m_textSource : mTextView->toPlainText();
+        m_textSourceValid = true;
+    }
+    return m_textSource;
+}
+
+void SourcePane::clearView()
+{
+    if (m_viewSaveTimer) m_viewSaveTimer->stop();
+    m_pageTexts.clear();
+    // Keep parsed documents in m_pdfCache, including the one the (now
+    // hidden) view holds: detaching would drop QPdfView's page cache.
+    mTextView->clear();
+    m_plainView->clear();
+    m_plainShown = false;
+    m_textSource.clear();
+    m_textSourceValid = false;
+    m_loadedPath.clear();
+    m_loadedStamp.clear();
+    m_blockPath.clear();
+    m_blockDocSha.clear();
+    m_currentBlocks.clear();
+    m_blockIndexById.clear();
+    m_blocksByPage.clear();
+    m_liquidTarget = {};
+    m_pendingLiquidPage = m_pendingLiquidOffset = -1;
+    m_liquidView->setPdfDocument(nullptr);
+    m_liquidView->setSourcePath(QString());
+    m_liquidView->setBlocks({});
+    m_pdfDocument = nullptr;
+    m_markSha.clear();
+    m_pdfView->setDocumentSha({});
+    m_pdfView->setAnnotations({});
+    if (m_pdfTools) m_pdfTools->hide();
+    m_pdfQuote.clear();
+    m_statusLabel->clear();
+    m_statusLabel->hide();
+    {
+        QPalette pal = m_statusLabel->palette();
+        pal.setColor(QPalette::WindowText, Theme::TextDim);
+        m_statusLabel->setPalette(pal);
+    }
+}
+
+void SourcePane::loadNoteDocuments(const QVector<QString> &paths, bool hasNote)
+{
+    persistCurrentView();
+    m_hasNote = hasNote;
+    m_index = -1;
+    // Keep the current view when the new note has sources: select() replaces
+    // it, and if the same document is already loaded it is reused instead of
+    // being parsed again.
+    if (paths.isEmpty()) {
+        clearView();
+    }
+    setDocuments(paths);
+}
+
+void SourcePane::setDocuments(const QVector<QString> &paths)
+{
+    m_paths = paths;
+
+    if (m_index >= paths.size()) {
+        m_index = paths.size() - 1;
+    }
+    if (m_index < 0 && !paths.isEmpty()) {
+        m_index = 0;
+    }
+
+    const bool hasDocuments = !paths.isEmpty();
+    // Nothing to show: hide the pane entirely (the editor's "+ Source"
+    // button brings it back by attaching a document).
+    if (hasDocuments != isVisibleTo(parentWidget())) {
+        setVisible(hasDocuments);
+    }
+    emit hasDocumentsChanged(hasDocuments);
+    m_addButton->setVisible(true);
+    // A standalone document is deleted from Home; there is no note whose
+    // source list could be edited here.
+    m_removeButton->setVisible(hasDocuments && m_hasNote);
+    m_pinButton->hide(); // pinning lives in the PDF's right-click menu
+    m_statusLabel->setVisible(hasDocuments && !m_statusLabel->text().isEmpty());
+    if (!hasDocuments) {
+        m_statusLabel->clear();
+    }
+
+    m_addButton->setEnabled(m_hasNote);
+    m_addButton->setToolTip(m_hasNote ? tr("Attach a source to this note")
+                                      : tr("Create or select a note first"));
+    if (m_index >= 0) {
+        select(m_index);
+    } else {
+        clearView();
+    }
+    rebuildTabs();
+}
+
+QVector<QString> SourcePane::documents() const
+{
+    return m_paths;
+}
+
+int SourcePane::currentIndex() const
+{
+    return m_index;
+}
+
+void SourcePane::addDocument()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this,
+        tr("Add source document"),
+        QString(),
+        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md);;All files (*)"));
+    if (!path.isEmpty()) {
+        addDocumentPath(path);
+    }
+}
+
+void SourcePane::addDocumentPath(const QString &path)
+{
+    if (path.isEmpty() || !m_hasNote) {
+        return;
+    }
+    const QString copy = m_importer ? m_importer(path) : path;
+    if (copy.isEmpty()) {
+        QMessageBox::warning(this, tr("Add source"), tr("Could not copy the file into the note."));
+        return;
+    }
+    // Same bytes already attached (e.g. picked twice): just show it.
+    const QByteArray sha = AnchorResolver::fileSha256(copy);
+    for (int i = 0; i < m_paths.size(); ++i) {
+        if (m_paths.at(i) == copy || shaFor(m_paths.at(i)) == sha) {
+            if (m_paths.at(i) != copy) {
+                QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
+                QFile::remove(copy);
+            }
+            select(i);
+            return;
+        }
+    }
+    {
+        persistCurrentView();
+        m_paths.append(copy);
+        m_index = m_paths.size() - 1;
+        emit documentsChanged(m_paths);
+        setDocuments(m_paths);
+    }
+}
+
+void SourcePane::removeCurrent()
+{
+    if (m_index < 0 || m_index >= m_paths.size()) {
+        return;
+    }
+    persistCurrentView();
+    m_paths.removeAt(m_index);
+    m_index = m_paths.isEmpty() ? -1 : qMin(m_index, m_paths.size() - 1);
+    emit documentsChanged(m_paths);
+    setDocuments(m_paths);
+}
+
+QPdfDocument *SourcePane::pdfDocumentFor(const QString &path, const QString &stamp)
+{
+    auto it = m_pdfCache.find(path);
+    if (it != m_pdfCache.end() && it->stamp == stamp && it->document) {
+        it->used = ++m_pdfUseCounter;
+        return it->document;
+    }
+
+    auto *document = new QPdfDocument(this);
+    document->load(path);
+    if (it != m_pdfCache.end()) {
+        if (it->document != m_pdfDocument) {
+            it->document->deleteLater();
+        }
+        it->document = document;
+        it->stamp = stamp;
+        it->used = ++m_pdfUseCounter;
+    } else {
+        m_pdfCache.insert(path, {stamp, document, ++m_pdfUseCounter});
+    }
+
+    // Keep the most recently used few; never evict the document the view is
+    // about to show or the one still attached.
+    while (m_pdfCache.size() > 3) {
+        QString victim;
+        quint64 oldest = std::numeric_limits<quint64>::max();
+        for (auto entry = m_pdfCache.cbegin(); entry != m_pdfCache.cend(); ++entry) {
+            if (entry->document == document || entry->document == m_pdfDocument) {
+                continue;
+            }
+            if (entry->used < oldest) {
+                oldest = entry->used;
+                victim = entry.key();
+            }
+        }
+        if (victim.isEmpty()) {
+            break;
+        }
+        if (QPdfDocument *dead = m_pdfCache.take(victim).document) {
+            dead->deleteLater();
+        }
+    }
+    return document;
+}
+
+void SourcePane::select(int index)
+{
+    if (index < 0 || index >= m_paths.size()) {
+        return;
+    }
+    const bool changed = (index != m_index);
+    if (changed) persistCurrentView();
+    m_index = index;
+    m_dock->setCurrent(index);
+    if (changed) {
+        rebuildTabs();
+    }
+
+    clearParagraphHighlight();
+    const QString path = m_paths.at(index);
+    // Reading mode follows the source, not the pane: switching from a liquid
+    // source to a page source (or to another note's source) keeps each one's
+    // own choice.
+    applyLiquidState(storedLiquidFor(path));
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QFileInfo info(path);
+    const QString stamp = QStringLiteral("%1|%2")
+                              .arg(info.size())
+                              .arg(info.lastModified().toMSecsSinceEpoch());
+    const bool sameDocument = path == m_loadedPath && stamp == m_loadedStamp;
+
+    m_pdfQuote.clear();
+    m_regionPage = -1;
+    m_regionRect = QRectF();
+    if (m_zoomRegionButton) m_zoomRegionButton->setEnabled(false);
+    if (m_cropButton) m_cropButton->setEnabled(false);
+    if (m_saveRegionButton) m_saveRegionButton->setEnabled(false);
+    if (suffix == QStringLiteral("pdf")) {
+        if (!sameDocument) {
+            m_pageTexts.clear();
+            m_pdfDocument = pdfDocumentFor(path, stamp);
+            m_pdfView->setDocument(m_pdfDocument);
+            m_pdfView->setSourcePath(path);
+        }
+        m_liquidView->setPdfDocument(m_pdfDocument);
+        m_liquidView->setSourcePath(path);
+        const bool reload = changed || !sameDocument;
+        if (reload) {
+            m_markSha = shaFor(path);
+            loadSourceMarks();
+            restoreSourceView();
+            updateNavigator();
+        }
+        m_plainShown = false;
+        m_stack->setCurrentWidget(m_pdfView);
+        m_pdfTools->setVisible(!m_liquidMode);
+        updatePageLabel();
+        updateMarkButtons();
+    } else {
+        // Previous PDF must not leak into a text source's liquid crops.
+        m_liquidView->setPdfDocument(nullptr);
+        m_liquidView->setSourcePath(QString());
+        m_pdfDocument = nullptr;
+        m_markSha.clear();
+        m_pdfView->setDocumentSha({});
+        m_pdfView->setAnnotations({});
+        m_pdfTools->hide();
+        updateNavigator();
+        if (!sameDocument) {
+            m_pageTexts.clear();
+            // The same loader the block extractor uses: liquid blocks, this
+            // view and every anchor share one set of character offsets.
+            bool plain = false;
+            const QString content = SourceBlockExtractor::sourceContent(path, &plain);
+            const QString &html = content;
+            const QString &plainText = content;
+            if (plain) {
+                m_plainView->setPlainText(plainText);
+                m_textSource = plainText;
+                m_textSourceValid = true;
+            } else {
+                mTextView->setHtml(html);
+                m_textSource.clear();
+                m_textSourceValid = false;
+            }
+            m_plainShown = plain;
+        }
+        m_stack->setCurrentWidget(m_plainShown ? static_cast<QWidget *>(m_plainView)
+                                               : static_cast<QWidget *>(mTextView));
+    }
+    if (!sameDocument) {
+        m_loadedPath = path;
+        m_loadedStamp = stamp;
+    }
+
+    refreshMarks();
+    if (changed) {
+        m_liquidTarget = {};
+        m_pendingLiquidPage = m_pendingLiquidOffset = -1;
+    }
+    if (m_liquidMode) {
+        requestBlocksForCurrent();
+        m_stack->setCurrentWidget(m_liquidView);
+    } else {
+        prefetchBlocksForCurrent();
+    }
+    if (changed) {
+        emit currentChanged(index);
+    }
+}
+
+void SourcePane::jumpToPage(int page)
+{
+    if (m_index < 0 || m_index >= m_paths.size()
+        || QFileInfo(m_paths.at(m_index)).suffix().toLower() != QStringLiteral("pdf")) {
+        return;
+    }
+    if (!m_pdfDocument || page < 0 || page >= m_pdfDocument->pageCount()) {
+        return;
+    }
+    // Keep the hidden PDF in step even when Liquid is showing, so toggling
+    // back lands on the same page.
+    if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+        navigator->jump(page, QPointF());
+    }
+    if (!m_liquidMode) {
+        return;
+    }
+    if (m_currentBlocks.isEmpty()) {
+        m_pendingLiquidPage = page;
+        m_pendingLiquidY = 0;
+        m_pendingLiquidOffset = -1;
+        requestBlocksForCurrent();
+    } else {
+        m_liquidView->scrollToPosition({page, 0});
+        m_liquidView->setFocus();
+    }
+}
+
+void SourcePane::setSourcesExpanded(bool expanded)
+{
+    m_dock->setExpanded(expanded && !m_paths.isEmpty());
+}
+QByteArray SourcePane::shaFor(const QString &path)
+{
+    // Persistent size+mtime cache: opening a note never reads a whole source
+    // just to learn its hash, even on the first open after a restart.
+    // (Note copies are read-only, so a change is rare and re-hashes.)
+    return AnchorResolver::cachedFileSha256(path);
+}
+
+const QVector<QString> &SourcePane::pageTexts()
+{
+    if (m_pageTexts.isEmpty() && m_pdfDocument
+        && m_pdfDocument->status() == QPdfDocument::Status::Ready) {
+        for (int page = 0; page < m_pdfDocument->pageCount(); ++page) {
+            m_pageTexts.append(m_pdfDocument->getAllText(page).text());
+        }
+    }
+    return m_pageTexts;
+}
+
+ResolveResult SourcePane::resolveLoaded(const Anchor &anchor, const QByteArray &sha)
+{
+    const bool isPdf = m_index >= 0
+        && QFileInfo(m_paths.at(m_index)).suffix().toLower() == QStringLiteral("pdf");
+    if (!isPdf) {
+        return AnchorResolver::resolve(anchor, loadedText(), sha);
+    }
+    // Fast path without extracting any text: same bytes, so only the one
+    // page the offsets point into is needed to confirm the characters.
+    if (m_pdfDocument && anchor.sourceSha256 == sha
+        && anchor.page < m_pdfDocument->pageCount()) {
+        const QString text = m_pageTexts.isEmpty()
+            ? m_pdfDocument->getAllText(anchor.page).text() : m_pageTexts.at(anchor.page);
+        if (text.mid(anchor.start, anchor.end - anchor.start) == anchor.text) {
+            ResolveResult result;
+            result.anchor = anchor;
+            result.status = AnchorStatus::Exact;
+            result.matchCount = 1;
+            return result;
+        }
+    }
+    return AnchorResolver::resolvePages(anchor, pageTexts(), sha);
+}
+
+void SourcePane::setImporter(std::function<QString(const QString &)> importer)
+{
+    m_importer = std::move(importer);
+}
+
