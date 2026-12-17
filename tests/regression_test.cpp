@@ -9,7 +9,9 @@
 #include "markdowneditor.h"
 #include "mainwindow.h"
 #include "paragraphindex.h"
+#include "pdfselectionview.h"
 #include "searchindex.h"
+#include "sourcemark.h"
 #include "sourceblock.h"
 
 #include <QApplication>
@@ -20,6 +22,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QStandardPaths>
 #include <QString>
@@ -416,6 +419,62 @@ int main(int argc, char **argv)
         }
     }
 
+    // Undo/redo across the three surfaces: notes, PDF marks and canvas.
+    {
+        MarkdownEditor editor;
+        editor.resize(760, 500);
+        editor.show();
+        editor.setMarkdownSource(QStringLiteral("Title"));
+        QTextCursor cursor(editor.document());
+        cursor.setPosition(0);
+        cursor.setPosition(5, QTextCursor::KeepAnchor);
+        editor.setTextCursor(cursor);
+        editor.toggleInline(MarkdownEditor::Inline::Bold);
+        settle(10);
+        check(editor.markdownSource() == QStringLiteral("**Title**") && editor.canUndo(),
+              "note formatting creates undo history");
+        editor.undo();
+        check(editor.markdownSource() == QStringLiteral("Title") && editor.canRedo(),
+              "note undo restores the previous source");
+        editor.redo();
+        check(editor.markdownSource() == QStringLiteral("**Title**"),
+              "note redo reapplies the formatting");
+        editor.undo();
+        QKeyEvent redoKey(QEvent::KeyPress, Qt::Key_Y, Qt::ControlModifier);
+        QApplication::sendEvent(&editor, &redoKey);
+        check(editor.markdownSource() == QStringLiteral("**Title**"),
+              "note Ctrl+Y redo works");
+        editor.setMarkdownSource(QStringLiteral("Different note"));
+        check(!editor.canUndo() && !editor.canRedo(),
+              "loading a different note clears both note history stacks");
+    }
+    {
+        PdfSelectionView view;
+        const QByteArray sha(32, 'a');
+        view.setDocumentSha(sha);
+        SourceMark mark;
+        mark.id = QStringLiteral("undo-mark");
+        mark.docSha256 = sha;
+        mark.page = 0;
+        mark.kind = SourceMarkKind::Box;
+        mark.rect = QRectF(10, 10, 60, 40);
+        mark.color = QColor(255, 180, 40);
+        mark.width = 2.0;
+        mark.created = mark.modified = QDateTime::currentDateTime();
+        view.addAnnotation(mark);
+        check(view.annotations().size() == 1 && view.canUndo() && !view.canRedo(),
+              "PDF mark edit creates undo history");
+        view.undo();
+        check(view.annotations().isEmpty() && !view.canUndo() && view.canRedo(),
+              "PDF mark undo removes the edit");
+        view.redo();
+        check(view.annotations().size() == 1 && view.canUndo() && !view.canRedo(),
+              "PDF mark redo reapplies the edit");
+        view.setDocumentSha(QByteArray(32, 'b'));
+        check(!view.canUndo() && !view.canRedo() && view.annotations().isEmpty(),
+              "switching PDF sources clears mark history");
+    }
+
     // Composition model: masks, vector shapes, callouts, groups, connectors
     // and data+recipe visuals persist without flattening.
     {
@@ -520,14 +579,45 @@ int main(int argc, char **argv)
         widget.setCanvas(canvas);
         widget.addShapeObject(QStringLiteral("rect"));
         const QString id1 = widget.selectedObject().id;
+        check(widget.canUndo() && widget.canvas().objects.size() == 1,
+              "canvas add creates undo history");
+        widget.undo();
+        check(widget.canvas().objects.isEmpty() && widget.canRedo(),
+              "canvas undo removes the added object");
+        widget.redo();
+        check(widget.canvas().objects.size() == 1 && widget.canvas().objects.first().id == id1,
+              "canvas redo restores the added object");
+        QKeyEvent canvasUndo(QEvent::KeyPress, Qt::Key_Z, Qt::ControlModifier);
+        QApplication::sendEvent(&widget, &canvasUndo);
+        check(widget.canvas().objects.isEmpty(), "canvas Ctrl+Z shortcut works");
+        QKeyEvent canvasRedo(QEvent::KeyPress, Qt::Key_Z,
+                             Qt::ControlModifier | Qt::ShiftModifier);
+        QApplication::sendEvent(&widget, &canvasRedo);
+        check(widget.canvas().objects.size() == 1, "canvas Ctrl+Shift+Z shortcut works");
         widget.addShapeObject(QStringLiteral("rect"));
         const QString id2 = widget.selectedObject().id;
         widget.addShapeObject(QStringLiteral("rect"));
         const QString id3 = widget.selectedObject().id;
+        widget.selectObjects({id1});
+        CanvasObject edited = widget.selectedObject();
+        const qreal oldOpacity = edited.opacity;
+        edited.opacity = 0.5;
+        widget.updateSelectedObject(edited);
+        widget.undo();
+        check(qAbs(widget.canvas().objects.first().opacity - oldOpacity) < 0.001,
+              "canvas undo restores object property edits");
+        widget.redo();
+        check(qAbs(widget.canvas().objects.first().opacity - 0.5) < 0.001,
+              "canvas redo reapplies object property edits");
+        widget.undo();
         widget.selectObjects({id1, id2});
         check(widget.groupSelection() && widget.canvas().groups.size() == 1
                   && widget.canvas().groups.first().objectIds.size() == 2,
               "grouping creates an explicit editable group");
+        widget.undo();
+        check(widget.canvas().groups.isEmpty(), "canvas undo removes a group");
+        widget.redo();
+        check(widget.canvas().groups.size() == 1, "canvas redo restores a group");
         check(widget.ungroupSelection() == 1 && widget.canvas().groups.isEmpty(),
               "ungrouping removes the group container only");
         widget.selectObjects({id1, id2, id3});
@@ -565,6 +655,12 @@ int main(int argc, char **argv)
         widget.addLabelObject();
         const CanvasObject secondLabel = widget.selectedObject();
         check(secondLabel.callout == 2, "numbered callouts increment deterministically");
+        widget.addView();
+        check(widget.views().size() == 1, "canvas view edit");
+        widget.undo();
+        check(widget.views().isEmpty(), "canvas undo reverts a view edit");
+        widget.redo();
+        check(widget.views().size() == 1, "canvas redo reapplies a view edit");
         const QImage shot = widget.grab().toImage();
         check(!shot.isNull(), "composition canvas paints");
     }

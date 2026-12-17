@@ -59,6 +59,11 @@ public:
     // when nothing matches. Hidden markup never matches.
     QPair<int, int> findStep(const QString &query, int direction);
     void clearFind();
+    // History covers source edits and formatting (not cursor movement).
+    bool canUndo() const { return !m_undoStack.isEmpty(); }
+    bool canRedo() const { return !m_redoStack.isEmpty(); }
+    void undo();
+    void redo();
     void insertLink(const QString &url);
     void insertCodeBlock();
     void insertTable(int rows = 2, int columns = 3);

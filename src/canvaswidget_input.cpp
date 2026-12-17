@@ -9,6 +9,7 @@
 #include <QLineF>
 #include <QImageReader>
 #include <QKeyEvent>
+#include <QKeySequence>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -99,6 +100,8 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
                 m_dragOldBounds = bounds;
                 m_dragObjectStart = QPointF(m_canvas.objects.at(primary).x,
                                             m_canvas.objects.at(primary).y);
+                m_dragBefore = currentHistoryEntry();
+                m_dragChanged = false;
                 event->accept();
                 return;
             }
@@ -125,6 +128,8 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
                 m_dragOldBounds = m_dragOldBounds.united(objectBounds(index));
             }
             m_dragObjectStart = QPointF(m_canvas.objects.at(hit).x, m_canvas.objects.at(hit).y);
+            m_dragBefore = currentHistoryEntry();
+            m_dragChanged = false;
             emit selectionChanged();
             update();
             event->accept();
@@ -178,6 +183,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const QPointF world = viewportToWorld(pos);
     if (m_drag == Drag::MoveObject) {
+        m_dragChanged = true;
         qreal dx = world.x() - m_pressWorld.x();
         qreal dy = world.y() - m_pressWorld.y();
         const QVector<int> selected = selectionIndices();
@@ -220,6 +226,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const int index = primaryIndex();
     if (index < 0) { m_drag = Drag::None; return; }
+    m_dragChanged = true;
     const qreal oldBottom = objectBounds(index).bottom();
     unindexObject(index, m_dragOldBounds);
     CanvasObject &object = m_canvas.objects[index];
@@ -268,6 +275,8 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
         if (finished == Drag::MoveObject || finished == Drag::ResizeObject) {
             rebuildSpatialIndex(); // anchored connectors follow their endpoints
             recomputeContentHeight();
+            if (m_dragChanged) pushHistoryState(m_dragBefore);
+            m_dragChanged = false;
             emit edited();
         }
         event->accept();
@@ -324,6 +333,19 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
 
 void CanvasWidget::keyPressEvent(QKeyEvent *event)
 {
+    const bool ctrl = event->modifiers() == Qt::ControlModifier;
+    const bool ctrlShift = event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier);
+    if (event->matches(QKeySequence::Undo) || (ctrl && event->key() == Qt::Key_Z)) {
+        undo();
+        event->accept();
+        return;
+    }
+    if (event->matches(QKeySequence::Redo) || (ctrlShift && event->key() == Qt::Key_Z)
+        || (ctrl && event->key() == Qt::Key_Y)) {
+        redo();
+        event->accept();
+        return;
+    }
     if (m_mode == Mode::Read) {
         if (event->key() == Qt::Key_PageDown || event->key() == Qt::Key_Space) {
             const int next = qMin(int(m_canvas.views.size()) - 1, int(std::floor(m_routePos)) + 1);
@@ -387,6 +409,8 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         else if (event->key() == Qt::Key_Down) dy = step;
         if (dx != 0 || dy != 0) {
             const QVector<int> selected = selectionIndices();
+            if (selected.isEmpty()) return;
+            pushUndoSnapshot();
             for (int index : selected) {
                 unindexObject(index, objectBounds(index));
                 m_canvas.objects[index].x += dx;

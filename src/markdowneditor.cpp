@@ -232,6 +232,7 @@ void MarkdownEditor::setMarkdownSource(const QString &markdown)
     m_rawLastLine = 0;
     m_sourceAtRegionStart = m_source;
     m_undoStack.clear();
+    m_redoStack.clear();
     // Sideways scroll positions belong to the note being shown; a new note's
     // tables and code start unscrolled.
     m_hscroll.clear();

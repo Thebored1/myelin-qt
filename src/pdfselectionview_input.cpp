@@ -499,7 +499,9 @@ void PdfSelectionView::keyPressEvent(QKeyEvent *event)
     }
     if (event->matches(QKeySequence::Redo)
         || (event->key() == Qt::Key_Z
-            && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))) {
+            && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))
+        || (event->key() == Qt::Key_Y
+            && event->modifiers() == Qt::ControlModifier)) {
         redo();
         event->accept();
         return;

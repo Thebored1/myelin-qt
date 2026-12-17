@@ -84,6 +84,9 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
+    m_undoHistory.clear();
+    m_redoHistory.clear();
+    m_dragChanged = false;
     m_selected = -1;
     m_selectionIds.clear();
     m_drag = Drag::None;
@@ -99,6 +102,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
         setRoutePosition(0);
         applyRouteCamera();
     }
+    emit historyChanged();
     update();
 }
 

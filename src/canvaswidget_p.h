@@ -10,4 +10,5 @@ inline constexpr qreal kPageRenderScale = 2.0;
 inline constexpr int kMaxPageDimension = 2200;
 inline constexpr qreal kHandlePx = 11.0;
 inline constexpr qreal kRouteStep = 0.35;
+inline constexpr int kHistoryLimit = 64;
 } // namespace CanvasDetail

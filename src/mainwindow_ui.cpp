@@ -298,6 +298,10 @@ void MainWindow::buildUi()
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
+    auto *undoButton = canvasButton(QStringLiteral("↶"), tr("Undo canvas edit (Ctrl+Z)"));
+    auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
+    undoButton->setEnabled(false);
+    redoButton->setEnabled(false);
     m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
     m_canvasDeleteButton = canvasButton(tr("Delete"), tr("Delete the selected object"));
     m_canvasLinkButton = canvasButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
@@ -312,6 +316,8 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(addVisualButton);
     canvasHeader->addWidget(addSourceButton);
     canvasHeader->addWidget(composeButton);
+    canvasHeader->addWidget(undoButton);
+    canvasHeader->addWidget(redoButton);
     canvasHeader->addWidget(m_canvasEditButton);
     canvasHeader->addWidget(m_canvasDeleteButton);
     canvasHeader->addWidget(m_canvasLinkButton);
@@ -413,6 +419,9 @@ void MainWindow::buildUi()
         visualMenu->popup(addVisualButton->mapToGlobal(QPoint(0, addVisualButton->height())));
     });
     auto *composeMenu = new QMenu(composeButton);
+    composeMenu->addAction(tr("Undo"), this, [this] { m_canvas->undo(); m_canvas->setFocus(); });
+    composeMenu->addAction(tr("Redo"), this, [this] { m_canvas->redo(); m_canvas->setFocus(); });
+    composeMenu->addSeparator();
     composeMenu->addAction(tr("Group"), this, [this] { m_canvas->groupSelection(); });
     composeMenu->addAction(tr("Ungroup"), this, [this] { m_canvas->ungroupSelection(); });
     composeMenu->addSeparator();
@@ -443,6 +452,18 @@ void MainWindow::buildUi()
     }
     connect(composeButton, &QPushButton::clicked, this, [composeButton, composeMenu] {
         composeMenu->popup(composeButton->mapToGlobal(QPoint(0, composeButton->height())));
+    });
+    connect(undoButton, &QPushButton::clicked, this, [this] {
+        m_canvas->undo();
+        m_canvas->setFocus();
+    });
+    connect(redoButton, &QPushButton::clicked, this, [this] {
+        m_canvas->redo();
+        m_canvas->setFocus();
+    });
+    connect(m_canvas, &CanvasWidget::historyChanged, this, [this, undoButton, redoButton] {
+        undoButton->setEnabled(m_canvas->canUndo());
+        redoButton->setEnabled(m_canvas->canRedo());
     });
     connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
     connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);

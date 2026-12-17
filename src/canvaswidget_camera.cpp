@@ -150,6 +150,7 @@ void CanvasWidget::pauseRoute()
 
 void CanvasWidget::addView()
 {
+    pushUndoSnapshot();
     CanvasView view;
     view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     view.centerX = m_centerX;
@@ -169,6 +170,7 @@ void CanvasWidget::addView()
 void CanvasWidget::removeView(int index)
 {
     if (index < 0 || index >= m_canvas.views.size()) return;
+    pushUndoSnapshot();
     m_canvas.views.removeAt(index);
     m_routePos = m_canvas.views.isEmpty() ? 0
         : qBound<qreal>(0, m_routePos, qreal(m_canvas.views.size() - 1));
@@ -183,6 +185,7 @@ void CanvasWidget::moveView(int from, int to)
     if (from < 0 || from >= m_canvas.views.size()) return;
     to = qBound(0, to, int(m_canvas.views.size()) - 1);
     if (from == to) return;
+    pushUndoSnapshot();
     m_canvas.views.move(from, to);
     if (m_mode == Mode::Read && !m_exploring && !m_canvas.views.isEmpty()) applyRouteCamera();
     emit viewsChanged();

@@ -8,6 +8,7 @@
 #include <QPointF>
 #include <QRectF>
 #include <QSet>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
 
@@ -60,6 +61,12 @@ public:
     void applyMaskToSelection(const QString &mask);
     int nextCalloutNumber() const;
 
+    // Undo/redo covers every canvas edit (objects, links, groups, views).
+    bool canUndo() const { return !m_undoHistory.isEmpty(); }
+    bool canRedo() const { return !m_redoHistory.isEmpty(); }
+    void undo();
+    void redo();
+
     // Source metadata for the inspector/follower.
     QSizeF sourceExtent(const QString &path, int page); // PDF points / image pixels
     int sourcePageCount(const QString &path);
@@ -97,6 +104,7 @@ signals:
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
     void exploringChanged(bool exploring);
     void statusMessage(const QString &message);
+    void historyChanged();
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -169,6 +177,18 @@ private:
     void reindexSelected();
     int primaryIndex() const;
     void paintRouteHud(QPainter &painter);
+    struct HistoryEntry
+    {
+        CanvasWork canvas;
+        QStringList selection;
+        QString primaryId;
+    };
+    HistoryEntry currentHistoryEntry() const;
+    void pushHistoryState(const HistoryEntry &entry);
+    void pushUndoSnapshot();
+    void restoreHistoryEntry(const HistoryEntry &entry);
+    HistoryEntry m_dragBefore;
+    bool m_dragChanged = false;
 
     QPointF viewportSize() const;
     qreal currentScale() const;
@@ -228,6 +248,8 @@ private:
     QString m_focusedLinkObject; // Read-mode evidence reveal
 
     // Camera animation.
+    QVector<HistoryEntry> m_undoHistory;
+    QVector<HistoryEntry> m_redoHistory;
     QTimer *m_animTimer = nullptr;
     QElapsedTimer m_animClock;
     bool m_animating = false;

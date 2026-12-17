@@ -287,11 +287,11 @@ void MarkdownEditor::mergeWithPreviousLine()
 
 void MarkdownEditor::mergeWithNextLine()
 {
-    pushUndoSnapshot();
     QStringList lines = m_source.split(QLatin1Char('\n'));
     if (m_rawLastLine + 1 >= lines.size()) {
         return;
     }
+    pushUndoSnapshot();
     const int joinColumn = static_cast<int>(lines.at(m_rawLastLine).length());
     const int line = m_rawLastLine;
     lines[line] += lines.at(line + 1);
@@ -351,6 +351,36 @@ void MarkdownEditor::placeCursor(int line, int column)
     setTextCursor(cursor);
 }
 
+void MarkdownEditor::undo()
+{
+    if (m_rebuilding || m_undoStack.isEmpty()) return;
+    m_redoStack.append({m_source, m_rawFirstLine, textCursor().positionInBlock()});
+    const UndoSnapshot snapshot = m_undoStack.takeLast();
+    m_source = snapshot.source;
+    m_sourceAtRegionStart = m_source;
+    m_rawFirstLine = snapshot.line;
+    m_rawLastLine = snapshot.line;
+    rebuild();
+    placeCursor(snapshot.line, snapshot.column);
+    emit sourceEdited(-1, 0, 0);
+    emit sourceChanged();
+}
+
+void MarkdownEditor::redo()
+{
+    if (m_rebuilding || m_redoStack.isEmpty()) return;
+    const UndoSnapshot snapshot = m_redoStack.takeLast();
+    m_undoStack.append({m_source, m_rawFirstLine, textCursor().positionInBlock()});
+    m_source = snapshot.source;
+    m_sourceAtRegionStart = m_source;
+    m_rawFirstLine = snapshot.line;
+    m_rawLastLine = snapshot.line;
+    rebuild();
+    placeCursor(snapshot.line, snapshot.column);
+    emit sourceEdited(-1, 0, 0);
+    emit sourceChanged();
+}
+
 void MarkdownEditor::keyPressEvent(QKeyEvent *event)
 {
     if (m_rebuilding) {
@@ -358,38 +388,16 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event)
         return;
     }
 
-    if (event->matches(QKeySequence::Undo)) {
-        if (!m_undoStack.isEmpty()) {
-            m_redoStack.append({m_source, m_rawFirstLine, textCursor().positionInBlock()});
-            const UndoSnapshot snapshot = m_undoStack.takeLast();
-            m_source = snapshot.source;
-            m_sourceAtRegionStart = m_source;
-            m_rawFirstLine = snapshot.line;
-            m_rawLastLine = snapshot.line;
-            rebuild();
-            placeCursor(snapshot.line, snapshot.column);
-            emit sourceEdited(-1, 0, 0);
-            emit sourceChanged();
-        }
+    const bool ctrl = event->modifiers() == Qt::ControlModifier;
+    const bool ctrlShift = event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier);
+    if (event->matches(QKeySequence::Undo) || (ctrl && event->key() == Qt::Key_Z)) {
+        undo();
         event->accept();
         return;
     }
-
-    if (event->matches(QKeySequence::Redo)
-        || (event->key() == Qt::Key_Z
-            && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))) {
-        if (!m_redoStack.isEmpty()) {
-            const UndoSnapshot snapshot = m_redoStack.takeLast();
-            m_undoStack.append({m_source, m_rawFirstLine, textCursor().positionInBlock()});
-            m_source = snapshot.source;
-            m_sourceAtRegionStart = m_source;
-            m_rawFirstLine = snapshot.line;
-            m_rawLastLine = snapshot.line;
-            rebuild();
-            placeCursor(snapshot.line, snapshot.column);
-            emit sourceEdited(-1, 0, 0);
-            emit sourceChanged();
-        }
+    if (event->matches(QKeySequence::Redo) || (ctrlShift && event->key() == Qt::Key_Z)
+        || (ctrl && event->key() == Qt::Key_Y)) {
+        redo();
         event->accept();
         return;
     }

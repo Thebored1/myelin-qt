@@ -71,6 +71,7 @@ qt_add_library(myelin-core STATIC
     src/canvaswidget.cpp
     src/canvaswidget_camera.cpp
     src/canvaswidget_edit.cpp
+    src/canvaswidget_history.cpp
     src/canvaswidget_input.cpp
     src/canvaswidget_paint.cpp
     src/canvaswidget_sources.cpp
