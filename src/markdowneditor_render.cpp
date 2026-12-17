@@ -236,11 +236,17 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
 QVector<MarkdownEditor::Construct> MarkdownEditor::layoutConstructs(
     const QStringList &lines, const QVector<LineDecor> &decor) const
 {
+    return layoutConstructs(parseConstructs(lines), decor);
+}
+
+QVector<MarkdownEditor::Construct> MarkdownEditor::layoutConstructs(
+    const QVector<Construct> &parsed, const QVector<LineDecor> &decor) const
+{
     // Consecutive indented-code lines are one code block for layout: one
     // scrollable band, one natural width. Other callers keep per-line
     // constructs so raw editing stays line-granular.
     QVector<Construct> constructs;
-    for (const Construct &construct : parseConstructs(lines)) {
+    for (const Construct &construct : parsed) {
         if (construct.kind == Construct::Single
             && decor.at(construct.first).kind == LineDecor::IndentedCode) {
             if (!constructs.isEmpty() && constructs.last().kind == Construct::Code
@@ -538,19 +544,32 @@ bool MarkdownEditor::rerenderRegion()
     if (n == 0 || m_constructStart.size() != n || m_blockToLine.size() != document()->blockCount()) {
         return false;
     }
-    const QStringList lines = m_source.split(QLatin1Char('\n'));
-    if (lines.size() != m_lines.size()) return false;
-    const QVector<LineDecor> decor = computeDecor(lines);
-    auto sameDecor = [](const LineDecor &a, const LineDecor &b) {
-        return a.kind == b.kind && a.level == b.level && a.quoteDepth == b.quoteDepth
-            && a.task == b.task && a.number == b.number && a.stripChars == b.stripChars;
-    };
-    for (int i = 0; i < lines.size(); ++i) {
-        if (oldFirst >= 0 && i >= oldFirst && i <= oldLast) continue; // edited in place, re-rendered
-        if (lines.at(i) != m_lines.at(i) || !sameDecor(decor.at(i), m_decor.at(i))) return false;
+    QStringList lines;
+    QVector<LineDecor> decor;
+    QVector<Construct> constructs;
+    QVector<Construct> parsed;
+    if (m_sourceDirty) {
+        lines = m_source.split(QLatin1Char('\n'));
+        if (lines.size() != m_lines.size()) return false;
+        decor = computeDecor(lines);
+        auto sameDecor = [](const LineDecor &a, const LineDecor &b) {
+            return a.kind == b.kind && a.level == b.level && a.quoteDepth == b.quoteDepth
+                && a.task == b.task && a.number == b.number && a.stripChars == b.stripChars;
+        };
+        for (int i = 0; i < lines.size(); ++i) {
+            if (oldFirst >= 0 && i >= oldFirst && i <= oldLast) continue; // edited in place, re-rendered
+            if (lines.at(i) != m_lines.at(i) || !sameDecor(decor.at(i), m_decor.at(i))) return false;
+        }
+        parsed = parseConstructs(lines);
+        if (parsed != m_parseConstructs) return false;
+        constructs = layoutConstructs(parsed, decor);
+        if (constructs != m_constructs) return false;
+    } else {
+        lines = m_lines;
+        decor = m_decor;
+        parsed = m_parseConstructs;
+        constructs = m_constructs;
     }
-    const QVector<Construct> constructs = layoutConstructs(lines, decor);
-    if (constructs != m_constructs) return false;
 
     auto rawIn = [](const Construct &c, int first, int last) {
         return first >= 0 && c.first <= last && c.last >= first;
@@ -608,6 +627,7 @@ bool MarkdownEditor::rerenderRegion()
     const int scrollValue = verticalScrollBar()->value();
     m_lines = lines;
     m_decor = decor;
+    m_parseConstructs = parsed;
     const bool undoWasEnabled = document()->isUndoRedoEnabled();
     document()->setUndoRedoEnabled(false);
     QTextCursor batch(document());
@@ -679,6 +699,7 @@ bool MarkdownEditor::rerenderRegion()
     document()->setUndoRedoEnabled(undoWasEnabled);
     document()->clearUndoRedoStacks();
     verticalScrollBar()->setValue(scrollValue);
+    m_sourceDirty = false;
     m_rebuilding = false;
     return true;
 }
@@ -691,7 +712,8 @@ void MarkdownEditor::rebuild()
     const QStringList lines = m_source.split(QLatin1Char('\n'));
     m_decor = computeDecor(lines);
     m_lines = lines;
-    const QVector<Construct> constructs = layoutConstructs(lines, m_decor);
+    m_parseConstructs = parseConstructs(lines);
+    const QVector<Construct> constructs = layoutConstructs(m_parseConstructs, m_decor);
 
     m_scrollBlocks.clear(); // before clear(): documentSizeChanged may resize
     m_codeTables.clear();
@@ -733,11 +755,20 @@ void MarkdownEditor::rebuild()
     document()->clearUndoRedoStacks();
 
     verticalScrollBar()->setValue(scrollValue);
+    m_sourceDirty = false;
     m_rebuilding = false;
 }
 
 bool MarkdownEditor::isTableSourceLine(int line) const
 {
+    if (!m_sourceDirty) {
+        for (const Construct &construct : m_parseConstructs) {
+            if (line >= construct.first && line <= construct.last) {
+                return construct.kind == Construct::Table;
+            }
+        }
+        return false;
+    }
     const QStringList lines = m_source.split(QLatin1Char('\n'));
     for (const Construct &construct : parseConstructs(lines)) {
         if (construct.kind == Construct::Table

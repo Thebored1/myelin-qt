@@ -167,6 +167,7 @@ void MarkdownEditor::commitFormatting(const QString &source, int selectFrom, int
     pushUndoSnapshot();
     m_redoStack.clear();
     m_source = source;
+    m_sourceDirty = true;
     int line1, col1, line2, col2;
     lineColumn(m_source, selectFrom, line1, col1);
     lineColumn(m_source, selectTo, line2, col2);

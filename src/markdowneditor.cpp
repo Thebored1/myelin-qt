@@ -383,6 +383,7 @@ void MarkdownEditor::insertMarkdownAtCursor(const QString &markdown)
     pushUndoSnapshot();
     lines[line].insert(column, markdown);
     m_source = lines.join(QLatin1Char('\n'));
+    m_sourceDirty = true;
     m_sourceAtRegionStart = m_source;
     m_rawFirstLine = -1;
     m_rawLastLine = -1;

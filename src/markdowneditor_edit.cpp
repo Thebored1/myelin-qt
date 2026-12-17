@@ -110,6 +110,7 @@ void MarkdownEditor::applyDocumentChange(int position, int charsRemoved, int cha
         const int delta = charsAdded - charsRemoved;
         pushUndoSnapshot();
         m_source.replace(sourcePosition, charsRemoved, added);
+        m_sourceDirty = true;
 
         for (int j = 0; j < m_cells.size(); ++j) {
             CellMap &other = m_cells[j];
@@ -172,6 +173,7 @@ void MarkdownEditor::applyDocumentChange(int position, int charsRemoved, int cha
     }
     const int sourcePosition = sourceStart + (position - rawDocStart);
     m_source.replace(sourcePosition, charsRemoved, added);
+    m_sourceDirty = true;
     m_rawDocEnd += charsAdded - charsRemoved;
     emit sourceEdited(sourcePosition, charsRemoved, int(added.size()));
     emit sourceChanged();
@@ -193,6 +195,24 @@ void MarkdownEditor::onCursorMoved()
     }
     if (isTableSourceLine(line)) {
         rebuildCellMap();
+        return;
+    }
+
+    if (!m_sourceDirty) {
+        if (line < 0 || line >= m_lines.size()) return;
+        for (const Construct &construct : m_parseConstructs) {
+            if (line < construct.first || line > construct.last) continue;
+            int column = 0;
+            if (construct.first == construct.last) {
+                const int blockLength = qMax(1, cursor.block().length() - 1);
+                column = qBound(0,
+                                static_cast<int>(qreal(cursor.positionInBlock())
+                                                 * m_lines.at(line).length() / blockLength),
+                                static_cast<int>(m_lines.at(line).length()));
+            }
+            switchRegion(construct.first, construct.last, line, column);
+            return;
+        }
         return;
     }
 
@@ -278,6 +298,7 @@ void MarkdownEditor::mergeWithPreviousLine()
     lines[joinLine] += lines.at(joinLine + 1);
     lines.removeAt(joinLine + 1);
     m_source = lines.join(QLatin1Char('\n'));
+    m_sourceDirty = true;
     m_rawFirstLine = -1;
     m_rawLastLine = -1;
     openRegionForLine(joinLine, previousLength);
@@ -297,6 +318,7 @@ void MarkdownEditor::mergeWithNextLine()
     lines[line] += lines.at(line + 1);
     lines.removeAt(line + 1);
     m_source = lines.join(QLatin1Char('\n'));
+    m_sourceDirty = true;
     m_rawFirstLine = -1;
     m_rawLastLine = -1;
     openRegionForLine(line, joinColumn);

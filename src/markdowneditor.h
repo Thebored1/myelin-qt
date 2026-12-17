@@ -180,6 +180,8 @@ private:
     bool rerenderRegion();
     QVector<Construct> layoutConstructs(const QStringList &lines,
                                         const QVector<LineDecor> &decor) const;
+    QVector<Construct> layoutConstructs(const QVector<Construct> &parsed,
+                                        const QVector<LineDecor> &decor) const;
     void measureColumn();
     void applyColumnLayout();
     QPointF documentOffset() const;
@@ -241,7 +243,9 @@ private:
     // What the document shows: the constructs of the last render, the first
     // block of each, and the raw region they were rendered with.
     QVector<Construct> m_constructs;
+    QVector<Construct> m_parseConstructs;
     QVector<int> m_constructStart;
+    bool m_sourceDirty = false;
     int m_renderedRawFirst = -1;
     int m_renderedRawLast = -1;
     QVector<LineDecor> m_decor;
