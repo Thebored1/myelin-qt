@@ -236,10 +236,16 @@ if(MYELIN_BUILD_BENCH)
     target_link_libraries(regression-test PRIVATE myelin-core)
     add_test(NAME regression COMMAND regression-test)
 
-    set_tests_properties(performance network-dialog formatting semantic selection regression
+    qt_add_executable(fundamentals-test tests/fundamentals_test.cpp)
+    target_link_libraries(fundamentals-test PRIVATE myelin-core)
+    target_compile_definitions(fundamentals-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME fundamentals COMMAND fundamentals-test)
+
+    set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(performance PROPERTIES TIMEOUT 300)
-    set_tests_properties(network-dialog formatting semantic selection regression
+    set_tests_properties(network-dialog formatting semantic selection regression fundamentals
         PROPERTIES TIMEOUT 120)
 endif()
 

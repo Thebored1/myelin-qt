@@ -1,5 +1,30 @@
 # Myelin Notes — project rules
 
+## Fundamentals are mandatory
+
+Read [`docs/fundamentals.md`](docs/fundamentals.md) before changing a surface,
+data format, worker, storage path or UI primitive. The `fundamentals` ctest
+guards them mechanically (`tests/fundamentals_test.cpp`).
+
+Key universal rules:
+- **Local Version History on every editable surface.** Any new surface that
+  changes persisted work must integrate `HistoryStore` + `HistoryDialog`:
+  persistent revisions/cursor/redo across restarts, non-destructive restore,
+  user-controlled deletion (no automatic pruning), configurable warning limit
+  notification, and restart tests. A surface without persistent history is
+  incomplete.
+- **Never flatten editable content.** Source identity/region, text, vector
+  geometry, visual data+recipe and groups stay structured; flattening belongs
+  to export only.
+- **Speed is enforced** (see budget rules below): every new hot path gets a
+  `perf-bench` metric; never raise a budget.
+- **Source bytes are immutable, identity is SHA-256**, verification is never
+  fuzzy, local data is offline/private, writes are atomic, workers never block
+  the GUI, and only allowed LGPL Qt modules on the Qt 6.8 baseline are used.
+- When a new fundamental is established: add it to `docs/fundamentals.md`,
+  add it to this file if it constrains every change, and add an enforcement
+  check to `tests/fundamentals_test.cpp` where possible.
+
 ## Performance is the key requirement
 
 Before any design or implementation decision, ask: **is this the most

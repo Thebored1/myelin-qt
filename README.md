@@ -368,7 +368,13 @@ file's size or modification time changes.
 Performance is the key requirement. `ctest` runs `perf-bench`, which drives
 the real app offscreen with generated 15 MB PDFs and fails if any hot path
 (note switch, render, cursor move, keystroke, PDF drag-select) exceeds its
-budget. Set `MYELIN_PERF_SCALE=2` to loosen budgets on slow machines.
+budget. Set `MYELIN_PERF_SCALE=2` to loosen budgets on slow machines. The
+app-wide invariants — Local Version History on every editable surface, speed
+budgets, never flattening native content, immutable sources, quote-checked
+verification, offline/private storage, atomic persistence, deterministic IDs,
+Qt 6.8/LGPL licensing and the surface checklist — are documented in
+[docs/fundamentals.md](docs/fundamentals.md) and guarded by `fundamentals-test`
+in `ctest`.
 
 ```
 cmake --build build && (cd build && ctest --output-on-failure)
