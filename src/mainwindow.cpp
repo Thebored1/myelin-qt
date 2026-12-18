@@ -5,6 +5,7 @@
 #include "documentstore.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
+#include "canvascuration.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
 #include "historystore.h"
@@ -161,6 +162,7 @@ MainWindow::MainWindow(QWidget *parent)
     buildUi();
     m_sources->setHistoryStore(m_history);
     m_canvas->setHistoryStore(m_history);
+    m_canvas->setCanvasStore(m_canvases);
     connectSignals();
     // The app opens on Home: populate the lists but do not load any work's
     // sources until the user opens it (or a note is created/restored).
@@ -495,7 +497,7 @@ void MainWindow::updateEditorState()
     if (m_canvasTitle) m_canvasTitle->setEnabled(hasCanvas);
     if (m_formatBar) m_formatBar->setEnabled(hasNote);
     m_deleteButton->setEnabled(hasNote || hasDocument || hasCanvas);
-    if (m_exportButton) m_exportButton->setEnabled(hasNote);
+    if (m_exportButton) m_exportButton->setEnabled(hasNote || hasCanvas);
     updateCanvasActions();
 
     if (hasNote) {
@@ -662,6 +664,24 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 
 void MainWindow::exportWorkspace()
 {
+    if (!m_currentCanvasId.isEmpty() && m_canvas && m_canvases->canvas(m_currentCanvasId)) {
+        flushPendingSave();
+        const CanvasWork *canvas = m_canvases->canvas(m_currentCanvasId);
+        if (!canvas || !m_canvas) return;
+        const QString directory = QFileDialog::getExistingDirectory(
+            this, tr("Export Canvas work"));
+        if (directory.isEmpty()) return;
+        QString error;
+        if (!exportCanvas(*canvas, m_canvases->canvasDirectory(canvas->id),
+                          m_canvases->curatedDirectory(canvas->id), directory, &error)) {
+            QMessageBox::warning(this, tr("Export"), error);
+            return;
+        }
+        QMessageBox::information(this, tr("Export"),
+                                 tr("Exported Canvas work to %1 with curated stages and "
+                                    "alternatives (history is never exported).").arg(directory));
+        return;
+    }
     const Note *note = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
     if (!note) {
         return;

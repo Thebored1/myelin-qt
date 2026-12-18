@@ -2,12 +2,17 @@
 
 #include <QResource>
 
+#include "canvascuration.h"
+#include "canvasstore.h"
 #include "markdownrenderer.h"
 #include "note.h"
 #include "sourceblock.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QImageReader>
+#include <QSaveFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -364,6 +369,299 @@ bool exportNote(const Note &note, const QString &directory, const QString &block
             if (error) *error = QStringLiteral("Could not write %1").arg(name);
             return false;
         }
+    }
+    return true;
+}
+
+
+namespace {
+
+QByteArray readCuratedFile(const QString &dirPath, const QString &hash, QString *error)
+{
+    if (hash.size() != 64) {
+        if (error) *error = QStringLiteral("Invalid curated snapshot reference.");
+        return {};
+    }
+    for (QChar c : hash) {
+        if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+              || (c >= QLatin1Char('a') && c <= QLatin1Char('f')))) {
+            if (error) *error = QStringLiteral("Invalid curated snapshot reference.");
+            return {};
+        }
+    }
+    QFile file(QDir(dirPath).filePath(hash + QStringLiteral(".json.gz")));
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("A curated snapshot is missing.");
+        return {};
+    }
+    const QByteArray raw = qUncompress(file.readAll());
+    if (raw.isEmpty()) {
+        if (error) *error = QStringLiteral("A curated snapshot is corrupt.");
+        return {};
+    }
+    const QString actual = QString::fromLatin1(
+        QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
+    if (actual != hash) {
+        if (error) *error = QStringLiteral("A curated snapshot failed its SHA-256 check.");
+        return {};
+    }
+    return raw;
+}
+
+void rewriteWorkSources(CanvasWork &work, const QHash<QString, QString> &pathToRel)
+{
+    QVector<QString> sources;
+    for (CanvasObject &object : work.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        const auto it = pathToRel.constFind(object.sourcePath);
+        if (it != pathToRel.cend()) object.sourcePath = it.value();
+        else object.sourcePath = QStringLiteral("sources/") + QFileInfo(object.sourcePath).fileName();
+        if (!sources.contains(object.sourcePath)) sources.append(object.sourcePath);
+    }
+    work.sources = sources;
+}
+
+void rewritePayloadSources(CanvasCuration::AlternativePayload &payload,
+                           const QHash<QString, QString> &pathToRel)
+{
+    for (CanvasObject &object : payload.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        const auto it = pathToRel.constFind(object.sourcePath);
+        if (it != pathToRel.cend()) object.sourcePath = it.value();
+        else object.sourcePath = QStringLiteral("sources/") + QFileInfo(object.sourcePath).fileName();
+    }
+}
+
+QString uniqueExportName(const QString &wanted, QSet<QString> &used)
+{
+    const QFileInfo info(wanted);
+    const QString base = info.completeBaseName().isEmpty() ? QStringLiteral("source")
+                                                           : info.completeBaseName();
+    const QString suffix = info.suffix().isEmpty() ? QString() : QStringLiteral(".") + info.suffix();
+    QString name = base + suffix;
+    for (int n = 2; used.contains(name); ++n) name = QStringLiteral("%1-%2%3").arg(base).arg(n).arg(suffix);
+    used.insert(name);
+    return name;
+}
+
+} // namespace
+
+bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
+                  const QString &curatedDirectory, const QString &directory,
+                  QString *error)
+{
+    Q_UNUSED(canvasDirectory);
+    QDir dir(directory);
+    if (!dir.mkpath(QStringLiteral("."))) {
+        if (error) *error = QStringLiteral("Could not create the export folder.");
+        return false;
+    }
+
+    struct StageExport
+    {
+        CanvasStage meta;
+        CanvasWork work;
+    };
+    struct AltExport
+    {
+        CanvasAlternative meta;
+        CanvasCuration::AlternativePayload payload;
+    };
+    QVector<StageExport> stages;
+    QVector<AltExport> alternatives;
+    QSet<QString> sourcePaths;
+    QHash<QString, QSet<int>> usedPages;
+
+    auto collectWork = [&](const CanvasWork &work) {
+        for (const CanvasObject &object : work.objects) {
+            if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+            sourcePaths.insert(object.sourcePath);
+            usedPages[object.sourcePath].insert(object.page);
+        }
+    };
+    collectWork(canvas);
+
+    for (const CanvasStage &meta : canvas.stages) {
+        if (!meta.showInProcess) continue;
+        QString readError;
+        const QByteArray raw = readCuratedFile(curatedDirectory, meta.snapshot, &readError);
+        if (raw.isEmpty()) {
+            if (error) *error = QStringLiteral("Stage “%1”: %2").arg(meta.displayName(), readError);
+            return false;
+        }
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (error) *error = QStringLiteral("Stage “%1” has a corrupt snapshot.").arg(meta.displayName());
+            return false;
+        }
+        CanvasWork work = CanvasWork::fromJson(doc.object());
+        work.stages.clear();
+        work.alternatives.clear();
+        collectWork(work);
+        stages.append({meta, work});
+    }
+    for (const CanvasAlternative &meta : canvas.alternatives) {
+        if (!meta.showInProcess) continue;
+        QString readError;
+        const QByteArray raw = readCuratedFile(curatedDirectory, meta.snapshot, &readError);
+        if (raw.isEmpty()) {
+            if (error) *error = QStringLiteral("Alternative “%1”: %2")
+                                    .arg(meta.displayName(), readError);
+            return false;
+        }
+        AltExport item;
+        if (!CanvasCuration::parseAlternativeSnapshot(raw, &item.payload, &readError)) {
+            if (error) *error = QStringLiteral("Alternative “%1”: %2")
+                                    .arg(meta.displayName(), readError);
+            return false;
+        }
+        item.meta = meta;
+        for (const CanvasObject &object : item.payload.objects) {
+            if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+            sourcePaths.insert(object.sourcePath);
+            usedPages[object.sourcePath].insert(object.page);
+        }
+        alternatives.append(item);
+    }
+
+    QStringList sortedSources(sourcePaths.begin(), sourcePaths.end());
+    std::sort(sortedSources.begin(), sortedSources.end());
+    QHash<QString, QString> pathToRel;
+    QJsonObject sourceMap;
+    QSet<QString> usedSourceNames;
+    QSet<QString> usedPageNames;
+    dir.mkpath(QStringLiteral("sources"));
+    for (const QString &path : std::as_const(sortedSources)) {
+        const QFileInfo info(path);
+        if (!info.isFile()) continue;
+        const QString unique = uniqueExportName(info.fileName(), usedSourceNames);
+        const QString relative = QStringLiteral("sources/") + unique;
+        const QString target = dir.filePath(relative);
+        QFile::remove(target);
+        if (!QFile::copy(path, target)) {
+            if (error) *error = QStringLiteral("Could not copy %1").arg(info.fileName());
+            return false;
+        }
+        QFile::setPermissions(target, QFile::permissions(target) | QFileDevice::WriteOwner);
+        pathToRel.insert(path, relative);
+        QJsonObject s{
+            {QStringLiteral("kind"), QStringLiteral("file")},
+            {QStringLiteral("asset"), relative},
+            {QStringLiteral("name"), info.fileName()},
+        };
+        const QString suffix = info.suffix().toLower();
+        const bool image = suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+            || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+            || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif");
+        if (image) {
+            QImageReader reader(path);
+            reader.setAutoTransform(true);
+            const QSize size = reader.size();
+            s.insert(QStringLiteral("kind"), QStringLiteral("image"));
+            if (size.isValid()) {
+                s.insert(QStringLiteral("width"), size.width());
+                s.insert(QStringLiteral("height"), size.height());
+            }
+        } else if (suffix == QLatin1String("pdf")) {
+            s.insert(QStringLiteral("kind"), QStringLiteral("pdf"));
+            QPdfDocument pdf;
+            if (pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() > 0) {
+                dir.mkpath(QStringLiteral("sources/pages"));
+                QJsonObject pages;
+                const QSet<int> wanted = usedPages.value(path);
+                for (int page = 0; page < pdf.pageCount(); ++page) {
+                    if (!wanted.contains(page)) continue;
+                    const QSizeF points = pdf.pagePointSize(page);
+                    if (points.width() <= 0 || points.height() <= 0) continue;
+                    qreal scale = 2.0;
+                    const qreal largest = qMax(points.width(), points.height()) * scale;
+                    if (largest > 2400.0) scale *= 2400.0 / largest;
+                    const QSize px(qMax(1, qRound(points.width() * scale)),
+                                   qMax(1, qRound(points.height() * scale)));
+                    QPdfDocumentRenderOptions options;
+                    options.setScaledSize(px);
+                    const QImage rendered = pdf.render(page, px, options);
+                    if (rendered.isNull()) continue;
+                    QString pageName = uniqueExportName(
+                        info.completeBaseName() + QStringLiteral("-p%1.png").arg(page + 1),
+                        usedPageNames);
+                    const QString pageRel = QStringLiteral("sources/pages/") + pageName;
+                    if (!rendered.save(dir.filePath(pageRel), "PNG")) continue;
+                    pages.insert(QString::number(page), QJsonObject{
+                        {QStringLiteral("asset"), pageRel},
+                        {QStringLiteral("width"), points.width()},
+                        {QStringLiteral("height"), points.height()},
+                    });
+                }
+                if (!pages.isEmpty()) s.insert(QStringLiteral("pages"), pages);
+            }
+        }
+        sourceMap.insert(relative, s);
+    }
+
+    CanvasWork current = canvas;
+    current.stages.clear();
+    current.alternatives.clear();
+    rewriteWorkSources(current, pathToRel);
+    QJsonArray stageArray;
+    for (StageExport &item : stages) {
+        rewriteWorkSources(item.work, pathToRel);
+        QJsonObject object = item.meta.toJson();
+        object.insert(QStringLiteral("work"), item.work.toJson());
+        stageArray.append(object);
+    }
+    QJsonArray altArray;
+    for (AltExport &item : alternatives) {
+        rewritePayloadSources(item.payload, pathToRel);
+        QJsonArray objects;
+        for (const CanvasObject &object : item.payload.objects) objects.append(object.toJson());
+        QJsonArray links;
+        for (const CanvasLink &link : item.payload.links) links.append(link.toJson());
+        QJsonObject payload{
+            {QStringLiteral("format"), 1},
+            {QStringLiteral("kind"), QStringLiteral("alternative")},
+            {QStringLiteral("group"), item.payload.group.toJson()},
+            {QStringLiteral("objects"), objects},
+            {QStringLiteral("links"), links},
+        };
+        QJsonObject object = item.meta.toJson();
+        object.insert(QStringLiteral("payload"), payload);
+        altArray.append(object);
+    }
+
+    const QJsonObject data{
+        {QStringLiteral("format"), 1},
+        {QStringLiteral("kind"), QStringLiteral("canvas-work")},
+        {QStringLiteral("work"), current.toJson()},
+        {QStringLiteral("stages"), stageArray},
+        {QStringLiteral("alternatives"), altArray},
+        {QStringLiteral("sources"), sourceMap},
+    };
+    const QJsonDocument dataDoc(data);
+
+    QString html = QString::fromUtf8(resource(QStringLiteral("canvas_reader.html")));
+    if (html.isEmpty()) {
+        if (error) *error = QStringLiteral("Canvas reader resources are missing.");
+        return false;
+    }
+    html.replace(QStringLiteral("{{TITLE}}"), current.displayTitle().toHtmlEscaped());
+    html.replace(QStringLiteral("{{DATA}}"), jsonForScript(dataDoc));
+    html.replace(QStringLiteral("{{SCRIPT}}"), QString::fromUtf8(resource(QStringLiteral("canvas_reader.js"))));
+
+    const QByteArray htmlBytes = html.toUtf8();
+    QSaveFile htmlFile(dir.filePath(QStringLiteral("work.html")));
+    if (!htmlFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || htmlFile.write(htmlBytes) != htmlBytes.size() || !htmlFile.commit()) {
+        if (error) *error = QStringLiteral("Could not write work.html.");
+        return false;
+    }
+    QSaveFile jsonFile(dir.filePath(QStringLiteral("work.json")));
+    const QByteArray jsonBytes = dataDoc.toJson(QJsonDocument::Indented);
+    if (!jsonFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || jsonFile.write(jsonBytes) != jsonBytes.size() || !jsonFile.commit()) {
+        if (error) *error = QStringLiteral("Could not write work.json.");
+        return false;
     }
     return true;
 }

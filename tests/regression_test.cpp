@@ -5,9 +5,11 @@
 //  - background index workers must shut down promptly.
 #include "anchor.h"
 #include "canvasstore.h"
+#include "canvascuration.h"
 #include "canvaswidget.h"
 #include "markdowneditor.h"
 #include "mainwindow.h"
+#include "exporter.h"
 #include "historystore.h"
 #include "paragraphindex.h"
 #include "pdfselectionview.h"
@@ -960,6 +962,230 @@ int main(int argc, char **argv)
                 check(changedPixels > 20,
                       "visual cache invalidates on data edit");
             }
+        }
+    }
+
+    // Curated stages and retained alternatives are native Work data, survive
+    // history deletion, compare selected vs rejected framing, and export only
+    // explicitly curated material (never raw undo history).
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        work.title = QStringLiteral("Curation test");
+        const QString imgPath = sandbox.filePath(QStringLiteral("curation-source.png"));
+        QImage sourceImage(64, 48, QImage::Format_RGB32);
+        sourceImage.fill(QColor(40, 120, 200));
+        check(sourceImage.save(imgPath), "curation source image is written");
+        const QString copyPath = store.importSource(work.id, imgPath);
+        check(!copyPath.isEmpty(), "curation canvas source is imported");
+
+        CanvasObject text;
+        text.id = QStringLiteral("panel-text");
+        text.kind = QStringLiteral("text");
+        text.x = 120;
+        text.y = 100;
+        text.w = 300;
+        text.h = 80;
+        text.fontSize = 24;
+        text.text = QStringLiteral("Selected framing");
+        CanvasObject shape;
+        shape.id = QStringLiteral("panel-shape");
+        shape.kind = QStringLiteral("shape");
+        shape.shape = QStringLiteral("rect");
+        shape.x = 120;
+        shape.y = 200;
+        shape.w = 300;
+        shape.h = 120;
+        shape.stroke = QStringLiteral("#93a9d2");
+        CanvasObject source;
+        source.id = QStringLiteral("panel-source");
+        source.kind = QStringLiteral("source");
+        source.sourcePath = copyPath;
+        source.x = 460;
+        source.y = 100;
+        source.w = 200;
+        source.h = 150;
+        work.objects = {text, shape, source};
+        work.sources = {copyPath};
+        CanvasGroup group;
+        group.id = QStringLiteral("shot-4-panel");
+        group.name = QStringLiteral("Shot 4 panel");
+        group.objectIds = {text.id, shape.id, source.id};
+        work.groups = {group};
+        CanvasView view;
+        view.id = QStringLiteral("view-1");
+        view.centerX = 540;
+        view.centerY = 320;
+        view.zoom = 1.0;
+        work.views = {view};
+        check(store.save(work), "curation canvas saves");
+
+        HistoryStore history(sandbox.filePath(QStringLiteral("history-curation.sqlite")));
+        check(history.open(), "curation history opens");
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(30);
+        widget.setCanvasStore(&store);
+        widget.setHistoryStore(&history);
+        widget.setCanvas(work);
+        widget.selectObjects({text.id, shape.id, source.id});
+        QString error;
+        check(widget.retainSelectionAlternative(
+                  QStringLiteral("Shot 4 — rejected wide framing"),
+                  QStringLiteral("rejected"),
+                  QStringLiteral("Too much empty space around the panel."),
+                  true, &error),
+              "retaining a rejected alternative succeeds");
+        check(widget.canvas().alternatives.size() == 1,
+              "alternative is first-class canvas metadata");
+        const CanvasAlternative alt = widget.canvas().alternatives.first();
+        check(alt.groupId == group.id && alt.status == QStringLiteral("rejected")
+                  && alt.snapshot.size() == 64 && alt.frame.width() > 300,
+              "alternative stores group, status, framing and snapshot hash");
+        const QByteArray altBytes = store.readCuratedSnapshot(work.id, alt.snapshot, &error);
+        CanvasCuration::AlternativePayload payload;
+        check(!altBytes.isEmpty()
+                  && CanvasCuration::parseAlternativeSnapshot(altBytes, &payload)
+                  && payload.objects.size() == 3
+                  && payload.objects.first().kind == QStringLiteral("text")
+                  && payload.objects.first().text == QStringLiteral("Selected framing"),
+              "alternative payload stays native structured objects");
+
+        // Edit the live selected construction: compare views must differ.
+        widget.selectObjects({text.id});
+        CanvasObject edited = widget.selectedObject();
+        edited.text = QStringLiteral("Selected tight framing");
+        widget.updateSelectedObject(edited);
+        QRectF selectedFit;
+        QRectF rejectedFit;
+        const CanvasWork selectedPreview = CanvasCuration::groupPreviewWork(
+            widget.canvas(), alt, altBytes, true, &selectedFit, &error);
+        const CanvasWork rejectedPreview = CanvasCuration::groupPreviewWork(
+            widget.canvas(), alt, altBytes, false, &rejectedFit, &error);
+        check(selectedPreview.objects.size() == 3 && rejectedPreview.objects.size() == 3
+                  && selectedPreview.objects.first().text == QStringLiteral("Selected tight framing")
+                  && rejectedPreview.objects.first().text == QStringLiteral("Selected framing")
+                  && qFuzzyCompare(selectedFit.width(), rejectedFit.width()),
+              "selected vs rejected framing previews render native states at one framing");
+
+        // Promoting restores the retained state as live construction.
+        check(widget.promoteAlternative(alt.id, &error),
+              "promoting a retained alternative succeeds");
+        const CanvasObject promoted = widget.canvas().objects.value(0);
+        bool promotedOk = false;
+        for (const CanvasObject &object : widget.canvas().objects) {
+            if (object.id == text.id && object.text == QStringLiteral("Selected framing")) {
+                promotedOk = true;
+            }
+        }
+        Q_UNUSED(promoted);
+        check(promotedOk && widget.canvas().alternatives.isEmpty()
+                  && widget.canvas().groups.size() == 1
+                  && widget.canvas().groups.first().objectIds.contains(text.id),
+              "promotion replaces the live group state and keeps group identity");
+
+        // Stage + hidden alternative + history deletion survival.
+        check(widget.captureStage(QStringLiteral("Draft 1 — panel rhythm"),
+                                  QStringLiteral("process"),
+                                  QStringLiteral("First complete board layout."),
+                                  true, QByteArray(), &error),
+              "capturing a curated stage succeeds");
+        widget.selectObjects({shape.id, source.id});
+        widget.retainSelectionAlternative(QStringLiteral("Hidden alt"),
+                                          QStringLiteral("exploration"),
+                                          QStringLiteral("Hidden decision sentence"),
+                                          true, &error);
+        CanvasAlternative hidden = widget.canvas().alternatives.first();
+        hidden.showInProcess = false;
+        widget.updateAlternative(hidden);
+        check(widget.captureStage(QStringLiteral("Hidden stage"),
+                                  QStringLiteral("draft"),
+                                  QStringLiteral("Hidden stage decision"),
+                                  false, QByteArray(), &error),
+              "capturing a hidden stage succeeds");
+        const CanvasStage stage = widget.canvas().stages.first();
+        const QByteArray stageBytesBefore = store.readCuratedSnapshot(work.id, stage.snapshot);
+        history.deleteAll();
+        check(store.readCuratedSnapshot(work.id, stage.snapshot) == stageBytesBefore
+                  && !stageBytesBefore.isEmpty(),
+              "curated stage survives deleting all undo history");
+        const CanvasWork stageWork = CanvasWork::fromJson(
+            QJsonDocument::fromJson(stageBytesBefore).object());
+        check(stageWork.objects.size() >= 3 && stageWork.stages.isEmpty()
+                  && stageWork.alternatives.isEmpty() && stageWork.objects.first().kind ==
+                         QStringLiteral("text"),
+              "stage payload stores native construction without recursive curation");
+
+        // Export: native work + only curated stages/alternatives + assets.
+        check(store.save(widget.canvas()), "curated canvas saves");
+        const QString outDir = sandbox.filePath(QStringLiteral("curation-export"));
+        QDir().mkpath(outDir);
+        check(exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                           store.curatedDirectory(work.id), outDir, &error),
+              "Canvas export succeeds");
+        check(QFileInfo::exists(outDir + QStringLiteral("/work.html"))
+                  && QFileInfo::exists(outDir + QStringLiteral("/work.json")),
+              "Canvas export writes work.html and work.json");
+        QFile workFile(outDir + QStringLiteral("/work.json"));
+        workFile.open(QIODevice::ReadOnly);
+        const QByteArray exportedBytes = workFile.readAll();
+        const QJsonObject exported = QJsonDocument::fromJson(exportedBytes).object();
+        const QJsonArray exportedStages = exported.value(QStringLiteral("stages")).toArray();
+        const QJsonArray exportedAlts = exported.value(QStringLiteral("alternatives")).toArray();
+        const QJsonObject exportedWork = exported.value(QStringLiteral("work")).toObject();
+        const QJsonArray exportedObjects = exportedWork.value(QStringLiteral("objects")).toArray();
+        check(exportedStages.size() == 1
+                  && exportedStages.first().toObject().value(QStringLiteral("name")).toString()
+                         == QStringLiteral("Draft 1 — panel rhythm")
+                  && exportedAlts.isEmpty(),
+              "Canvas export includes only show-in-process curated stages/alternatives");
+        check(exportedWork.value(QStringLiteral("stages")).toArray().isEmpty()
+                  && exportedWork.value(QStringLiteral("alternatives")).toArray().isEmpty()
+                  && exportedObjects.size() == 3
+                  && !exportedBytes.contains("history_entries")
+                  && !exportedBytes.contains("Hidden alt")
+                  && !exportedBytes.contains("Hidden stage"),
+              "export keeps native work and never exports history or hidden curation");
+        bool sourceRelative = false;
+        for (const QJsonValue &value : exportedObjects) {
+            const QJsonObject object = value.toObject();
+            if (object.value(QStringLiteral("kind")).toString() != QLatin1String("source")) continue;
+            const QString path = object.value(QStringLiteral("source_path")).toString();
+            sourceRelative = path.startsWith(QStringLiteral("sources/"))
+                && QFileInfo::exists(outDir + QLatin1Char('/') + path);
+        }
+        check(sourceRelative, "exported source window references a bundled relative asset");
+        const QJsonObject sourcesMap = exported.value(QStringLiteral("sources")).toObject();
+        check(!sourcesMap.isEmpty(), "export carries source asset metadata for the reader");
+        QFile htmlFile(outDir + QStringLiteral("/work.html"));
+        htmlFile.open(QIODevice::ReadOnly);
+        const QString html = QString::fromUtf8(htmlFile.readAll());
+        check(html.contains(QStringLiteral("Content-Security-Policy"))
+                  && html.contains(QStringLiteral("Process"))
+                  && html.contains(QStringLiteral("Construction"))
+                  && html.contains(QStringLiteral("Selected framing"))
+                  && html.contains(QStringLiteral("work-data")),
+              "Canvas reader HTML carries native data, process and construction controls");
+
+        // Curated dialogs open offscreen without touching live construction.
+        {
+            AlternativeCompareDialog compare(widget.canvas(), work.id, &store,
+                widget.canvas().alternatives.isEmpty() ? QString()
+                    : widget.canvas().alternatives.first().id,
+                true, nullptr);
+            compare.show();
+            settle(20);
+            compare.close();
+            CanvasProcessDialog process(widget.canvas(), work.id, &store, {});
+            process.show();
+            settle(20);
+            process.close();
+            StageManagerDialog stages(&widget, {});
+            stages.show();
+            settle(20);
+            stages.close();
+            check(true, "curation dialogs open and close");
         }
     }
 

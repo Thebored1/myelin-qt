@@ -76,6 +76,7 @@ int main(int argc, char **argv)
              "Licensing and Qt baseline",
              "Theme and visual discipline",
              "Tests, benchmarks and docs gate every change",
+             "Curated presentation is explicit",
              "Checklist for every new surface",
              "How to add a new fundamental"}) {
         check(fundamentals.contains(QString::fromLatin1(heading)),
@@ -148,6 +149,27 @@ int main(int argc, char **argv)
         && sourceUi.contains(QStringLiteral("openHistory"))
         && sourceMarks.contains(QStringLiteral("HistoryDialog"));
     check(historySurfaceWiring, "note, canvas and PDF mark surfaces wire persistent history + History UI");
+
+    // Curated stages/alternatives live outside history and export only
+    // native curated material (never raw undo history).
+    const QString canvasCuration = QString::fromUtf8(
+        readFile(root + QStringLiteral("/src/canvaswidget_curation.cpp")));
+    const QString curationUi = QString::fromUtf8(
+        readFile(root + QStringLiteral("/src/canvascuration.cpp")));
+    const QString exporter = QString::fromUtf8(
+        readFile(root + QStringLiteral("/src/exporter.cpp")));
+    const bool curatedWiring = canvasCuration.contains(QStringLiteral("writeCuratedSnapshot"))
+        && canvasCuration.contains(QStringLiteral("captureStage"))
+        && canvasCuration.contains(QStringLiteral("retainSelectionAlternative"))
+        && canvasCuration.contains(QStringLiteral("promoteAlternative"))
+        && curationUi.contains(QStringLiteral("AlternativeCompareDialog"))
+        && curationUi.contains(QStringLiteral("CanvasProcessDialog"))
+        && exporter.contains(QStringLiteral("bool exportCanvas"))
+        && exporter.contains(QStringLiteral("showInProcess"))
+        && exporter.contains(QStringLiteral("work.json"))
+        && !canvasCuration.contains(QStringLiteral("HistoryStore::record"))
+        && !curationUi.contains(QStringLiteral("setStyleSheet"));
+    check(curatedWiring, "curated stages/alternatives are native, wired, and separate from history");
 
     // Persistence stores must use atomic writes; SQLite history/search stores WAL.
     for (const char *store : {"notestore.cpp", "canvasstore.cpp", "documentstore.cpp"}) {

@@ -95,6 +95,40 @@ remains a group of details (source identity + region + transformation), labels (
 text), shapes (vector geometry), visuals (data + recipe) and groups (objects +
 relationships). Flattening belongs to export only.
 
+### Curated stages, rejected alternatives and the process view
+
+History is a private undo/crash log. The Work also carries **curated presentation** you
+explicitly choose:
+
+- **Retain a rejected alternative:** select a panel (or group its objects), use
+  **Compose → Retain selection as alternative…**, give it a name, status (`rejected`,
+  `exploration`, `candidate`), an authored decision and optional comparison framing.
+  The live group stays selected; the alternative keeps a native snapshot of that group's
+  objects and links — never a flattened image.
+- **Compare and promote:** **Compose → Compare / promote alternatives…** shows the live
+  selected group beside a retained alternative at the same framing, with the decision
+  text. **Promote to selected** restores the alternative's native construction as the live
+  group in one undoable edit.
+- **Pin revisions as stages:** in a canvas **History** dialog, select a revision and press
+  **Pin as stage…** to keep a named reader-visible stage with role, decision text and
+  `Show in reader process view`. Curated stages and alternatives live content-addressed
+  under `canvases/<id>/curated/` (SHA-256 verified, atomic, read-only) — deleting undo
+  history never deletes them.
+- **Process view:** the canvas **Process** button opens the reader-facing excursion:
+  curated stages, selected vs rejected alternative comparisons, and **Construction**
+  listing the current native objects (text, live sources, vector shapes, data+recipe
+  visuals, groups and links). **← Back to Work** returns to the exact canvas camera/route.
+- **Stages manager:** **Compose → Stages…** captures the current canvas as a stage,
+  reorders, edits, shows/hides or deletes curated stages; **Pin from history…** opens the
+  history dialog.
+
+**Ctrl+Shift+E** on a Canvas exports a self-contained folder (`work.html`, `work.json`,
+`sources/`): the native current Work plus only curated `show in process` stages and
+alternatives, with live source windows rendered from bundled assets. Undo history,
+hidden curation and unpinned revisions are never exported. The exported reader supports
+the directed route, overview/free-inspect/return, curated process/alternatives comparison
+and a native construction inspector on desktop and narrow screens.
+
 ### Local history (persistent undo/redo)
 
 Every note, canvas and PDF source keeps a local revision history in
@@ -204,7 +238,10 @@ content-addressed by document bytes instead, so they follow the file.
 
 ## Publishing
 
-**Ctrl+Shift+E** exports the note to a folder: `note.html`, `anchors.json`,
+**Ctrl+Shift+E** on a Canvas exports a native Canvas Work folder (`work.html`,
+`work.json`, source assets, curated stages/alternatives); see Canvas works above.
+
+On a Note, **Ctrl+Shift+E** exports the note to a folder: `note.html`, `anchors.json`,
 `verify.py`, `sources/` for the files that may be redistributed, and
 `quotes/N.png` (each quote highlighted on its page) for bundled PDFs. On narrow
 screens the exported reader turns its two panes into two screens: clicking an

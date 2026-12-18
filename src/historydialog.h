@@ -19,7 +19,8 @@ class HistoryDialog : public QDialog
 public:
     HistoryDialog(HistoryStore *store, const QString &kind, const QString &scopeId,
                   const QString &title, std::function<bool(qint64)> restoreCallback,
-                  QWidget *parent = nullptr);
+                  QWidget *parent = nullptr,
+                  std::function<bool(qint64)> pinCallback = {});
 
 private:
     void reload();
@@ -32,6 +33,7 @@ private:
     QString m_kind;
     QString m_scopeId;
     std::function<bool(qint64)> m_restore;
+    std::function<bool(qint64)> m_pin;
     QLabel *m_header = nullptr;
     QLabel *m_warning = nullptr;
     QListWidget *m_list = nullptr;
@@ -40,4 +42,5 @@ private:
     QSpinBox *m_days = nullptr;
     QCheckBox *m_allWork = nullptr;
     QPushButton *m_restoreButton = nullptr;
+    QPushButton *m_pinButton = nullptr;
 };

@@ -54,6 +54,24 @@ QPointF CanvasWidget::viewportToWorld(const QPointF &view) const
                    (view.y() - height() / 2.0) / s + m_centerY);
 }
 
+void CanvasWidget::fitWorldRect(const QRectF &worldRect)
+{
+    if (worldRect.isEmpty() || width() <= 0 || height() <= 0) return;
+    const qreal pad = 20.0;
+    const qreal availW = qMax<qreal>(40.0, width() - 2.0 * pad);
+    const qreal availH = qMax<qreal>(40.0, height() - 2.0 * pad);
+    const qreal desired = qMin(availW / qMax<qreal>(1.0, worldRect.width()),
+                               availH / qMax<qreal>(1.0, worldRect.height()));
+    const qreal zoom = qBound<qreal>(kMinZoom,
+        desired * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
+    m_centerX = worldRect.center().x();
+    m_centerY = worldRect.center().y();
+    m_zoom = zoom;
+    m_cameraSet = true;
+    stopCameraAnimation();
+    update();
+}
+
 void CanvasWidget::resetCamera()
 {
     if (width() <= 0) return;

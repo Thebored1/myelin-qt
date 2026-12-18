@@ -65,8 +65,25 @@ public:
     // Undo/redo covers every canvas edit (objects, links, groups, views).
     // When a HistoryStore is attached, history persists across restarts.
     void setHistoryStore(HistoryStore *store);
+    void setCanvasStore(CanvasStore *store);
+    CanvasStore *canvasStore() const { return m_canvasStore; }
     void flushHistory();
     bool restoreHistoryRevision(qint64 revisionId);
+
+    // Curated stages / retained alternatives.
+    bool captureStage(const QString &name, const QString &role, const QString &decision,
+                      bool showInProcess, const QByteArray &snapshotBytes = QByteArray(),
+                      QString *error = nullptr);
+    bool updateStage(const CanvasStage &stage);
+    bool removeStage(const QString &id);
+    bool moveStage(const QString &id, int delta);
+    bool retainSelectionAlternative(const QString &name, const QString &status,
+                                    const QString &decision, bool showInProcess,
+                                    QString *error = nullptr);
+    bool updateAlternative(const CanvasAlternative &alternative);
+    bool removeAlternative(const QString &id);
+    bool promoteAlternative(const QString &id, QString *error = nullptr);
+    QString selectionGroupId() const;
     bool canUndo() const;
     bool canRedo() const;
     void undo();
@@ -102,6 +119,7 @@ public:
     qreal cameraScale() const;
     QPointF worldToViewport(const QPointF &world) const;
     QPointF viewportToWorld(const QPointF &view) const;
+    void fitWorldRect(const QRectF &worldRect);
 
 signals:
     void edited();
@@ -200,6 +218,7 @@ private:
     HistoryEntry m_dragBefore;
     bool m_dragChanged = false;
     HistoryStore *m_history = nullptr;
+    CanvasStore *m_canvasStore = nullptr;
     QString m_pendingHistorySummary;
     bool m_pendingHistory = false;
 

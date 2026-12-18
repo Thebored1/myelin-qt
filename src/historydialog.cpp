@@ -84,12 +84,13 @@ QString marksPreview(const QByteArray &snapshot)
 
 HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QString &scopeId,
                              const QString &title, std::function<bool(qint64)> restoreCallback,
-                             QWidget *parent)
+                             QWidget *parent, std::function<bool(qint64)> pinCallback)
     : QDialog(parent)
     , m_store(store)
     , m_kind(kind)
     , m_scopeId(scopeId)
     , m_restore(std::move(restoreCallback))
+    , m_pin(std::move(pinCallback))
 {
     setWindowTitle(tr("History — %1").arg(title));
     resize(700, 620);
@@ -133,6 +134,12 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
     auto *manageRow = new QHBoxLayout;
     m_restoreButton = new QPushButton(tr("Restore selected"), this);
     manageRow->addWidget(m_restoreButton);
+    if (m_pin) {
+        m_pinButton = new QPushButton(tr("Pin as stage…"), this);
+        m_pinButton->setToolTip(tr("Keep this revision as a named reader-facing stage; "
+                                   "it survives history deletion"));
+        manageRow->addWidget(m_pinButton);
+    }
     manageRow->addStretch(1);
     manageRow->addWidget(new QLabel(tr("Delete revisions older than"), this));
     m_days = new QSpinBox(this);
@@ -158,8 +165,20 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
 
     connect(m_list, &QListWidget::currentRowChanged, this, [this] {
         m_restoreButton->setEnabled(selectedRevision() > 0);
+        if (m_pinButton) m_pinButton->setEnabled(selectedRevision() > 0);
         updatePreview();
     });
+    if (m_pinButton) {
+        connect(m_pinButton, &QPushButton::clicked, this, [this] {
+            const qint64 id = selectedRevision();
+            if (id <= 0) return;
+            if (!m_pin || !m_pin(id)) {
+                QMessageBox::warning(this, tr("Pin as stage"),
+                                     tr("This revision could not be pinned as a stage."));
+            }
+            reload();
+        });
+    }
     connect(m_restoreButton, &QPushButton::clicked, this, [this] {
         const qint64 id = selectedRevision();
         if (id <= 0) return;
@@ -226,6 +245,7 @@ void HistoryDialog::reload()
         if (r.id == current) m_list->setCurrentItem(item);
     }
     m_restoreButton->setEnabled(selectedRevision() > 0);
+    if (m_pinButton) m_pinButton->setEnabled(selectedRevision() > 0);
     updateHeader();
     updatePreview();
 }

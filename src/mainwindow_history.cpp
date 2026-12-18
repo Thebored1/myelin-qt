@@ -6,9 +6,11 @@
 #include "note.h"
 #include "notestore.h"
 #include "canvasstore.h"
+#include "canvascuration.h"
 #include "canvaswidget.h"
 #include "theme.h"
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFileInfo>
@@ -159,7 +161,29 @@ void MainWindow::openCanvasHistory()
             const bool ok = m_canvas->restoreHistoryRevision(revisionId);
             if (ok) saveCurrentCanvas();
             return ok;
-        }, this);
+        }, this,
+        [this, id](qint64 revisionId) {
+            if (!m_canvas || m_currentCanvasId != id) return false;
+            const HistoryStore::Revision rev = m_history->revision(
+                QStringLiteral("canvas"), id, revisionId);
+            if (rev.id <= 0) return false;
+            const QByteArray bytes = m_history->snapshot(rev);
+            if (bytes.isEmpty()) return false;
+            QString name, role, decision;
+            bool show = true;
+            QWidget *promptParent = QApplication::activeModalWidget();
+            if (!promptParent) promptParent = this;
+            if (!promptStageMetadata(promptParent, &name, &role, &decision, &show)) return true;
+            QString error;
+            if (!m_canvas->captureStage(name, role, decision, show, bytes, &error)) {
+                QMessageBox::warning(this, tr("Pin as stage"),
+                                     error.isEmpty() ? tr("Could not pin this revision.") : error);
+                return false;
+            }
+            m_canvas->flushHistory();
+            saveCurrentCanvas();
+            return true;
+        });
     dialog.exec();
 }
 

@@ -99,6 +99,51 @@ struct CanvasLink
     static CanvasLink fromJson(const QJsonObject &json);
 };
 
+// A curated, named revision of the whole Work, pinned by the author for the
+// reader-facing process view. The snapshot is native CanvasWork JSON stored
+// content-addressed outside the work JSON and outside undo history, so
+// deleting history cannot destroy a retained stage.
+struct CanvasStage
+{
+    QString id;
+    QString name;
+    QString role = QStringLiteral("process"); // process | draft | final
+    QString decision;                          // authored explanation
+    QString snapshot;                          // sha256 hex of curated snapshot
+    bool showInProcess = true;
+    int order = 0;
+    QDateTime created;
+    QDateTime modified;
+
+    QString displayName() const;
+    QJsonObject toJson() const;
+    static CanvasStage fromJson(const QJsonObject &json);
+};
+
+// A retained native state of one CanvasGroup (a panel, plate, figure...).
+// The live group is the selected state; alternatives keep rejected or
+// exploratory states with their own status, explanation and comparison
+// framing. The payload is a native subset of objects/links in group-local
+// coordinates, never a flattened image.
+struct CanvasAlternative
+{
+    QString id;
+    QString groupId;
+    QString name;
+    QString status = QStringLiteral("rejected"); // rejected | exploration | candidate | selected
+    QString decision;
+    QString snapshot;                            // sha256 hex of curated snapshot
+    QRectF frame;                                // comparison framing, group-local
+    bool showInProcess = true;
+    int order = 0;
+    QDateTime created;
+    QDateTime modified;
+
+    QString displayName() const;
+    QJsonObject toJson() const;
+    static CanvasAlternative fromJson(const QJsonObject &json);
+};
+
 struct CanvasWork
 {
     static constexpr qreal kWidth = 1080.0;
@@ -110,6 +155,8 @@ struct CanvasWork
     QVector<CanvasGroup> groups;   // editable groups of objects + links
     QVector<CanvasView> views;     // ordered camera path
     QVector<CanvasLink> links;     // explicit observation -> decision support
+    QVector<CanvasStage> stages;             // curated complete-work revisions
+    QVector<CanvasAlternative> alternatives; // retained group versions
     QVector<QString> sources;      // private source copies owned by this canvas
 
     QString displayTitle() const;
@@ -134,8 +181,18 @@ public:
     bool save(CanvasWork canvas, bool touch = true);
     bool remove(const QString &id);
     QString sourcesDirectory(const QString &id) const;
+    QString canvasDirectory(const QString &id) const;
+    QString curatedDirectory(const QString &id) const;
     bool ownsSource(const QString &id, const QString &path) const;
     QString importSource(const QString &id, const QString &path) const;
+
+    // Content-addressed native snapshots for stages/alternatives. These live
+    // under the Work's own folder, are written atomically, are verified by
+    // SHA-256 on read, and are not touched by history deletion.
+    QString writeCuratedSnapshot(const QString &canvasId, const QByteArray &json,
+                                 QString *error = nullptr) const;
+    QByteArray readCuratedSnapshot(const QString &canvasId, const QString &hash,
+                                   QString *error = nullptr) const;
 
 signals:
     void canvasesChanged();

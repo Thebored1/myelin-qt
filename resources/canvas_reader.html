@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: blob: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>{{TITLE}}</title>
+<style>
+  :root { color-scheme: dark; --bg:#1e1e1e; --surface:#262626; --raised:#262626; --border:#303030;
+          --text:#e5e5e5; --dim:#a3a3a3; --muted:#737373; --accent:#93a9d2; --warn:#e5b53e; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); color:var(--text);
+               font:14px/1.5 Inter, system-ui, sans-serif; }
+  #app { position:relative; width:100%; height:100%; }
+  #stage { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  #hud { position:absolute; left:0; right:0; top:0; z-index:5; display:flex; align-items:center;
+         gap:8px; padding:10px 14px; pointer-events:none; }
+  #hud > * { pointer-events:auto; }
+  #title { font-weight:600; background:rgba(20,20,20,.78); border:1px solid var(--border);
+           border-radius:8px; padding:6px 12px; max-width:38vw; overflow:hidden;
+           text-overflow:ellipsis; white-space:nowrap; }
+  .controls { display:flex; gap:6px; flex-wrap:wrap; }
+  button { font:inherit; color:var(--text); background:rgba(20,20,20,.82); border:1px solid var(--border);
+           border-radius:8px; padding:5px 10px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:default; }
+  button.primary { border-color:var(--accent); color:#dbe6ff; }
+  #routeLabel { margin-left:auto; font:12px ui-monospace, monospace; color:var(--dim);
+                background:rgba(20,20,20,.78); border:1px solid var(--border); border-radius:8px;
+                padding:5px 10px; }
+  #panel { position:absolute; right:0; top:0; bottom:0; width:min(620px, 90vw); z-index:10;
+           background:#202020; border-left:1px solid var(--border); display:flex; flex-direction:column;
+           box-shadow:-12px 0 28px rgba(0,0,0,.35); }
+  #panel.hidden { display:none; }
+  .panel-head { display:flex; align-items:center; gap:10px; padding:12px 14px;
+                border-bottom:1px solid var(--border); }
+  .panel-head strong { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #panelBody { padding:14px; overflow:auto; flex:1; min-height:0; }
+  #panelBody h3 { margin:18px 0 8px; font-size:14px; }
+  #panelBody h3:first-child { margin-top:0; }
+  .item { display:block; width:100%; text-align:left; margin:0 0 7px; padding:9px 10px;
+          border-radius:8px; background:var(--surface); border:1px solid var(--border); }
+  .item small { display:block; color:var(--dim); font-weight:400; margin-top:3px; }
+  .decision { margin:10px 0; padding:10px 12px; border-left:2px solid var(--accent);
+              background:#242424; color:#d8d8d8; white-space:pre-wrap; }
+  .compare { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .compare figure { margin:0; }
+  .compare figcaption { color:var(--dim); font-size:12px; margin-bottom:4px; }
+  canvas.preview { width:100%; height:280px; display:block; background:var(--bg);
+                   border:1px solid var(--border); border-radius:8px; }
+  .object-detail { white-space:pre-wrap; color:var(--dim); font-size:13px; }
+  .muted { color:var(--dim); }
+  .back-link { margin-bottom:10px; }
+  @media (max-width: 760px) {
+    #title { max-width:32vw; }
+    #hud { padding:8px; gap:5px; }
+    #routeLabel { display:none; }
+    #panel { width:100vw; border-left:0; }
+    canvas.preview { height:240px; }
+    .compare { grid-template-columns:1fr; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <canvas id="stage"></canvas>
+  <div id="hud">
+    <div id="title">{{TITLE}}</div>
+    <div class="controls">
+      <button id="overviewBtn" type="button">Overview</button>
+      <button id="freeBtn" type="button">Free inspect</button>
+      <button id="processBtn" type="button">Process</button>
+      <button id="constructionBtn" type="button">Construction</button>
+    </div>
+    <div id="routeLabel"></div>
+  </div>
+  <aside id="panel" class="hidden">
+    <div class="panel-head">
+      <strong id="panelTitle"></strong>
+      <button id="backBtn" type="button">← Back to Work</button>
+    </div>
+    <div id="panelBody"></div>
+  </aside>
+</div>
+<script type="application/json" id="work-data">{{DATA}}</script>
+<script>{{SCRIPT}}</script>
+</body>
+</html>

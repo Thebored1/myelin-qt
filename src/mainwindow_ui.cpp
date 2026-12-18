@@ -5,6 +5,7 @@
 #include "documentstore.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
+#include "canvascuration.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
 #include "findbar.h"
@@ -147,7 +148,7 @@ void MainWindow::buildUi()
     top->addSpacing(18);
     m_homeButton = ghost(tr("Home"), topBar, tr("Home: all work (Alt+Home)"));
     top->addWidget(m_homeButton);
-    m_exportButton = ghost(tr("Export"), topBar, tr("Export note with anchors (Ctrl+Shift+E)"));
+    m_exportButton = ghost(tr("Export"), topBar, tr("Export the current note or Canvas work (Ctrl+Shift+E)"));
     auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
     auto *settingsButton = ghost(tr("Settings"), topBar);
     top->addWidget(m_exportButton);
@@ -302,6 +303,9 @@ void MainWindow::buildUi()
     auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
     auto *canvasHistoryButton = canvasButton(tr("History"),
                                              tr("View, restore or delete this canvas's history"));
+    auto *canvasProcessButton = canvasButton(
+        tr("Process"),
+        tr("Reader view: curated stages, rejected alternatives and native construction"));
     undoButton->setEnabled(false);
     redoButton->setEnabled(false);
     m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
@@ -321,6 +325,7 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(undoButton);
     canvasHeader->addWidget(redoButton);
     canvasHeader->addWidget(canvasHistoryButton);
+    canvasHeader->addWidget(canvasProcessButton);
     canvasHeader->addWidget(m_canvasEditButton);
     canvasHeader->addWidget(m_canvasDeleteButton);
     canvasHeader->addWidget(m_canvasLinkButton);
@@ -453,10 +458,68 @@ void MainWindow::buildUi()
              {tr("Polygon"), QStringLiteral("polygon")}}) {
         maskMenu->addAction(label, this, [this, mask] { m_canvas->applyMaskToSelection(mask); });
     }
+    composeMenu->addSeparator();
+    composeMenu->addAction(tr("Retain selection as alternative…"), this, [this] {
+        if (!m_canvas) return;
+        if (!m_canvas->hasSelection()) {
+            QMessageBox::information(this, tr("Retain alternative"),
+                tr("Select the panel or objects to retain first."));
+            return;
+        }
+        QString name, status, decision;
+        bool show = true;
+        if (!promptAlternativeMetadata(this, &name, &status, &decision, &show)) return;
+        QString error;
+        if (!m_canvas->retainSelectionAlternative(name, status, decision, show, &error)) {
+            QMessageBox::warning(this, tr("Retain alternative"),
+                                 error.isEmpty() ? tr("Could not retain this selection.") : error);
+            return;
+        }
+        saveCurrentCanvas();
+        updateCanvasActions();
+    });
+    composeMenu->addAction(tr("Compare / promote alternatives…"), this, [this] {
+        if (!m_canvas || !m_canvases) return;
+        const CanvasWork live = m_canvas->canvas();
+        if (live.alternatives.isEmpty()) {
+            QMessageBox::information(this, tr("Compare alternatives"),
+                tr("Retain a selection as an alternative first."));
+            return;
+        }
+        AlternativeCompareDialog dialog(live, m_currentCanvasId, m_canvases, QString(), true,
+            [this](const QString &id, QString *error) {
+                if (!m_canvas) return false;
+                const bool ok = m_canvas->promoteAlternative(id, error);
+                if (ok) {
+                    saveCurrentCanvas();
+                    updateCanvasActions();
+                }
+                return ok;
+            }, this);
+        dialog.exec();
+        updateCanvasActions();
+    });
+    composeMenu->addAction(tr("Stages…"), this, [this] {
+        if (!m_canvas) return;
+        StageManagerDialog dialog(m_canvas, [this] { openCanvasHistory(); }, this);
+        dialog.exec();
+        saveCurrentCanvas();
+        updateCanvasActions();
+    });
     connect(composeButton, &QPushButton::clicked, this, [composeButton, composeMenu] {
         composeMenu->popup(composeButton->mapToGlobal(QPoint(0, composeButton->height())));
     });
     connect(canvasHistoryButton, &QPushButton::clicked, this, &MainWindow::openCanvasHistory);
+    connect(canvasProcessButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas || !m_canvases) return;
+        flushPendingSave();
+        const CanvasWork live = m_canvas->canvas();
+        CanvasProcessDialog dialog(live, m_currentCanvasId, m_canvases,
+            [this](const QString &path, int page, const QRectF &rect) {
+                showSourceExcursion(path, page, rect);
+            }, this);
+        dialog.exec();
+    });
     connect(undoButton, &QPushButton::clicked, this, [this] {
         m_canvas->undo();
         m_canvas->setFocus();

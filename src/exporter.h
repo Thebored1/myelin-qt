@@ -3,6 +3,7 @@
 #include <QString>
 
 struct Note;
+struct CanvasWork;
 
 // Publishes a note as a self-contained folder:
 //   note.html     the note, its anchors (same struct as the app) and a viewer
@@ -22,3 +23,11 @@ struct Note;
 // blockStorePath: the app's sourceblocks.sqlite (block rows for anchors).
 bool exportNote(const Note &note, const QString &directory, const QString &blockStorePath,
                 QString *error = nullptr);
+
+// Publishes a Canvas Work as a self-contained folder: native current
+// construction, only explicitly curated stages/alternatives, their native
+// snapshots, and assets needed to render live source windows in the reader.
+// Undo history and unpinned revisions are never exported.
+bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
+                  const QString &curatedDirectory, const QString &directory,
+                  QString *error = nullptr);

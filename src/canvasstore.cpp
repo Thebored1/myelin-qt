@@ -2,6 +2,7 @@
 
 #include <QDebug>
 #include <QDir>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -211,6 +212,99 @@ CanvasLink CanvasLink::fromJson(const QJsonObject &json)
     return link;
 }
 
+QString CanvasStage::displayName() const
+{
+    const QString trimmed = name.trimmed();
+    return trimmed.isEmpty() ? QStringLiteral("Stage") : trimmed;
+}
+
+QJsonObject CanvasStage::toJson() const
+{
+    return QJsonObject{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("role"), role},
+        {QStringLiteral("decision"), decision},
+        {QStringLiteral("snapshot"), snapshot},
+        {QStringLiteral("show_in_process"), showInProcess},
+        {QStringLiteral("order"), order},
+        {QStringLiteral("created"), created.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("modified"), modified.toString(Qt::ISODateWithMs)},
+    };
+}
+
+CanvasStage CanvasStage::fromJson(const QJsonObject &json)
+{
+    CanvasStage stage;
+    stage.id = json.value(QStringLiteral("id")).toString();
+    stage.name = json.value(QStringLiteral("name")).toString();
+    stage.role = json.value(QStringLiteral("role")).toString(QStringLiteral("process"));
+    if (stage.role != QLatin1String("process") && stage.role != QLatin1String("draft")
+        && stage.role != QLatin1String("final")) {
+        stage.role = QStringLiteral("process");
+    }
+    stage.decision = json.value(QStringLiteral("decision")).toString();
+    stage.snapshot = json.value(QStringLiteral("snapshot")).toString();
+    stage.showInProcess = json.value(QStringLiteral("show_in_process")).toBool(true);
+    stage.order = json.value(QStringLiteral("order")).toInt(0);
+    stage.created = QDateTime::fromString(json.value(QStringLiteral("created")).toString(),
+                                          Qt::ISODateWithMs);
+    stage.modified = QDateTime::fromString(json.value(QStringLiteral("modified")).toString(),
+                                           Qt::ISODateWithMs);
+    if (!stage.created.isValid()) stage.created = stage.modified;
+    if (!stage.modified.isValid()) stage.modified = stage.created;
+    return stage;
+}
+
+QString CanvasAlternative::displayName() const
+{
+    const QString trimmed = name.trimmed();
+    return trimmed.isEmpty() ? QStringLiteral("Alternative") : trimmed;
+}
+
+QJsonObject CanvasAlternative::toJson() const
+{
+    return QJsonObject{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("group_id"), groupId},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("status"), status},
+        {QStringLiteral("decision"), decision},
+        {QStringLiteral("snapshot"), snapshot},
+        {QStringLiteral("frame"), rectArray(frame)},
+        {QStringLiteral("show_in_process"), showInProcess},
+        {QStringLiteral("order"), order},
+        {QStringLiteral("created"), created.toString(Qt::ISODateWithMs)},
+        {QStringLiteral("modified"), modified.toString(Qt::ISODateWithMs)},
+    };
+}
+
+CanvasAlternative CanvasAlternative::fromJson(const QJsonObject &json)
+{
+    CanvasAlternative alt;
+    alt.id = json.value(QStringLiteral("id")).toString();
+    alt.groupId = json.value(QStringLiteral("group_id")).toString();
+    alt.name = json.value(QStringLiteral("name")).toString();
+    alt.status = json.value(QStringLiteral("status")).toString(QStringLiteral("rejected"));
+    if (alt.status != QLatin1String("rejected") && alt.status != QLatin1String("exploration")
+        && alt.status != QLatin1String("candidate") && alt.status != QLatin1String("selected")) {
+        alt.status = QStringLiteral("rejected");
+    }
+    alt.decision = json.value(QStringLiteral("decision")).toString();
+    alt.snapshot = json.value(QStringLiteral("snapshot")).toString();
+    alt.frame = rectFromArray(json.value(QStringLiteral("frame")).toArray());
+    if (alt.frame.width() <= 0 || alt.frame.height() <= 0) alt.frame = QRectF(0, 0, 320, 220);
+    alt.showInProcess = json.value(QStringLiteral("show_in_process")).toBool(true);
+    alt.order = json.value(QStringLiteral("order")).toInt(0);
+    alt.created = QDateTime::fromString(json.value(QStringLiteral("created")).toString(),
+                                         Qt::ISODateWithMs);
+    alt.modified = QDateTime::fromString(json.value(QStringLiteral("modified")).toString(),
+                                          Qt::ISODateWithMs);
+    if (!alt.created.isValid()) alt.created = alt.modified;
+    if (!alt.modified.isValid()) alt.modified = alt.created;
+    return alt;
+}
+
 QString CanvasWork::displayTitle() const
 {
     const QString trimmed = title.trimmed();
@@ -239,6 +333,10 @@ QJsonObject CanvasWork::toJson() const
     for (const CanvasView &view : views) viewArray.append(view.toJson());
     QJsonArray linkArray;
     for (const CanvasLink &link : links) linkArray.append(link.toJson());
+    QJsonArray stageArray;
+    for (const CanvasStage &stage : stages) stageArray.append(stage.toJson());
+    QJsonArray alternativeArray;
+    for (const CanvasAlternative &alt : alternatives) alternativeArray.append(alt.toJson());
     QJsonArray sourceArray;
     for (const QString &source : sources) sourceArray.append(source);
     return QJsonObject{
@@ -250,6 +348,8 @@ QJsonObject CanvasWork::toJson() const
         {QStringLiteral("groups"), groupArray},
         {QStringLiteral("views"), viewArray},
         {QStringLiteral("links"), linkArray},
+        {QStringLiteral("stages"), stageArray},
+        {QStringLiteral("alternatives"), alternativeArray},
         {QStringLiteral("sources"), sourceArray},
     };
 }
@@ -308,6 +408,30 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
         if (view.id.isEmpty()) view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         canvas.views.append(view);
     }
+
+    for (const QJsonValue &value : json.value(QStringLiteral("stages")).toArray()) {
+        CanvasStage stage = CanvasStage::fromJson(value.toObject());
+        if (stage.id.isEmpty()) stage.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (stage.snapshot.isEmpty()) continue;
+        canvas.stages.append(stage);
+    }
+    std::sort(canvas.stages.begin(), canvas.stages.end(),
+              [](const CanvasStage &a, const CanvasStage &b) {
+                  return a.order == b.order ? a.id < b.id : a.order < b.order;
+              });
+    for (int i = 0; i < canvas.stages.size(); ++i) canvas.stages[i].order = i;
+
+    for (const QJsonValue &value : json.value(QStringLiteral("alternatives")).toArray()) {
+        CanvasAlternative alt = CanvasAlternative::fromJson(value.toObject());
+        if (alt.id.isEmpty()) alt.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        if (alt.groupId.isEmpty() || alt.snapshot.isEmpty()) continue;
+        canvas.alternatives.append(alt);
+    }
+    std::sort(canvas.alternatives.begin(), canvas.alternatives.end(),
+              [](const CanvasAlternative &a, const CanvasAlternative &b) {
+                  return a.order == b.order ? a.id < b.id : a.order < b.order;
+              });
+    for (int i = 0; i < canvas.alternatives.size(); ++i) canvas.alternatives[i].order = i;
 
     for (const QJsonValue &value : json.value(QStringLiteral("sources")).toArray()) {
         const QString path = value.toString();
@@ -381,9 +505,90 @@ bool CanvasStore::remove(const QString &id)
     return true;
 }
 
+QString CanvasStore::canvasDirectory(const QString &id) const
+{
+    return m_directory + QLatin1Char('/') + id;
+}
+
 QString CanvasStore::sourcesDirectory(const QString &id) const
 {
-    return m_directory + QLatin1Char('/') + id + QStringLiteral("/sources");
+    return canvasDirectory(id) + QStringLiteral("/sources");
+}
+
+QString CanvasStore::curatedDirectory(const QString &id) const
+{
+    return canvasDirectory(id) + QStringLiteral("/curated");
+}
+
+QString CanvasStore::writeCuratedSnapshot(const QString &canvasId, const QByteArray &json,
+                                          QString *error) const
+{
+    if (canvasId.isEmpty() || json.isEmpty()) {
+        if (error) *error = QStringLiteral("Empty curated snapshot.");
+        return {};
+    }
+    // Only valid JSON is ever accepted; keep the exact bytes that were hashed.
+    QJsonParseError parseError;
+    const QJsonDocument parsed = QJsonDocument::fromJson(json, &parseError);
+    if (parseError.error != QJsonParseError::NoError || (!parsed.isObject() && !parsed.isArray())) {
+        if (error) *error = QStringLiteral("Curated snapshot is not valid JSON.");
+        return {};
+    }
+    const QString hash = QString::fromLatin1(
+        QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex());
+    const QDir dir(curatedDirectory(canvasId));
+    if (!dir.mkpath(QStringLiteral("."))) {
+        if (error) *error = QStringLiteral("Could not create curated snapshot folder.");
+        return {};
+    }
+    const QString path = dir.filePath(hash + QStringLiteral(".json.gz"));
+    if (QFileInfo::exists(path)) {
+        // Reuse an existing payload only if it verifies byte-for-byte.
+        if (readCuratedSnapshot(canvasId, hash) == json) return hash;
+    }
+    const QByteArray compressed = qCompress(json, 6);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+        || file.write(compressed) != compressed.size() || !file.commit()) {
+        if (error) *error = QStringLiteral("Could not write curated snapshot.");
+        return {};
+    }
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::ReadUser
+                                  | QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    return hash;
+}
+
+QByteArray CanvasStore::readCuratedSnapshot(const QString &canvasId, const QString &hash,
+                                            QString *error) const
+{
+    if (canvasId.isEmpty() || hash.size() != 64) {
+        if (error) *error = QStringLiteral("Invalid curated snapshot reference.");
+        return {};
+    }
+    for (QChar c : hash) {
+        if (!((c >= QLatin1Char('0') && c <= QLatin1Char('9'))
+              || (c >= QLatin1Char('a') && c <= QLatin1Char('f')))) {
+            if (error) *error = QStringLiteral("Invalid curated snapshot reference.");
+            return {};
+        }
+    }
+    QFile file(QDir(curatedDirectory(canvasId)).filePath(hash + QStringLiteral(".json.gz")));
+    if (!file.open(QIODevice::ReadOnly)) {
+        if (error) *error = QStringLiteral("Curated snapshot is missing.");
+        return {};
+    }
+    const QByteArray raw = qUncompress(file.readAll());
+    if (raw.isEmpty()) {
+        if (error) *error = QStringLiteral("Curated snapshot is corrupt.");
+        return {};
+    }
+    const QString actual = QString::fromLatin1(
+        QCryptographicHash::hash(raw, QCryptographicHash::Sha256).toHex());
+    if (actual != hash) {
+        if (error) *error = QStringLiteral("Curated snapshot failed its SHA-256 check.");
+        return {};
+    }
+    return raw;
 }
 
 bool CanvasStore::ownsSource(const QString &id, const QString &path) const

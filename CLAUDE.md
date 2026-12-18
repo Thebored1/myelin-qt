@@ -16,6 +16,11 @@ Key universal rules:
 - **Never flatten editable content.** Source identity/region, text, vector
   geometry, visual data+recipe and groups stay structured; flattening belongs
   to export only.
+- **Curated presentation is explicit; history is private.** Reader-visible
+  stages and alternatives are named, native, content-addressed Work data
+  outside `history.sqlite` and survive history deletion. Never auto-publish
+  raw undo history; exports include only curated show-in-process material
+  plus native construction.
 - **Speed is enforced** (see budget rules below): every new hot path gets a
   `perf-bench` metric; never raise a budget.
 - **Source bytes are immutable, identity is SHA-256**, verification is never

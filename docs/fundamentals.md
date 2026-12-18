@@ -291,3 +291,15 @@ tests in `format-test`/`selection-test`; performance budgets.
 3. Add an executable guard to `tests/fundamentals_test.cpp` (static audit or
    behavioral check) whenever it can be tested mechanically.
 4. Add feature-level tests for the behavior itself; run the full ctest suite.
+
+---
+
+## 13. Curated presentation is explicit, native and separate from undo history
+
+- Undo/crash history is private. It is never automatically published or exported.
+- Reader-facing stages and alternatives are explicit, named Work data with authored decisions/status. The author chooses which ones are shown in the process view.
+- Curated snapshot payloads are native CanvasWork / group-object JSON stored content-addressed under the Work's own folder, written atomically and verified by SHA-256. They live outside `history.sqlite`; deleting history must never destroy a retained stage or alternative.
+- Stages/alternatives never flatten construction into images. Export includes the current native Work plus only curated show-in-process stages/alternatives (and required source assets); it never writes `history.sqlite`, unpinned revisions or raw undo history.
+- Pinning, ordering, renaming, hiding, promoting and deleting curated records are ordinary undoable Work edits recorded in local history.
+
+**Enforcement:** `regression-test` curated stage/alternative round-trip, native comparison, promotion, history-deletion survival and Canvas export tests; static checks in `fundamentals-test` for curated snapshot wiring and history-free Canvas export.

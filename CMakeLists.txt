@@ -65,6 +65,8 @@ qt_add_library(myelin-core STATIC
     src/documentstore.cpp
     src/canvasstore.h
     src/canvasstore.cpp
+    src/canvascuration.h
+    src/canvascuration.cpp
     src/canvaswidget.h
     src/canvaswidget_p.h
     src/canvasvisuals.h
@@ -73,6 +75,7 @@ qt_add_library(myelin-core STATIC
     src/canvaswidget_camera.cpp
     src/canvaswidget_edit.cpp
     src/canvaswidget_history.cpp
+    src/canvaswidget_curation.cpp
     src/canvaswidget_input.cpp
     src/canvaswidget_paint.cpp
     src/canvaswidget_sources.cpp
@@ -152,6 +155,7 @@ qt_add_resources(myelin-core "publish"
     PREFIX "/publish"
     BASE resources
     FILES resources/verify.py resources/reader.js resources/reader.html
+          resources/canvas_reader.js resources/canvas_reader.html
           resources/harrier-model.json
 )
 
