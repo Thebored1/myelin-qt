@@ -508,7 +508,7 @@ void MainWindow::addCanvasSource()
         for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
             if (it.value().id.isEmpty()) continue;
             if (it.key() == path || it.key() == copy
-                || AnchorResolver::cachedFileSha256(it.key()) == copiedSha) {
+                || AnchorResolver::fileSha256(it.key()) == copiedSha) {
                 sourceInfo = it.value();
                 break;
             }

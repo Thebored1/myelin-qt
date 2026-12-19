@@ -188,6 +188,8 @@ int main(int argc, char **argv)
             readFile(root + QStringLiteral("/resources/canvas_reader.js")));
         const QString readerHtml = QString::fromUtf8(
             readFile(root + QStringLiteral("/resources/canvas_reader.html")));
+        const QString canvasUiSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/mainwindow_canvas.cpp")));
         const QString excursionSrc = QString::fromUtf8(
             readFile(root + QStringLiteral("/src/sourceexcursion.cpp")));
         const QString paintSrc = QString::fromUtf8(
@@ -221,6 +223,8 @@ int main(int argc, char **argv)
             && cameraSrc.contains(QStringLiteral("sceneSignature"))
             && historySrc.contains(QStringLiteral("coalesce"))
             && inputSrc.contains(QStringLiteral("CanvasWork::kWidth"))
+            && canvasUiSrc.contains(QStringLiteral("AnchorResolver::fileSha256"))
+            && !canvasUiSrc.contains(QStringLiteral("cachedFileSha256"))
             && excursionSrc.contains(QStringLiteral("SourcePane"))
             && readerJs.contains(QStringLiteral("visual_display"))
             && readerJs.contains(QStringLiteral("openSourceExcursion"))
