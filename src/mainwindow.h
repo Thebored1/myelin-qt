@@ -215,6 +215,8 @@ private:
     CanvasInspector *m_canvasInspector = nullptr;
     QPushButton *m_canvasRouteButton = nullptr;
     QPushButton *m_canvasProcessButton = nullptr;
+    QPushButton *m_canvasViewsButton = nullptr;
+    class QStackedWidget *m_canvasSidebarStack = nullptr;
     QWidget *m_canvasViewsHint = nullptr;
     QVector<QWidget *> m_canvasEditChrome; // shown only while composing
     QVector<QWidget *> m_canvasReadChrome; // shown only while reading

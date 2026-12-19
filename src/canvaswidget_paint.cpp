@@ -472,6 +472,52 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
     painter.restore();
 }
 
+void CanvasWidget::paintViewCapture(QPainter &painter)
+{
+    if (!m_captureView || m_mode != Mode::Edit) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (m_capturingView) {
+        const QRectF world = QRectF(m_captureStartWorld, m_captureCurrentWorld).normalized();
+        const QPointF tl = worldToViewport(world.topLeft());
+        const QPointF br = worldToViewport(world.bottomRight());
+        const QRectF viewRect(tl, br);
+        QColor fill = Theme::AccentInk;
+        fill.setAlpha(40);
+        painter.fillRect(viewRect, fill);
+        painter.setPen(QPen(Theme::AccentInk, 1.5, Qt::DashLine));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(viewRect);
+        QFont font(Theme::InterfaceMonoFamily);
+        font.setPixelSize(11);
+        painter.setFont(font);
+        const QFontMetrics fm(font);
+        const QString size = tr("%1 × %2").arg(qRound(world.width())).arg(qRound(world.height()));
+        const int w = fm.horizontalAdvance(size) + 14;
+        const QRectF pill(qMax<qreal>(4, viewRect.left() + 6), qMax<qreal>(4, viewRect.top() - fm.height() - 10),
+                          w, fm.height() + 6);
+        painter.setPen(QPen(Theme::BorderHi, 1));
+        painter.setBrush(QColor(20, 20, 20, 225));
+        painter.drawRoundedRect(pill, Theme::RadiusPill, Theme::RadiusPill);
+        painter.setPen(Theme::Text);
+        painter.drawText(pill, Qt::AlignCenter, size);
+    } else {
+        QFont font(Theme::InterfaceMonoFamily);
+        font.setPixelSize(11);
+        painter.setFont(font);
+        const QFontMetrics fm(font);
+        const QString hint = tr("VIEWS · drag a region to capture · click Views to finish");
+        const int w = fm.horizontalAdvance(hint) + 20;
+        const QRectF pill(16, 16, w, fm.height() + 12);
+        painter.setPen(QPen(Theme::BorderHi, 1));
+        painter.setBrush(QColor(20, 20, 20, 225));
+        painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
+        painter.setPen(Theme::TextDim);
+        painter.drawText(pill, Qt::AlignCenter, hint);
+    }
+    painter.restore();
+}
+
 void CanvasWidget::paintEvent(QPaintEvent *)
 {
     QPainter painter(this);
@@ -522,6 +568,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);
+    paintViewCapture(painter);
     if (m_verificationState == SourceVerificationState::Failed || !m_sourceProblems.isEmpty()) {
         QFont font(Theme::InterfaceMonoFamily);
         font.setPixelSize(12);

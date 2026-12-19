@@ -115,6 +115,11 @@ public:
 
     // Directed view path.
     void addView();
+    // Drag-capture mode: left-dragging a rectangle on the canvas records it
+    // as the next view. Stays enabled across captures until explicitly exited.
+    void setViewCaptureEnabled(bool enabled);
+    bool viewCaptureEnabled() const { return m_captureView; }
+    void addViewFromWorldRect(const QRectF &worldRect);
     void removeView(int index);
     void moveView(int from, int to);
     bool renameView(int index, const QString &name);
@@ -152,6 +157,7 @@ signals:
     void selectionChanged();
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
     void evidenceLinkActivated(const CanvasLink &link);
+    void viewCaptureChanged(bool enabled);
     void exploringChanged(bool exploring);
     // Emitted only when the nearest route view changes (not per scroll step).
     void routeViewChanged(int index);
@@ -240,6 +246,7 @@ private:
     void reindexSelected();
     int primaryIndex() const;
     void paintRouteHud(QPainter &painter);
+    void paintViewCapture(QPainter &painter);
     struct HistoryEntry
     {
         CanvasWork canvas;
@@ -334,6 +341,10 @@ private:
     int m_lastRouteView = -1;
     bool m_exploring = false;
     QString m_focusedLinkObject; // Read-mode evidence reveal
+    bool m_captureView = false;
+    bool m_capturingView = false;
+    QPointF m_captureStartWorld;
+    QPointF m_captureCurrentWorld;
 
     // Camera animation.
     QVector<HistoryEntry> m_undoHistory;

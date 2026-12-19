@@ -256,6 +256,58 @@ void CanvasWidget::addView()
     update();
 }
 
+void CanvasWidget::setViewCaptureEnabled(bool enabled)
+{
+    const bool next = enabled && m_mode == Mode::Edit;
+    if (m_captureView == next) return;
+    m_captureView = next;
+    m_capturingView = false;
+    m_captureStartWorld = QPointF();
+    m_captureCurrentWorld = QPointF();
+    if (m_captureView) setCursor(Qt::CrossCursor);
+    else unsetCursor();
+    emit viewCaptureChanged(m_captureView);
+    update();
+}
+
+void CanvasWidget::addViewFromWorldRect(const QRectF &worldRect)
+{
+    if (m_mode != Mode::Edit) return;
+    QRectF frame = worldRect.normalized();
+    frame.setLeft(qMax<qreal>(0, frame.left()));
+    frame.setRight(qMin<qreal>(CanvasWork::kWidth, frame.right()));
+    frame.setTop(qMax<qreal>(0, frame.top()));
+    if (frame.width() < 20 || frame.height() < 20) {
+        emit statusMessage(tr("Drag a larger region on the canvas to capture a view"));
+        return;
+    }
+    CanvasView view;
+    view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    view.frame = frame;
+    view.fit = QStringLiteral("frame");
+    view.centerX = frame.center().x();
+    view.centerY = frame.center().y();
+    view.referenceAspect = height() > 0 ? width() / qreal(height()) : 0.0;
+    if (width() > 0 && height() > 0) {
+        const qreal fitScale = qMin(width() / frame.width(), height() / frame.height());
+        view.zoom = qBound<qreal>(kMinZoom,
+            fitScale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
+    }
+    view.frameSignature = CanvasRoute::frameSignature(m_canvas, view);
+    view.sceneSignature = CanvasRoute::contentSignature(m_canvas, view);
+    view.targetIds.clear(); // scope follows the dragged frame
+    pushUndoSnapshot(QStringLiteral("Capture view"));
+    m_canvas.views.append(view);
+    m_routePos = m_canvas.views.size() - 1;
+    m_focusedLinkObject.clear();
+    recomputeContentHeight();
+    emit viewsChanged();
+    emit edited();
+    emit statusMessage(tr("Captured view %1 — drag another region, or click Views to finish")
+                           .arg(m_canvas.views.size()));
+    update();
+}
+
 void CanvasWidget::removeView(int index)
 {
     if (index < 0 || index >= m_canvas.views.size()) return;

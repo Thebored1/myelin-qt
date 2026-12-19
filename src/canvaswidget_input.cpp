@@ -92,6 +92,15 @@ bool CanvasWidget::event(QEvent *event)
 void CanvasWidget::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
+    if (m_captureView && m_mode == Mode::Edit && event->button() == Qt::LeftButton) {
+        stopCameraAnimation();
+        m_capturingView = true;
+        m_captureStartWorld = viewportToWorld(event->position());
+        m_captureCurrentWorld = m_captureStartWorld;
+        update();
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::RightButton && m_mode == Mode::Edit && m_drag == Drag::None) {
         // Right-click targets what is under the cursor (keeping an existing
         // multi-selection that contains it) so the context menu acts on it.
@@ -195,6 +204,12 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
 
 void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_capturingView && m_captureView) {
+        m_captureCurrentWorld = viewportToWorld(event->position());
+        update();
+        event->accept();
+        return;
+    }
     if (m_drag == Drag::None) {
         QWidget::mouseMoveEvent(event);
         return;
@@ -316,6 +331,15 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
 
 void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (m_capturingView && event->button() == Qt::LeftButton) {
+        m_capturingView = false;
+        m_captureCurrentWorld = viewportToWorld(event->position());
+        const QRectF frame = QRectF(m_captureStartWorld, m_captureCurrentWorld).normalized();
+        addViewFromWorldRect(frame);
+        if (m_captureView) update();
+        event->accept();
+        return;
+    }
     if (event->button() == Qt::LeftButton && m_drag != Drag::None) {
         const Drag finished = m_drag;
         m_drag = Drag::None;
@@ -339,6 +363,10 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
 
 void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
 {
+    if (m_captureView) {
+        event->accept();
+        return;
+    }
     if (event->button() != Qt::LeftButton) return;
     const QPointF world = viewportToWorld(event->position());
     if (m_mode == Mode::Edit) {
@@ -387,6 +415,11 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
 
 void CanvasWidget::keyPressEvent(QKeyEvent *event)
 {
+    if (m_captureView && event->key() == Qt::Key_Escape) {
+        setViewCaptureEnabled(false);
+        event->accept();
+        return;
+    }
     const bool ctrl = event->modifiers() == Qt::ControlModifier;
     const bool ctrlShift = event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier);
     if (event->matches(QKeySequence::Undo) || (ctrl && event->key() == Qt::Key_Z)) {
@@ -440,6 +473,12 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
             event->accept();
             return;
         }
+    }
+    if (m_captureView && (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace
+                          || event->key() == Qt::Key_Left || event->key() == Qt::Key_Right
+                          || event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+        event->accept();
+        return;
     }
     if (m_mode == Mode::Edit && hasSelection()) {
         if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {

@@ -486,11 +486,38 @@ int main(int argc, char **argv)
                           "returning to Edit restores the composing header");
                 }
 
+                // Views tile: opens the views page in the left sidebar and
+                // keeps drag-capture active for multiple regions without
+                // re-clicking the button.
+                QPushButton *viewsButton = button(QStringLiteral("Views"));
+                auto *viewsList = window.findChild<QListWidget *>(QStringLiteral("CanvasViews"));
+                check(viewsButton != nullptr && viewsList != nullptr,
+                      "Views tile and shared left-sidebar views list exist");
+                if (viewsButton && viewsList) {
+                    viewsButton->click();
+                    settle(10);
+                    check(viewsButton->isChecked() && canvas->viewCaptureEnabled()
+                              && viewsList->isVisible(),
+                          "Views opens the left-sidebar list and enables capture mode");
+                    const int beforeCaptures = canvas->views().size();
+                    auto dragCapture = [canvas](const QPoint &from, const QPoint &to) {
+                        QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+                        const QPointF toF(to);
+                        QMouseEvent move(QEvent::MouseMove, toF, canvas->mapToGlobal(toF),
+                                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QApplication::sendEvent(canvas, &move);
+                        QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+                        settle(10);
+                    };
+                    dragCapture(QPoint(120, 110), QPoint(280, 230));
+                    dragCapture(QPoint(340, 170), QPoint(500, 320));
+                    check(canvas->views().size() == beforeCaptures + 2
+                              && canvas->viewCaptureEnabled(),
+                          "drag-capturing a second view needs no second tile click");
+                }
                 // Views list: a right-click must not fly the camera to the
                 // clicked view, or "Update to current camera" would record
                 // that view's own camera and change nothing.
-                auto *viewsList = window.findChild<QListWidget *>(QStringLiteral("CanvasViews"));
-                check(viewsList != nullptr, "canvas views list exists");
                 if (viewsList) {
                     canvas->fitWorldRect(QRectF(0, 0, 1080, 400));
                     canvas->addView();

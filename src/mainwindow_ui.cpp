@@ -299,6 +299,9 @@ void MainWindow::buildUi()
         tr("Add text, a callout label, a vector shape, a structured visual or a live source"));
     auto *curateButton = canvasButton(tr("Curate"),
         tr("Stages and retained alternatives readers can inspect in the process view"));
+    m_canvasViewsButton = canvasButton(tr("Views"),
+        tr("Show the views list in the left sidebar and drag over the canvas to capture views"));
+    m_canvasViewsButton->setCheckable(true);
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
@@ -328,6 +331,7 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(insertButton);
     canvasHeader->addWidget(composeButton);
     canvasHeader->addWidget(curateButton);
+    canvasHeader->addWidget(m_canvasViewsButton);
     canvasHeader->addWidget(editDivider);
     canvasHeader->addWidget(undoButton);
     canvasHeader->addWidget(redoButton);
@@ -338,27 +342,35 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(modeDivider);
     canvasHeader->addWidget(m_canvasModeButton);
     m_canvasEditChrome = {addSourceButton, insertButton, composeButton, curateButton,
-                          editDivider, undoButton, redoButton, canvasHistoryButton};
+                          m_canvasViewsButton, editDivider, undoButton, redoButton,
+                          canvasHistoryButton};
     m_canvasReadChrome = {m_canvasRouteButton, m_canvasProcessButton};
     auto *canvasBody = new QHBoxLayout;
     canvasBody->setContentsMargins(0, 0, 0, 0);
     canvasBody->setSpacing(0);
 
-    // Permanent left rail: inline inspector + selection actions. Editing is
-    // always in this sidebar, never in a modal dialog.
+    // Permanent left rail: selection inspector or views list. Editing and
+    // view capture both stay in this one sidebar; no separate right panel.
     auto *selectionSidebar = new QWidget(canvasPane);
     selectionSidebar->setObjectName(QStringLiteral("Pane"));
     selectionSidebar->setAttribute(Qt::WA_StyledBackground, true);
-    selectionSidebar->setAccessibleName(tr("Selection inspector"));
+    selectionSidebar->setAccessibleName(tr("Selection inspector and views"));
     selectionSidebar->setFixedWidth(236);
-    auto *selectionLayout = new QVBoxLayout(selectionSidebar);
+    auto *sidebarHostLayout = new QVBoxLayout(selectionSidebar);
+    sidebarHostLayout->setContentsMargins(0, 0, 0, 0);
+    sidebarHostLayout->setSpacing(0);
+    m_canvasSidebarStack = new QStackedWidget(selectionSidebar);
+    sidebarHostLayout->addWidget(m_canvasSidebarStack);
+
+    auto *selectionPage = new QWidget(m_canvasSidebarStack);
+    auto *selectionLayout = new QVBoxLayout(selectionPage);
     selectionLayout->setContentsMargins(10, 10, 10, 10);
     selectionLayout->setSpacing(6);
-    auto *selectionTitle = new QLabel(tr("SELECTION"), selectionSidebar);
+    auto *selectionTitle = new QLabel(tr("SELECTION"), selectionPage);
     selectionTitle->setObjectName(QStringLiteral("Section"));
     selectionLayout->addWidget(selectionTitle);
     m_canvasSelectionHint = new QLabel(tr("Select an object to edit, link or remove it."),
-                                       selectionSidebar);
+                                       selectionPage);
     m_canvasSelectionHint->setWordWrap(true);
     {
         QPalette hintPal = m_canvasSelectionHint->palette();
@@ -366,7 +378,7 @@ void MainWindow::buildUi()
         m_canvasSelectionHint->setPalette(hintPal);
     }
     selectionLayout->addWidget(m_canvasSelectionHint);
-    auto *selectionScroll = new QScrollArea(selectionSidebar);
+    auto *selectionScroll = new QScrollArea(selectionPage);
     selectionScroll->setWidgetResizable(true);
     selectionScroll->setFrameShape(QFrame::NoFrame);
     selectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -374,8 +386,8 @@ void MainWindow::buildUi()
     selectionLayout->addWidget(selectionScroll, 1);
     auto *selectionActions = new QHBoxLayout;
     selectionActions->setSpacing(4);
-    auto selectionButton = [this, selectionSidebar](const QString &text, const QString &tip) {
-        QPushButton *button = ghost(text, selectionSidebar, tip);
+    auto selectionButton = [this, selectionPage](const QString &text, const QString &tip) {
+        QPushButton *button = ghost(text, selectionPage, tip);
         button->setFocusPolicy(Qt::NoFocus);
         button->setMinimumHeight(28);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -391,34 +403,27 @@ void MainWindow::buildUi()
     selectionActions->addWidget(m_canvasUnlinkButton);
     selectionActions->addWidget(m_canvasDeleteButton);
     selectionLayout->addLayout(selectionActions);
-    canvasBody->addWidget(selectionSidebar);
+    m_canvasSidebarStack->addWidget(selectionPage);
 
-    m_canvas = new CanvasWidget(canvasPane);
-    m_canvasInspector = new CanvasInspector(selectionScroll);
-    m_canvasInspector->setCanvas(m_canvas);
-    selectionScroll->setWidget(m_canvasInspector);
-    canvasBody->addWidget(m_canvas, 1);
-    auto *viewsPanel = new QWidget(canvasPane);
-    viewsPanel->setFixedWidth(220);
-    viewsPanel->setObjectName(QStringLiteral("Pane"));
-    viewsPanel->setAttribute(Qt::WA_StyledBackground, true);
-    auto *viewsLayout = new QVBoxLayout(viewsPanel);
+    auto *viewsPage = new QWidget(m_canvasSidebarStack);
+    auto *viewsLayout = new QVBoxLayout(viewsPage);
     viewsLayout->setContentsMargins(10, 10, 10, 10);
     viewsLayout->setSpacing(6);
-    auto *viewsTitle = new QLabel(tr("VIEWS · SCROLL ORDER"), viewsPanel);
+    auto *viewsTitle = new QLabel(tr("VIEWS · SCROLL ORDER"), viewsPage);
     viewsTitle->setObjectName(QStringLiteral("Section"));
     viewsLayout->addWidget(viewsTitle);
     auto *viewsHint = new QLabel(
-        tr("Frame the canvas, then Add view. Readers scroll from view to view. "
-           "Double-click a view to name it; right-click to reframe."),
-        viewsPanel);
+        tr("Drag a rectangle on the canvas to capture each view. Capture stays active "
+           "for the next drag. Click a view to fly there; double-click to name it; "
+           "right-click to reframe. Click Views again to finish."),
+        viewsPage);
     viewsHint->setWordWrap(true);
     QPalette viewsHintPal = viewsHint->palette();
     viewsHintPal.setColor(QPalette::WindowText, Theme::TextMuted);
     viewsHint->setPalette(viewsHintPal);
     viewsLayout->addWidget(viewsHint);
     m_canvasViewsHint = viewsHint;
-    m_canvasViews = new QListWidget(viewsPanel);
+    m_canvasViews = new QListWidget(viewsPage);
     m_canvasViews->setObjectName(QStringLiteral("CanvasViews"));
     m_canvasViews->setSelectionMode(QAbstractItemView::SingleSelection);
     m_canvasViews->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -426,18 +431,22 @@ void MainWindow::buildUi()
     viewsLayout->addWidget(m_canvasViews, 1);
     auto *viewButtons = new QHBoxLayout;
     viewButtons->setSpacing(4);
-    auto *addViewButton = canvasButton(tr("+ Add view"), tr("Record the current camera as the next view"));
     auto *viewUpButton = canvasButton(tr("↑"), tr("Move the selected view earlier"));
     auto *viewDownButton = canvasButton(tr("↓"), tr("Move the selected view later"));
     auto *removeViewButton = canvasButton(tr("✕"), tr("Remove the selected view"));
-    viewButtons->addWidget(addViewButton);
     viewButtons->addStretch(1);
     viewButtons->addWidget(viewUpButton);
     viewButtons->addWidget(viewDownButton);
     viewButtons->addWidget(removeViewButton);
     viewsLayout->addLayout(viewButtons);
-    m_canvasEditChrome += {viewsHint, addViewButton, viewUpButton, viewDownButton, removeViewButton};
-    canvasBody->addWidget(viewsPanel);
+    m_canvasSidebarStack->addWidget(viewsPage);
+    canvasBody->addWidget(selectionSidebar);
+
+    m_canvas = new CanvasWidget(canvasPane);
+    m_canvasInspector = new CanvasInspector(selectionScroll);
+    m_canvasInspector->setCanvas(m_canvas);
+    selectionScroll->setWidget(m_canvasInspector);
+    canvasBody->addWidget(m_canvas, 1);
     canvasPaneLayout->addLayout(canvasBody, 1);
     m_canvasStatus = new QLabel(canvasPane);
     m_canvasStatus->setObjectName(QStringLiteral("StatusMono"));
@@ -484,10 +493,30 @@ void MainWindow::buildUi()
         if (m_canvas) m_canvas->setTitle(text);
         markCanvasDirty();
     });
-    connect(addViewButton, &QPushButton::clicked, this, [this] {
-        m_canvas->addView();
-        refreshCanvasViews();
-        m_canvasViews->setCurrentRow(int(m_canvas->views().size()) - 1);
+    connect(m_canvasViewsButton, &QPushButton::toggled, this, [this](bool on) {
+        if (!m_canvas) return;
+        const bool allowed = on && m_canvas->mode() == CanvasWidget::Mode::Edit;
+        if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(allowed ? 1 : 0);
+        if (allowed) {
+            refreshCanvasViews();
+            m_canvas->setViewCaptureEnabled(true);
+            m_canvas->setFocus();
+        } else {
+            m_canvas->setViewCaptureEnabled(false);
+            if (on) {
+                QSignalBlocker block(m_canvasViewsButton);
+                m_canvasViewsButton->setChecked(false);
+            }
+        }
+        updateCanvasActions();
+    });
+    connect(m_canvas, &CanvasWidget::viewCaptureChanged, this, [this](bool enabled) {
+        if (m_canvasViewsButton && m_canvasViewsButton->isChecked() != enabled) {
+            QSignalBlocker block(m_canvasViewsButton);
+            m_canvasViewsButton->setChecked(enabled);
+        }
+        if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(enabled ? 1 : 0);
+        updateCanvasActions();
     });
     connect(removeViewButton, &QPushButton::clicked, this, [this] {
         m_canvas->removeView(m_canvasViews->currentRow());

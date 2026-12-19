@@ -225,6 +225,7 @@ QString CanvasWidget::pageKey(const QString &path, int page) const
 void CanvasWidget::setMode(Mode mode)
 {
     if (m_mode == mode) return;
+    if (mode != Mode::Edit) setViewCaptureEnabled(false);
     stopCameraAnimation();
     const bool wasExploring = m_exploring;
     m_mode = mode;

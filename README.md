@@ -95,16 +95,15 @@ free pan/zoom surface. **Return to route** (or Esc) flies back to that exact rou
 scrolling again resumes the route from there.
 
 **Views** are an ordered list of camera positions (centre + zoom) over the same canvas,
-not copied panels or exports. Author them in Edit mode: frame the canvas and press
-**+ Add view**; reorder with ↑ / ↓; click a view to fly there. Double-click a view to
-name it (the name shows in the reading HUD and the exported reader); right-click a view
-to rename, **Update to current camera**, move or remove it. While reading, the list
-follows the route. In **Read** mode, scrolling
-moves the canvas physically between views (smooth pan/zoom interpolation, reversible by
-scrolling back). **Overview** fits the whole sheet. The canvas
-sheet stays 1080 logical units wide so relationships remain bounded enough to turn into
-successive views on a narrow screen; the source excursion is a single full-screen screen,
-not two squeezed panes.
+not copied panels or exports. Click the top **Views** tile (alongside Compose and Curate):
+the views list opens in the permanent left sidebar and the canvas enters capture mode.
+Drag a rectangle over the canvas to turn that region into a view; capture stays active,
+so drag one region then another without clicking the tile again. Click a view to fly
+there, double-click to name it, right-click to reframe/acknowledge/remove, reorder with ↑ / ↓
+or the list context menu. Click **Views** again (or press Esc) to finish capturing. In
+**Read** mode, scrolling moves the canvas physically between views (smooth pan/zoom
+interpolation, reversible by scrolling back); the sidebar inspects the selected object
+in Edit mode. **Overview** fits the whole sheet.
 
 **See which observation supports which decision.** In Edit mode select a text decision
 or a source observation and press **Link**: pick the counterpart and give the relation a
