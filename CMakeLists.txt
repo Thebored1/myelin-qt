@@ -40,6 +40,18 @@ if(NOT TESSERACT_TESSDATA_DIR)
     set(TESSERACT_TESSDATA_DIR "")
 endif()
 message(STATUS "Tesseract: ${TESSERACT_LIBRARY} (headers: ${TESSERACT_INCLUDE_DIR}, tessdata: ${TESSERACT_TESSDATA_DIR})")
+# Tesseract's LSTM uses OpenMP internally. Limit OCR to one background core so
+# note switching, PDF rendering and typing keep the other cores.
+if(UNIX AND NOT APPLE AND NOT ANDROID)
+    find_library(GOMP_LIBRARY NAMES gomp)
+    if(NOT GOMP_LIBRARY)
+        find_file(GOMP_LIBRARY NAMES libgomp.so.1
+            HINTS /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /usr/lib)
+    endif()
+    if(GOMP_LIBRARY)
+        set(MYELIN_OCR_SINGLE_THREAD 1)
+    endif()
+endif()
 
 qt_standard_project_setup()
 
@@ -235,6 +247,10 @@ target_include_directories(myelin-core PUBLIC ${PDFIUM_DIR}/include)
 target_compile_definitions(myelin-core PRIVATE
     MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_LIBRARY_SOURCE}"
     MYELIN_TESSDATA_DEFAULT="${TESSERACT_TESSDATA_DIR}")
+if(MYELIN_OCR_SINGLE_THREAD)
+    target_compile_definitions(myelin-core PRIVATE MYELIN_OCR_SINGLE_THREAD=1)
+    target_link_libraries(myelin-core PUBLIC ${GOMP_LIBRARY})
+endif()
 configure_file("${PDFIUM_LIBRARY_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/${PDFIUM_LIBRARY_NAME}" COPYONLY)
 if(APPLE)
     enable_language(OBJCXX)

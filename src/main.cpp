@@ -4,8 +4,28 @@
 
 #include <QApplication>
 
+#ifdef Q_OS_LINUX
+#include <unistd.h>
+#endif
+
 int main(int argc, char *argv[])
 {
+    // Tesseract's LSTM uses OpenMP internally. libgomp reads its thread
+    // limits before main(), so re-exec once with the limits set to keep OCR
+    // on one background core (typing/scrolling/PDF rendering keep the rest).
+    if (qEnvironmentVariable("MYELIN_OCR_THREADS_SET") != QLatin1String("1")) {
+        qputenv("OMP_NUM_THREADS", "1");
+        qputenv("OMP_THREAD_LIMIT", "1");
+        qputenv("MYELIN_OCR_THREADS_SET", "1");
+#ifdef Q_OS_LINUX
+        char self[4096];
+        const ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
+        if (length > 0) {
+            self[length] = '\0';
+            execv(self, argv);
+        }
+#endif
+    }
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Myelin Notes"));
     QApplication::setOrganizationName(QStringLiteral("Myelin"));

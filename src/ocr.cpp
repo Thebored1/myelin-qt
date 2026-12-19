@@ -29,6 +29,10 @@
 #define MYELIN_TESSDATA_DEFAULT ""
 #endif
 
+#ifdef MYELIN_OCR_SINGLE_THREAD
+extern "C" void omp_set_num_threads(int num_threads);
+#endif
+
 namespace {
 
 QString jsonString(const QJsonObject &o, const char *key)
@@ -391,6 +395,9 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         engine.lang = lang;
     }
     tesseract::TessBaseAPI *api = engine.api.get();
+#ifdef MYELIN_OCR_SINGLE_THREAD
+    omp_set_num_threads(1);
+#endif
     api->SetImage(flattened.constBits(), flattened.width(), flattened.height(), 1,
                   flattened.bytesPerLine());
     api->SetSourceResolution(kRenderDpi);
