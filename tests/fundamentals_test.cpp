@@ -77,6 +77,7 @@ int main(int argc, char **argv)
              "Theme and visual discipline",
              "Tests, benchmarks and docs gate every change",
              "Curated presentation is explicit",
+             "Persisted models are schema-versioned",
              "Checklist for every new surface",
              "How to add a new fundamental"}) {
         check(fundamentals.contains(QString::fromLatin1(heading)),
@@ -149,95 +150,6 @@ int main(int argc, char **argv)
         && sourceUi.contains(QStringLiteral("openHistory"))
         && sourceMarks.contains(QStringLiteral("HistoryDialog"));
     check(historySurfaceWiring, "note, canvas and PDF mark surfaces wire persistent history + History UI");
-
-    // Curated stages/alternatives live outside history and export only
-    // native curated material (never raw undo history).
-    const QString canvasCuration = QString::fromUtf8(
-        readFile(root + QStringLiteral("/src/canvaswidget_curation.cpp")));
-    const QString curationUi = QString::fromUtf8(
-        readFile(root + QStringLiteral("/src/canvascuration.cpp")));
-    const QString exporter = QString::fromUtf8(
-        readFile(root + QStringLiteral("/src/exporter.cpp")));
-    const bool curatedWiring = canvasCuration.contains(QStringLiteral("writeCuratedSnapshot"))
-        && canvasCuration.contains(QStringLiteral("captureStage"))
-        && canvasCuration.contains(QStringLiteral("retainSelectionAlternative"))
-        && canvasCuration.contains(QStringLiteral("promoteAlternative"))
-        && curationUi.contains(QStringLiteral("AlternativeCompareDialog"))
-        && curationUi.contains(QStringLiteral("CanvasProcessDialog"))
-        && exporter.contains(QStringLiteral("bool exportCanvas"))
-        && exporter.contains(QStringLiteral("showInProcess"))
-        && exporter.contains(QStringLiteral("work.json"))
-        && !canvasCuration.contains(QStringLiteral("HistoryStore::record"))
-        && !curationUi.contains(QStringLiteral("setStyleSheet"));
-    check(curatedWiring, "curated stages/alternatives are native, wired, and separate from history");
-
-    // Web/desktop parity, source identity, route intent and interaction guards
-    // from the MyelinWeb review.
-    {
-        const QString storeSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvasstore.cpp")));
-        const QString visualSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvasvisuals.cpp")));
-        const QString cameraSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvaswidget_camera.cpp")));
-        const QString historySrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvaswidget_history.cpp")));
-        const QString inputSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvaswidget_input.cpp")));
-        const QString readerJs = QString::fromUtf8(
-            readFile(root + QStringLiteral("/resources/canvas_reader.js")));
-        const QString readerHtml = QString::fromUtf8(
-            readFile(root + QStringLiteral("/resources/canvas_reader.html")));
-        const QString canvasUiSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/mainwindow_canvas.cpp")));
-        const QString excursionSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/sourceexcursion.cpp")));
-        const QString paintSrc = QString::fromUtf8(
-            readFile(root + QStringLiteral("/src/canvaswidget_paint.cpp")));
-        const bool reviewGuards = storeSrc.contains(QStringLiteral("verifySourceManifest"))
-            && storeSrc.contains(QStringLiteral("source_sha256"))
-            && storeSrc.contains(QStringLiteral("source_hashes"))
-            && storeSrc.contains(QStringLiteral("source_id"))
-            && storeSrc.contains(QStringLiteral("sourceRevision"))
-            && storeSrc.contains(QStringLiteral("AnchorResolver::fileSha256"))
-            && storeSrc.contains(QStringLiteral("sourceLibraryId"))
-            && !storeSrc.contains(QStringLiteral("cachedFileSha256"))
-            && paintSrc.contains(QStringLiteral("sourceProblems"))
-            && exporter.contains(QStringLiteral("verifyWorkSources"))
-            && exporter.contains(QStringLiteral("verifyAllCanvasEvidence"))
-            && exporter.contains(QStringLiteral("evidence_verified"))
-            && exporter.contains(QStringLiteral("evidence_resolved"))
-            && exporter.contains(QStringLiteral("export blocked"))
-            && curationUi.contains(QStringLiteral("AnchorResolver::resolve"))
-            && curationUi.contains(QStringLiteral("placedSourcePageText"))
-            && storeSrc.contains(QStringLiteral("preferredId"))
-            && storeSrc.contains(QStringLiteral("fileSha256"))
-            && exporter.contains(QStringLiteral("CanvasVisuals::display"))
-            && visualSrc.contains(QStringLiteral("paintDisplay"))
-            && cameraSrc.contains(QStringLiteral("effectiveViewZoom"))
-            && cameraSrc.contains(QStringLiteral("refreshViewStaleness"))
-            && cameraSrc.contains(QStringLiteral("frameBroken"))
-            && cameraSrc.contains(QStringLiteral("sceneChanged"))
-            && cameraSrc.contains(QStringLiteral("acknowledgeViewScene"))
-            && cameraSrc.contains(QStringLiteral("frameSignature"))
-            && cameraSrc.contains(QStringLiteral("sceneSignature"))
-            && historySrc.contains(QStringLiteral("coalesce"))
-            && inputSrc.contains(QStringLiteral("CanvasWork::kWidth"))
-            && canvasUiSrc.contains(QStringLiteral("AnchorResolver::fileSha256"))
-            && !canvasUiSrc.contains(QStringLiteral("cachedFileSha256"))
-            && excursionSrc.contains(QStringLiteral("SourcePane"))
-            && readerJs.contains(QStringLiteral("visual_display"))
-            && readerJs.contains(QStringLiteral("openSourceExcursion"))
-            && readerJs.contains(QStringLiteral("activateLinkForObject"))
-            && readerJs.contains(QStringLiteral("prevRouteView"))
-            && readerJs.contains(QStringLiteral("reportProblem"))
-            && readerJs.contains(QStringLiteral("evidence_verified"))
-            && readerHtml.contains(QStringLiteral("sourceExcursion"))
-            && readerHtml.contains(QStringLiteral("readerProblem"))
-            && readerHtml.contains(QStringLiteral("prevBtn"));
-        check(reviewGuards,
-              "visual display list, source identity, route intent, history gesture split and web interaction are guarded");
-    }
 
     // Persistence stores must use atomic writes; SQLite history/search stores WAL.
     for (const char *store : {"notestore.cpp", "canvasstore.cpp", "documentstore.cpp"}) {

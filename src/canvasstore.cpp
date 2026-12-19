@@ -1,6 +1,7 @@
 #include "canvasstore.h"
 
 #include "anchor.h"
+#include "canvasvalidation.h"
 
 #include <QDebug>
 #include <QDir>
@@ -213,12 +214,7 @@ QJsonObject CanvasView::toJson() const
     }
     if (!frameSignature.isEmpty()) json.insert(QStringLiteral("frame_signature"), frameSignature);
     if (!sceneSignature.isEmpty()) json.insert(QStringLiteral("scene_signature"), sceneSignature);
-    if (frameBroken) json.insert(QStringLiteral("frame_broken"), true);
-    if (sceneChanged) json.insert(QStringLiteral("scene_changed"), true);
-    if (stale) {
-        json.insert(QStringLiteral("stale"), true);
-        if (!staleReason.isEmpty()) json.insert(QStringLiteral("stale_reason"), staleReason);
-    }
+    // Broken/scene/stale diagnostics are derived from the signatures, never persisted.
     return json;
 }
 
@@ -242,10 +238,11 @@ CanvasView CanvasView::fromJson(const QJsonObject &json)
     }
     v.frameSignature = json.value(QStringLiteral("frame_signature")).toString();
     v.sceneSignature = json.value(QStringLiteral("scene_signature")).toString();
-    v.frameBroken = json.value(QStringLiteral("frame_broken")).toBool(false);
-    v.sceneChanged = json.value(QStringLiteral("scene_changed")).toBool(false);
-    v.stale = json.value(QStringLiteral("stale")).toBool(false);
-    v.staleReason = json.value(QStringLiteral("stale_reason")).toString();
+    // Diagnostics are derived after load by CanvasRoute / CanvasWidget.
+    v.frameBroken = false;
+    v.sceneChanged = false;
+    v.stale = false;
+    v.staleReason.clear();
     return v;
 }
 
@@ -448,6 +445,7 @@ QJsonObject CanvasWork::toJson() const
         }
     }
     return QJsonObject{
+        {QStringLiteral("schema_version"), schemaVersion},
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
         {QStringLiteral("created"), created.toString(Qt::ISODateWithMs)},
@@ -465,14 +463,22 @@ QJsonObject CanvasWork::toJson() const
 
 CanvasWork CanvasWork::fromJson(const QJsonObject &json)
 {
+    QJsonObject migrated = json;
+    QString migrationError;
+    if (!CanvasMigrations::migrateAndValidate(migrated, &migrationError)) {
+        qWarning().noquote() << "canvas store: invalid Canvas schema:" << migrationError;
+        return {};
+    }
     CanvasWork canvas;
-    canvas.id = json.value(QStringLiteral("id")).toString();
-    canvas.title = json.value(QStringLiteral("title")).toString();
-    canvas.created = QDateTime::fromString(json.value(QStringLiteral("created")).toString(),
+    canvas.schemaVersion = migrated.value(QStringLiteral("schema_version"))
+                               .toInt(CanvasMigrations::kCurrentSchemaVersion);
+    canvas.id = migrated.value(QStringLiteral("id")).toString();
+    canvas.title = migrated.value(QStringLiteral("title")).toString();
+    canvas.created = QDateTime::fromString(migrated.value(QStringLiteral("created")).toString(),
                                            Qt::ISODateWithMs);
-    canvas.modified = QDateTime::fromString(json.value(QStringLiteral("modified")).toString(),
+    canvas.modified = QDateTime::fromString(migrated.value(QStringLiteral("modified")).toString(),
                                             Qt::ISODateWithMs);
-    for (const QJsonValue &value : json.value(QStringLiteral("objects")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("objects")).toArray()) {
         const CanvasObject object = CanvasObject::fromJson(value.toObject());
         if (object.id.isEmpty()) continue;
         const bool known = object.kind == QLatin1String("text")
@@ -485,7 +491,7 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
     }
     QSet<QString> objectIds;
     for (const CanvasObject &object : canvas.objects) objectIds.insert(object.id);
-    for (const QJsonValue &value : json.value(QStringLiteral("groups")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("groups")).toArray()) {
         CanvasGroup group = CanvasGroup::fromJson(value.toObject());
         if (group.id.isEmpty()) group.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QVector<QString> kept;
@@ -497,7 +503,7 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
     }
     // Remove stale link ids from groups.
     QSet<QString> linkIds;
-    for (const QJsonValue &value : json.value(QStringLiteral("links")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("links")).toArray()) {
         CanvasLink link = CanvasLink::fromJson(value.toObject());
         if (link.id.isEmpty()) link.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (!link.fromId.isEmpty() && !link.toId.isEmpty() && link.fromId != link.toId) {
@@ -512,13 +518,13 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
         }
         group.linkIds = keptLinks;
     }
-    for (const QJsonValue &value : json.value(QStringLiteral("views")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("views")).toArray()) {
         CanvasView view = CanvasView::fromJson(value.toObject());
         if (view.id.isEmpty()) view.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         canvas.views.append(view);
     }
 
-    for (const QJsonValue &value : json.value(QStringLiteral("stages")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("stages")).toArray()) {
         CanvasStage stage = CanvasStage::fromJson(value.toObject());
         if (stage.id.isEmpty()) stage.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (stage.snapshot.isEmpty()) continue;
@@ -530,7 +536,7 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
               });
     for (int i = 0; i < canvas.stages.size(); ++i) canvas.stages[i].order = i;
 
-    for (const QJsonValue &value : json.value(QStringLiteral("alternatives")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("alternatives")).toArray()) {
         CanvasAlternative alt = CanvasAlternative::fromJson(value.toObject());
         if (alt.id.isEmpty()) alt.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
         if (alt.groupId.isEmpty() || alt.snapshot.isEmpty()) continue;
@@ -542,11 +548,11 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
               });
     for (int i = 0; i < canvas.alternatives.size(); ++i) canvas.alternatives[i].order = i;
 
-    for (const QJsonValue &value : json.value(QStringLiteral("sources")).toArray()) {
+    for (const QJsonValue &value : migrated.value(QStringLiteral("sources")).toArray()) {
         const QString path = value.toString();
         if (!path.isEmpty() && !canvas.sources.contains(path)) canvas.sources.append(path);
     }
-    const QJsonObject hashObject = json.value(QStringLiteral("source_hashes")).toObject();
+    const QJsonObject hashObject = migrated.value(QStringLiteral("source_hashes")).toObject();
     for (auto it = hashObject.constBegin(); it != hashObject.constEnd(); ++it) {
         const QByteArray sha = shaFromHex(it.value());
         if (sha.size() == 32) canvas.sourceHashes.insert(it.key(), sha);
@@ -615,9 +621,16 @@ bool CanvasStore::save(CanvasWork canvas, bool touch)
     if (index < 0) return false;
     ensureSourceHashes(canvas);
     if (touch) canvas.modified = QDateTime::currentDateTime();
+    QJsonObject serialized = canvas.toJson();
+    QString validationError;
+    if (!CanvasMigrations::migrateAndValidate(serialized, &validationError)) {
+        qWarning().noquote() << "canvas store: refusing to save invalid Canvas" << canvas.id
+                             << ":" << validationError;
+        return false;
+    }
     QSaveFile file(filePath(canvas.id));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
-    file.write(QJsonDocument(canvas.toJson()).toJson(QJsonDocument::Indented));
+    file.write(QJsonDocument(serialized).toJson(QJsonDocument::Indented));
     if (!file.commit()) return false;
     m_canvases[index] = canvas;
     emit canvasSaved(canvas.id);
@@ -851,55 +864,7 @@ void CanvasStore::ensureSourceHashes(CanvasWork &canvas)
 
 bool CanvasStore::verifySourceManifest(const CanvasWork &canvas, QStringList *errors) const
 {
-    bool ok = true;
-    auto fail = [&](const QString &message) {
-        ok = false;
-        if (errors) errors->append(message);
-    };
-    for (const CanvasObject &object : canvas.objects) {
-        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
-        const QString path = object.sourcePath;
-        const QFileInfo info(path);
-        const QByteArray manifest = canvas.sourceHashes.value(path);
-        const QByteArray recorded = object.sourceSha256.size() == 32 ? object.sourceSha256 : manifest;
-        if (manifest.size() == 32 && object.sourceSha256.size() == 32
-            && manifest != object.sourceSha256) {
-            fail(QStringLiteral("Source identity mismatch between manifest and object: %1")
-                     .arg(info.fileName()));
-            continue;
-        }
-        if (recorded.size() != 32) {
-            fail(QStringLiteral("Source has no recorded SHA-256 identity: %1").arg(info.fileName()));
-            continue;
-        }
-        const QString expectedRevision = QString::fromLatin1(recorded.toHex());
-        if (object.sourceRevision.isEmpty()) {
-            fail(QStringLiteral("Source has no recorded revision: %1").arg(info.fileName()));
-            continue;
-        }
-        if (object.sourceRevision != expectedRevision) {
-            fail(QStringLiteral("Source revision does not match its bytes hash: %1")
-                     .arg(info.fileName()));
-            continue;
-        }
-        if (object.sourceId.isEmpty()) {
-            fail(QStringLiteral("Source has no Source-library identity: %1").arg(info.fileName()));
-            continue;
-        }
-        if (!info.isFile()) {
-            fail(QStringLiteral("Source file is missing: %1").arg(info.fileName()));
-            continue;
-        }
-        // Trust the bytes, never the size/mtime cache: replacing bytes while
-        // preserving metadata must still fail verification.
-        const QByteArray actual = AnchorResolver::fileSha256(path);
-        if (actual.size() != 32) {
-            fail(QStringLiteral("Source could not be hashed: %1").arg(info.fileName()));
-        } else if (actual != recorded) {
-            fail(QStringLiteral("Source bytes changed since recorded: %1").arg(info.fileName()));
-        }
-    }
-    return ok;
+    return CanvasValidation::verifyWorkSources(canvas, errors);
 }
 
 void CanvasStore::load()
@@ -920,7 +885,14 @@ void CanvasStore::load()
                                  << info.filePath() << ":" << error.errorString();
             continue;
         }
-        CanvasWork canvas = CanvasWork::fromJson(json.object());
+        QJsonObject migrated = json.object();
+        QString schemaError;
+        if (!CanvasMigrations::migrateAndValidate(migrated, &schemaError)) {
+            qWarning().noquote() << "canvas store: skipping invalid record"
+                                 << info.filePath() << ":" << schemaError;
+            continue;
+        }
+        CanvasWork canvas = CanvasWork::fromJson(migrated);
         if (canvas.id.isEmpty() || canvas.id != info.completeBaseName()) {
             qWarning().noquote() << "canvas store: skipping record with mismatched id"
                                  << info.filePath();

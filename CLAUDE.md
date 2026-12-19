@@ -16,6 +16,7 @@ Key universal rules:
 - **Never flatten editable content.** Source identity/region, text, vector
   geometry, visual data+recipe and groups stay structured; flattening belongs
   to export only.
+- **Persisted models are schema-versioned.** Every persisted/exported model carries `schema_version`; upgrades are pure `N -> N+1` steps validated at load/save/import/export with golden old-version fixtures; derived warnings are computed, never persisted as authoritative fields.
 - **Curated presentation is explicit; history is private.** Reader-visible
   stages and alternatives are named, native, content-addressed Work data
   outside `history.sqlite` and survive history deletion. Never auto-publish

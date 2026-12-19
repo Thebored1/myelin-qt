@@ -11,6 +11,8 @@
 #include <QString>
 #include <QVector>
 
+#include "canvasmigrations.h"
+
 // A placed object on a Canvas Work. Coordinates are logical canvas units on
 // a 1080-wide sheet; height is unlimited. Every object kind stays editable:
 //  - text/label: real text (+ optional numbered callout badge)
@@ -99,6 +101,8 @@ struct CanvasView
     QVector<QString> targetIds;  // intended objects (empty = objects in frame)
     QString frameSignature;      // SHA-256 of frame geometry/targets/source revision
     QString sceneSignature;      // SHA-256 of content (text, colour, crop, data+recipe, links)
+    // Derived diagnostics (never persisted): recomputed from the signatures by
+    // CanvasRoute and kept on the struct only as an in-memory warning cache.
     bool frameBroken = false;    // missing/moved targets or incompatible source revision
     bool sceneChanged = false;   // content changed; camera retained, needs acknowledgement
     bool stale = false;
@@ -185,6 +189,7 @@ struct CanvasAlternative
 struct CanvasWork
 {
     static constexpr qreal kWidth = 1080.0;
+    int schemaVersion = CanvasMigrations::kCurrentSchemaVersion;
     QString id;
     QString title;
     QDateTime created;

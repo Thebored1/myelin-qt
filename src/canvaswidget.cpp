@@ -1,5 +1,6 @@
 #include "canvaswidget.h"
 
+#include "canvasvalidation.h"
 #include "canvasvisuals.h"
 #include "historystore.h"
 #include "theme.h"
@@ -7,6 +8,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QPointer>
+#include <QThreadPool>
 
 #include <QFileInfo>
 #include <QFont>
@@ -66,19 +69,56 @@ CanvasWidget::~CanvasWidget()
 
 void CanvasWidget::refreshSourceVerification()
 {
+    ++m_verificationSerial;
     QStringList problems;
     if (m_canvasStore) {
         m_canvasStore->ensureSourceHashes(m_canvas);
-        m_canvasStore->verifySourceManifest(m_canvas, &problems);
+        CanvasValidation::verifyWorkSources(m_canvas, &problems);
     }
-    const bool changed = problems != m_sourceProblems;
+    const bool changed = problems != m_sourceProblems
+        || m_verificationState != (problems.isEmpty() ? SourceVerificationState::Verified
+                                                      : SourceVerificationState::Failed);
     m_sourceProblems = problems;
+    m_verificationState = problems.isEmpty() ? SourceVerificationState::Verified
+                                             : SourceVerificationState::Failed;
     if (changed) emit sourceVerificationChanged(problems.isEmpty(), problems);
     if (!problems.isEmpty()) {
         emit statusMessage(tr("Source verification failed — export blocked: %1")
                                .arg(problems.value(0)));
     }
     update();
+}
+
+void CanvasWidget::startSourceVerification()
+{
+    const int serial = ++m_verificationSerial;
+    m_sourceProblems.clear();
+    if (!m_canvasStore) {
+        m_verificationState = SourceVerificationState::Unverified;
+        update();
+        return;
+    }
+    m_verificationState = SourceVerificationState::Verifying;
+    update();
+    const CanvasWork snapshot = m_canvas;
+    QPointer<CanvasWidget> self(this);
+    QThreadPool::globalInstance()->start([self, serial, snapshot]() {
+        QStringList problems;
+        CanvasValidation::verifyWorkSources(snapshot, &problems);
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, serial, problems]() {
+            if (!self || serial != self->m_verificationSerial) return;
+            self->m_sourceProblems = problems;
+            self->m_verificationState = problems.isEmpty()
+                ? SourceVerificationState::Verified : SourceVerificationState::Failed;
+            emit self->sourceVerificationChanged(problems.isEmpty(), problems);
+            if (!problems.isEmpty()) {
+                emit self->statusMessage(tr("Source verification failed — export blocked: %1")
+                                             .arg(problems.value(0)));
+            }
+            self->update();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void CanvasWidget::clampObjectToSheet(CanvasObject &object) const
@@ -112,19 +152,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
-    m_sourceProblems.clear();
-    if (m_canvasStore) {
-        m_canvasStore->ensureSourceHashes(m_canvas);
-        if (!m_canvasStore->verifySourceManifest(m_canvas, &m_sourceProblems)) {
-            emit sourceVerificationChanged(false, m_sourceProblems);
-            emit statusMessage(tr("Source verification failed — export blocked: %1")
-                                   .arg(m_sourceProblems.value(0)));
-        } else {
-            emit sourceVerificationChanged(true, {});
-        }
-    } else {
-        emit sourceVerificationChanged(true, {});
-    }
+    if (m_canvasStore) m_canvasStore->ensureSourceHashes(m_canvas);
     m_undoHistory.clear();
     m_redoHistory.clear();
     m_dragChanged = false;
@@ -166,6 +194,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
         }
     }
     emit historyChanged();
+    startSourceVerification();
     update();
 }
 

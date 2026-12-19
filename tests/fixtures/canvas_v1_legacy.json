@@ -1,0 +1,20 @@
+{
+  "id": "legacy-work",
+  "title": "Legacy V1 Work",
+  "objects": [
+    {"id": "claim", "kind": "text", "x": 20, "y": 20, "w": 240, "h": 60, "text": "Old claim"},
+    {"id": "src", "kind": "source", "x": 500, "y": 20, "w": 180, "h": 120,
+     "source_path": "copies/paper.pdf",
+     "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+     "page": 0}
+  ],
+  "groups": [],
+  "views": [
+    {"id": "v1", "name": "Wide", "center_x": 540, "center_y": 360, "zoom": 1.0,
+     "stale": true, "stale_reason": "derived legacy warning", "frame_broken": true}
+  ],
+  "links": [
+    {"id": "l1", "from": "claim", "to": "src", "label": "supports"}
+  ],
+  "sources": ["copies/paper.pdf"]
+}

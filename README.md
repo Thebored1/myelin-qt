@@ -262,6 +262,9 @@ source path, so every note and standalone document keeps its own opening
 view, including separate copies of the same paper. Source marks are
 content-addressed by document bytes instead, so they follow the file.
 
+Canvas-specific persisted model, schema versioning, verification and route
+contracts are documented in [`docs/canvas-contract.md`](docs/canvas-contract.md).
+
 ## Source identity, route intent and exported reader interactions
 
 - Canvas source windows and the canvas source manifest record the private-copy SHA-256, the

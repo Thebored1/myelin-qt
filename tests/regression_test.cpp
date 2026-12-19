@@ -6,6 +6,7 @@
 #include "anchor.h"
 #include "canvasstore.h"
 #include "canvascuration.h"
+#include "canvasvalidation.h"
 #include "canvaswidget.h"
 #include "canvasvisuals.h"
 #include "liquidview.h"
@@ -1962,11 +1963,11 @@ int main(int argc, char **argv)
         check(linked.links.size() == 3, "three links recorded");
 
         const CanvasCuration::EvidenceVerification loose =
-            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(0));
+            CanvasValidation::verifyEvidence(linked, linked.links.at(0));
         const CanvasCuration::EvidenceVerification region =
-            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(1));
+            CanvasValidation::verifyEvidence(linked, linked.links.at(1));
         const CanvasCuration::EvidenceVerification anchorUnexplained =
-            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2));
+            CanvasValidation::verifyEvidence(linked, linked.links.at(2));
         check(loose.ok && !loose.verified
                   && region.ok && region.verified && region.page == 0
                   && !anchorUnexplained.ok,
@@ -1986,7 +1987,7 @@ int main(int argc, char **argv)
                 return true;
             };
         const CanvasCuration::EvidenceVerification anchorVerified =
-            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2), lookup);
+            CanvasValidation::verifyEvidence(linked, linked.links.at(2), lookup);
         check(anchorVerified.ok && anchorVerified.verified
                   && anchorVerified.quote == QStringLiteral("establish")
                   && anchorVerified.start == 6 && anchorVerified.end == 15
@@ -2000,7 +2001,7 @@ int main(int argc, char **argv)
                 if (out) *out = corruptAnchor;
                 return true;
             };
-        check(!CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2), corruptLookup).ok,
+        check(!CanvasValidation::verifyEvidence(linked, linked.links.at(2), corruptLookup).ok,
               "corrupt anchor offsets are rejected even with matching hash and lookup");
 
         // Round-trip preserves evidence locators; incomplete anchor degrades

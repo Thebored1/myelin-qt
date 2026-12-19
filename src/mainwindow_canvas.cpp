@@ -4,9 +4,11 @@
 #include "activitybar.h"
 #include "documentstore.h"
 #include "canvascuration.h"
+#include "canvasvalidation.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
 #include "sourceexcursion.h"
+#include "sourceidentitybinder.h"
 #include "exporter.h"
 #include "findbar.h"
 #include "homewidgets.h"
@@ -456,7 +458,7 @@ void MainWindow::linkCanvasObject()
                 return true;
             };
         const CanvasCuration::EvidenceVerification verified =
-            CanvasCuration::verifyCanvasEvidence(preview, link, verifyLookup);
+            CanvasValidation::verifyEvidence(preview, link, verifyLookup);
         if (!verified.ok) {
             QMessageBox::information(this, tr("Link evidence"),
                 tr("This evidence locator cannot be verified against the placed Source: %1")
@@ -499,32 +501,17 @@ void MainWindow::addCanvasSource()
                              tr("Could not copy the source into the canvas."));
         return;
     }
-    // Preserve the Source-library relationship when this revision is already
-    // known by a note/paper SourceInfo; otherwise detect an arXiv/DOI identity
-    // from the file name/first page. Dedupe subsequent copies by revision hash.
-    SourceInfo sourceInfo;
-    const QByteArray copiedSha = AnchorResolver::fileSha256(copy);
+    // Gather known SourceInfo inputs here; identity matching/detection policy
+    // lives in the headless SourceIdentityBinder.
+    QVector<SourceIdentityBinder::KnownSource> knownSources;
     for (const Note &note : m_store->notes()) {
         for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
-            if (it.value().id.isEmpty()) continue;
-            if (it.key() == path || it.key() == copy
-                || AnchorResolver::fileSha256(it.key()) == copiedSha) {
-                sourceInfo = it.value();
-                break;
-            }
+            if (!it.value().id.isEmpty()) knownSources.append({it.key(), it.value()});
         }
-        if (!sourceInfo.id.isEmpty()) break;
     }
-    if (sourceInfo.id.isEmpty()) {
-        QString firstPage;
-        if (QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
-            QPdfDocument probe;
-            if (probe.load(copy) == QPdfDocument::Error::None && probe.pageCount() > 0) {
-                firstPage = probe.getAllText(0).text();
-            }
-        }
-        sourceInfo = SourceInfo::detect(QFileInfo(path).fileName(), firstPage);
-    }
+    const SourceIdentityBinder::Binding binding =
+        SourceIdentityBinder::bindSource(copy, knownSources, path);
+    const SourceInfo &sourceInfo = binding.info;
     if (!m_canvas->addSourceObject(copy, sourceInfo)) {
         // Never remove a deduplicated private copy still referenced by the Work.
         if (!m_canvas->canvas().sources.contains(copy)) {
@@ -897,7 +884,7 @@ void MainWindow::openCanvasEvidence(const CanvasLink &link)
             return true;
         };
     const CanvasCuration::EvidenceVerification evidence =
-        CanvasCuration::verifyCanvasEvidence(live, link, lookup);
+        CanvasValidation::verifyEvidence(live, link, lookup);
     if (!evidence.ok || !evidence.verified) {
         if (m_canvasStatus) {
             m_canvasStatus->setText(evidence.ok

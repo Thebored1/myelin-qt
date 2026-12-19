@@ -91,30 +91,16 @@ that no stylesheet shortcuts are present.
 
 ## 3. Never flatten editable content; export is the only flattening point
 
-Native creation must stay editable and structured:
+Native creation must stay editable and structured: notes keep Markdown + linked
+anchors; sources keep immutable identity + page/region; labels stay real text;
+vector geometry, visual data+recipe, groups and exact source blocks stay native.
+Creating something in Myelin must never produce a flattened PNG placed back into
+the app. Flattening happens only during explicit export. Canvas-specific model
+payloads, field lists and rendering layers are specified in
+[`docs/canvas-contract.md`](canvas-contract.md).
 
-- **Note** → Markdown source + linked anchors; no baked images.
-- **Detail/source** → source identity + page + crop region + transformation
-  (mask, opacity, grayscale); the source bytes are rendered live.
-- **Label/callout** → real text (+ numbered badge), never a rasterized label.
-- **Shape/connector** → vector geometry/relationships.
-- **Structured visual** → data + visual recipe rendered live
-  (timeline/matrix/radar/map/relations), never an arbitrary pasted bitmap.
-  Calculations (proportions, value scaling, colours, label geometry) live in
-  one C++ display-list layer serialized for the exported reader; the web
-  reader paints that list rather than reimplementing chart math.
-- **Group** → objects + relationships (`CanvasGroup` + link ids).
-- **Liquid blocks/anchor quotes** → exact source text slices + page offsets.
-
-Creating something in Myelin must never produce a flattened PNG that is then
-placed back onto the canvas or into a note. Flattening happens only during
-explicit export. Deleting/restoring history or reopening the app must keep the
-editable representation intact.
-
-**Enforcement:** `semantic-test`/`regression-test` canvas and anchor
-round-trips (source/mask/grayscale, real text callouts, vector shapes, visual
-data+recipe, groups), plus a fundamentals source/wiring check that canvas
-objects stay native.
+**Enforcement:** `semantic-test`, `regression-test` and `canvas-contract`
+behavioral round-trips.
 
 ---
 
@@ -129,33 +115,14 @@ objects stay native.
   through the verification ladder.
 - Licence/bundling decisions are per file/location; a CC BY preprint never
   makes a publisher PDF bundleable.
-- Canvas source objects and the canvas source manifest record three distinct
-  things: the private-copy bytes hash (`source_sha256`), the Source-library
-  document identity (`source_id`: the existing `SourceInfo.id` when known,
-  otherwise the deterministic content-addressed `sha256:<hex>` identity), and
-  its immutable revision (`source_revision`). Importing identical bytes into a
-  canvas deduplicates the private copy by revision hash; subsequent copies
-  inherit the known `SourceInfo` identity binding. Export/compare/process
-  verification recalculates the actual bytes (never the size/mtime metadata
-  cache); replaced or missing bytes block export loudly, old curated stages
-  cannot silently resolve against changed bytes, and verification failure is
-  surfaced inside the Canvas (persistent warning banner) rather than only
-  logs/export errors.
-- Evidence identity is separate from presentation. `CanvasLink` may carry an
-  existing note anchor ID or a visual-region locator bound to the Source
-  revision; whole-object links are explicitly loose associations and are never
-  presented or exported as verified support. Anchor evidence is verified by
-  `AnchorResolver` against the placed revision's actual page text at the exact
-  recorded offsets (a matching hash plus unchecked offsets is rejected), and
-  export carries the resolved page/start/end/block/quote locator. Following an
-  evidence link opens the exact span/region in the Source surface; camera
-  framing lives in `CanvasView`, not in the evidence claim.
-- Canvas export fails loudly if a source file/page is missing, unreadable or
-  cannot be rendered; it never degrades to a placeholder and returns success.
+- Every persisted or exported object that refers to Source bytes records the
+  immutable revision identity explicitly; source-library identity, evidence
+  locators and verification rules are detailed in
+  [`docs/canvas-contract.md`](canvas-contract.md). Verification recalculates
+  actual bytes without trusting metadata caches; verification failure is
+  surfaced in the UI and blocks publication. Persisted models carry explicit
+  schema versions with pure migrations and golden old-version fixtures.
 
-**Enforcement:** `semantic-test`/`regression-test` source copy/hash tests and
-fundamentals private-copy checks (read-only copies, original edits do not
-change copies); Canvas manifest/export verification tests in `regression-test`.
 
 ---
 
@@ -330,9 +297,20 @@ tests in `format-test`/`selection-test`; performance budgets.
 ## 13. Curated presentation is explicit, native and separate from undo history
 
 - Undo/crash history is private. It is never automatically published or exported.
-- Reader-facing stages and alternatives are explicit, named Work data with authored decisions/status. The author chooses which ones are shown in the process view.
-- Curated snapshot payloads are native CanvasWork / group-object JSON stored content-addressed under the Work's own folder, written atomically and verified by SHA-256. They live outside `history.sqlite`; deleting history must never destroy a retained stage or alternative.
-- Stages/alternatives never flatten construction into images. Export includes the current native Work plus only curated show-in-process stages/alternatives (and required source assets); it never writes `history.sqlite`, unpinned revisions or raw undo history.
+- Reader-facing stages, alternatives and process material are explicit, named Work data with authored decisions/status; the author chooses which ones are shown. Only explicitly curated show-in-process material is published; raw history is never exported.
+- Curated snapshots are native structured Work payloads stored content-addressed and atomically outside `history.sqlite`; deleting history must never destroy a retained stage or alternative, and they are never flattened into images.
 - Pinning, ordering, renaming, hiding, promoting and deleting curated records are ordinary undoable Work edits recorded in local history.
+- Canvas-specific curation payloads, export fields and tests are specified in [`docs/canvas-contract.md`](canvas-contract.md).
 
-**Enforcement:** `regression-test` curated stage/alternative round-trip, native comparison, promotion, history-deletion survival and Canvas export tests; static checks in `fundamentals-test` for curated snapshot wiring and history-free Canvas export.
+**Enforcement:** behavioral curated-survival/export tests in `tests/canvas_contract_test.cpp` and `tests/regression_test.cpp`.
+
+---
+
+## 14. Persisted models are schema-versioned
+
+- Every persisted/exported model structure (`CanvasWork`, curated snapshots, future Work types) carries an explicit `schema_version`.
+- Schema upgrades are pure `N → N+1` transformations with no file, registry, widget or UI access, validated structurally at load, save, import and export boundaries.
+- Golden fixtures of old versions live under `tests/fixtures/` and are migrated/validated in behavioral tests. Unsupported future versions fail loudly.
+- Derived warnings/state are computed from persisted intent/signatures and are not stored as competing authoritative fields.
+
+**Enforcement:** `tests/canvas_contract_test.cpp` golden v1 fixture migration, future-version rejection, and boundary validation.

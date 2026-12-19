@@ -68,7 +68,12 @@ public:
     void setHistoryStore(HistoryStore *store);
     void setCanvasStore(CanvasStore *store);
     CanvasStore *canvasStore() const { return m_canvasStore; }
+    enum class SourceVerificationState { Unverified, Verifying, Verified, Failed };
     QStringList sourceProblems() const { return m_sourceProblems; }
+    SourceVerificationState sourceVerificationState() const { return m_verificationState; }
+    // Explicit synchronous re-check (used by tests/author actions); normal
+    // Canvas opening verifies asynchronously so the GUI never hashes files on
+    // the open/paint path.
     void refreshSourceVerification();
     void flushHistory();
     bool restoreHistoryRevision(qint64 revisionId);
@@ -291,6 +296,9 @@ private:
     };
     QHash<QString, VisualCacheEntry> m_visualCache;
     QStringList m_sourceProblems;
+    SourceVerificationState m_verificationState = SourceVerificationState::Unverified;
+    int m_verificationSerial = 0;
+    void startSourceVerification();
 
     // Sources rendered live.
     QHash<QString, SourceDoc> m_docs;

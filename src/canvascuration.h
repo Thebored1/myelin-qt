@@ -3,6 +3,7 @@
 #include "canvasstore.h"
 
 #include "anchor.h"
+#include "canvasvalidation.h"
 
 #include <QByteArray>
 #include <QDialog>
@@ -20,6 +21,15 @@ class QPushButton;
 class QStackedWidget;
 
 namespace CanvasCuration {
+
+using EvidenceVerification = CanvasValidation::EvidenceResult;
+using AnchorLookup = CanvasValidation::AnchorLookup;
+using CanvasValidation::verifyAllEvidence;
+using CanvasValidation::verifyCuratedSnapshot;
+using CanvasValidation::verifyEvidence;
+using CanvasValidation::verifyWorkSources;
+using CanvasValidation::evidenceStatusSuffix;
+
 
 // Canonical native snapshots used by curated stages and alternatives.
 QByteArray stageSnapshotBytes(const CanvasWork &canvas);
@@ -43,48 +53,11 @@ CanvasWork groupPreviewWork(const CanvasWork &live, const CanvasAlternative &alt
                             const QByteArray &payload, bool selected,
                             QRectF *fitRect, QString *error = nullptr);
 
-// Verify every source object against its recorded immutable SHA-256. Errors
-// name the source (and prevent retired stages from resolving against replaced
-// bytes). Used by comparison/process previews and Canvas export.
-bool verifyWorkSources(const CanvasWork &work, QStringList *errors = nullptr);
+// UI/workflow adapter: payload verification delegates to the headless
+// CanvasValidation service.
 bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors = nullptr);
 
-struct EvidenceVerification
-{
-    bool ok = false;        // structurally valid and verifiable
-    bool verified = false;  // exact anchor/region evidence (associations are loose)
-    QString kind;           // association | anchor | region
-    QString reason;
-    QString quote;          // resolved anchor quote, if any
-    int page = -1;
-    QRectF region;
-    // Resolved exact anchor locator (after character-checked AnchorResolver
-    // resolution against the placed Source revision).
-    int start = -1;
-    int end = -1;
-    QByteArray blockId;
-    int blockStart = 0;
-    int blockEnd = 0;
-    QRectF highlightRect;   // PDF page points when geometry is available
-    QString noteId;
-    QString anchorId;
-    QString sourceId;
-    QString revision;
-};
-
-using AnchorLookup = std::function<bool(const QString &noteId, const QString &anchorId, Anchor *out)>;
-
-// Evidence identity is separate from the camera that reveals it. Associations
-// are valid loose links but never reported as verified evidence. Anchors are
-// verified through the referenced note; visual regions are bound to the
-// source's immutable revision.
-EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLink &link,
-                                          const AnchorLookup &anchorLookup = {});
-bool verifyAllCanvasEvidence(const CanvasWork &work, QStringList *errors = nullptr,
-                             const AnchorLookup &anchorLookup = {});
-QString evidenceStatusSuffix(const CanvasLink &link);
-
-QString objectSummary(const CanvasObject &object);
+QString objectSummary(const CanvasObject &object);QString objectSummary(const CanvasObject &object);
 QString alternativeStatusName(const QString &status);
 QString stageRoleName(const QString &role);
 

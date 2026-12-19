@@ -70,6 +70,14 @@ qt_add_library(myelin-core STATIC
     src/documentstore.cpp
     src/canvasstore.h
     src/canvasstore.cpp
+    src/canvasmigrations.h
+    src/canvasmigrations.cpp
+    src/canvasroute.h
+    src/canvasroute.cpp
+    src/sourceidentitybinder.h
+    src/sourceidentitybinder.cpp
+    src/canvasvalidation.h
+    src/canvasvalidation.cpp
     src/canvascuration.h
     src/canvascuration.cpp
     src/canvaswidget.h
@@ -253,10 +261,16 @@ if(MYELIN_BUILD_BENCH)
         MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME fundamentals COMMAND fundamentals-test)
 
-    set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals
+    qt_add_executable(canvas-contract-test tests/canvas_contract_test.cpp)
+    target_link_libraries(canvas-contract-test PRIVATE myelin-core Qt6::Test)
+    target_compile_definitions(canvas-contract-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME canvas-contract COMMAND canvas-contract-test)
+
+    set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals canvas-contract
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(performance PROPERTIES TIMEOUT 300)
-    set_tests_properties(network-dialog formatting semantic selection regression fundamentals
+    set_tests_properties(network-dialog formatting semantic selection regression fundamentals canvas-contract
         PROPERTIES TIMEOUT 120)
 endif()
 

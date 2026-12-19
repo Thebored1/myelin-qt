@@ -522,7 +522,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);
-    if (!m_sourceProblems.isEmpty()) {
+    if (m_verificationState == SourceVerificationState::Failed || !m_sourceProblems.isEmpty()) {
         QFont font(Theme::InterfaceMonoFamily);
         font.setPixelSize(12);
         font.setBold(true);
@@ -540,6 +540,19 @@ void CanvasWidget::paintEvent(QPaintEvent *)
         painter.drawRoundedRect(banner, Theme::RadiusCard, Theme::RadiusCard);
         painter.setPen(QColor(255, 226, 226));
         painter.drawText(banner.adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, elided);
+        painter.restore();
+    } else if (m_verificationState == SourceVerificationState::Verifying) {
+        QFont font(Theme::InterfaceMonoFamily);
+        font.setPixelSize(11);
+        painter.save();
+        painter.setFont(font);
+        const QRectF banner(16, m_mode == Mode::Read ? 52 : 14, 190, 26);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(Theme::BorderHi, 1));
+        painter.setBrush(QColor(20, 20, 20, 220));
+        painter.drawRoundedRect(banner, Theme::RadiusCard, Theme::RadiusCard);
+        painter.setPen(Theme::TextDim);
+        painter.drawText(banner, Qt::AlignCenter, tr("Verifying Sources…"));
         painter.restore();
     }
 

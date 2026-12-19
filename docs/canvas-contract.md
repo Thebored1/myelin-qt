@@ -1,0 +1,113 @@
+# Canvas Contract
+
+Canvas-specific persisted model rules and public behavior. Cross-product
+fundamentals (history, privacy, performance, licensing) live in
+`docs/fundamentals.md`; this document describes the Canvas contract and the
+headless modules that enforce it.
+
+## Persisted model and schema versions
+
+- `CanvasWork` JSON carries `schema_version` (`CanvasMigrations::kCurrentSchemaVersion`).
+- Older Works migrate deterministically through pure `N → N+1` steps in
+  `canvasmigrations.cpp` (no file, registry, UI or widget access).
+- Migrations are validated structurally at load, save, import and export
+  boundaries (`CanvasMigrations::validate`); unsupported future versions fail
+  loudly. Golden fixtures live in `tests/fixtures/`.
+- Derived route warnings (`frameBroken`, `sceneChanged`, `stale`, `staleReason`)
+  are **not persisted**. Only intent and signatures are stored; diagnostics are
+  derived by `CanvasRoute::evaluate`.
+
+## Native editable content
+
+- `CanvasObject` keeps identity, transform and common appearance separate from
+  content payloads: text, Source placement + identity/crop, vector shapes and
+  structured visual data+recipe. Illustration-specific payloads are expected
+  to be added as their own native representation, not unrelated common fields.
+- Nothing created on Canvas is flattened into a bitmap; flattening belongs to
+  explicit export only.
+- Structured visual calculations live in one C++ display-list layer
+  (`CanvasVisuals::display`/`paintDisplay`), serialized for the exported reader
+  as `visual_display`; the web reader paints that list rather than reimplementing
+  chart calculations.
+
+## Source identity and verification
+
+- A placed Source records:
+  - `source_sha256` — hash of the private-copy bytes;
+  - `source_id` — Source-library identity (`SourceInfo.id` when known, otherwise
+    deterministic `sha256:<hex>`);
+  - `source_revision` — immutable revision hash (bytes SHA-256 hex);
+  - optional `source_kind` from `SourceInfo`.
+- `SourceIdentityBinder::bindSource()` owns binding policy: match known note
+  `SourceInfo` by actual bytes/path, otherwise detect arXiv/DOI identity from
+  the original file name / first page. MainWindow only gathers inputs and shows
+  failures. Identical revisions are bound consistently and deduplicate within a
+  canvas private-source folder by revision hash.
+- One headless verification service (`CanvasValidation`) owns
+  `verifyWorkSources`, `verifySourceObjects`, `verifyEvidence`,
+  `verifyAllEvidence` and `verifyCuratedSnapshot`. It never uses the
+  size/mtime hash cache; actual bytes are read and verified.
+- Verification failure blocks export and is surfaced inside the Canvas.
+- `CanvasWidget::setCanvas()` verifies Sources **asynchronously** with explicit
+  `Verifying / Verified / Failed` state; no whole-file hashing runs on the
+  normal open/paint hot path. `refreshSourceVerification()` is the explicit
+  synchronous re-check used by author actions/tests. Legacy Works missing a
+  recorded hash backfill it once through the schema-migration/load boundary;
+  normal Works with hashes perform no file reads until the async verifier.
+
+## Evidence identity
+
+- `CanvasLink` distinguishes:
+  - `association` — explicit loose whole-object association; never verified
+    support;
+  - `anchor` — existing note anchor ID (`note_id` + `anchor_id`) resolved by
+    `AnchorResolver` against the placed Source revision's actual page text; the
+    exact characters at page/start/end must verify;
+  - `region` — page + region geometry bound to the Source revision and checked
+    against the placed PDF page bounds.
+- Export writes resolved evidence locators (`evidence_resolved`: page, start,
+  end, quote, source/revision identity, optional block offsets/rect) and marks
+  associations vs verified evidence distinctly.
+- Following evidence opens the exact span/region in the Source surface (desktop
+  `SourcePane`/`showAnchor`, web Source excursion at the resolved page/rect/quote),
+  not merely the two Canvas objects. Cameras remain route data, separate from
+  evidence claims.
+
+## Source excursion continuity
+
+- Desktop non-image Source windows open the real `SourcePane` at the same path,
+  page and region (selection, search/find bar, marks, Liquid, history), not a
+  separate image viewer. Image sources use the image inspector.
+- Exported web readers provide Source excursions, support-link reveal, touch
+  route controls and an explicit **Incomplete publication** state when bundled
+  evidence/assets are missing.
+
+## Routes
+
+- `CanvasRoute` (`canvasroute.cpp`) is pure domain logic:
+  - `frameSignature`: target geometry, target existence and Source revision
+    identity → **broken frame** blocks export until reframed;
+  - `contentSignature`: text, colour, crop, visual data/recipe, links, groups →
+    **scene changed** retains the camera and requires author acknowledgement
+    (export blocked until acknowledged);
+  - `effectiveCamera`: viewport-aspect-aware framing for views with intended
+    frames.
+- Derived warnings are computed, never authoritative fields; no silent
+  rerouting.
+
+## Curated stages and alternatives
+
+- Curated records live as native Work data outside `history.sqlite`; snapshot
+  payloads are content-addressed, SHA-256 verified, atomically written and
+  survive history deletion.
+- Only explicitly `show_in_process` records export; raw history is never
+  exported.
+- Retained alternatives remain readable even if their live group is deleted.
+
+## Behavior test
+
+`tests/canvas_contract_test.cpp` (ctest `canvas-contract`) covers schema
+migration/golden fixtures, actual-byte source verification, exact anchor
+resolution and export blocking, consistent source binding, frame/scene route
+policy, curated survival and reader incompleteness. UI interaction smoke tests
+stay separate in `tests/regression_test.cpp`.

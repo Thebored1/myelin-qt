@@ -1,0 +1,385 @@
+// Behavioral Canvas contract tests (schema migration, source/evidence identity,
+// route policy, curation survival, reader completeness). UI layout smoke tests
+// remain separate in regression_test.cpp.
+#include "anchor.h"
+#include "canvascuration.h"
+#include "canvasmigrations.h"
+#include "canvasroute.h"
+#include "canvasstore.h"
+#include "canvasvalidation.h"
+#include "canvaswidget.h"
+#include "exporter.h"
+#include "historystore.h"
+#include "sourceidentitybinder.h"
+
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <cstdio>
+
+static int failures = 0;
+static void check(bool ok, const char *what)
+{
+    if (!ok) { std::printf("FAIL: %s\n", what); ++failures; }
+}
+static bool near(qreal a, qreal b, qreal eps = 0.05) { return qAbs(a - b) <= eps; }
+static void settle(int ms = 40)
+{
+    QElapsedTimer t; t.start();
+    while (t.elapsed() < ms) {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+}
+static QByteArray readFile(const QString &path)
+{
+    QFile f(path); if (!f.open(QIODevice::ReadOnly)) return {}; return f.readAll();
+}
+
+int main(int argc, char **argv)
+{
+    QTemporaryDir sandbox;
+    qputenv("XDG_DATA_HOME", sandbox.filePath(QStringLiteral("data")).toUtf8());
+    qputenv("XDG_CONFIG_HOME", sandbox.filePath(QStringLiteral("config")).toUtf8());
+    qputenv("HOME", sandbox.filePath(QStringLiteral("home")).toUtf8());
+    QApplication app(argc, argv);
+    QCoreApplication::setApplicationName(QStringLiteral("Myelin Notes"));
+    QCoreApplication::setOrganizationName(QStringLiteral("Myelin"));
+
+    // 1. Schema versioning + pure migration + golden legacy fixture.
+    {
+        QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
+                      QStringLiteral("/tests/fixtures/canvas_v1_legacy.json"));
+        check(fixture.open(QIODevice::ReadOnly), "legacy fixture opens");
+        const QJsonObject raw = QJsonDocument::fromJson(fixture.readAll()).object();
+        QJsonObject migrated = raw;
+        QString error;
+        check(CanvasMigrations::migrateAndValidate(migrated, &error),
+              "legacy v1 fixture migrates and validates");
+        check(migrated.value(QStringLiteral("schema_version")).toInt()
+                  == CanvasMigrations::kCurrentSchemaVersion,
+              "migration sets current schema version");
+        const QJsonObject src = migrated.value(QStringLiteral("objects")).toArray()
+                                    .at(1).toObject();
+        check(src.value(QStringLiteral("source_revision")).toString()
+                  == QString(64, QLatin1Char('a'))
+                  && src.value(QStringLiteral("source_id")).toString()
+                         == QStringLiteral("sha256:") + QString(64, QLatin1Char('a')),
+              "migration derives source revision and deterministic library identity");
+        const QJsonObject view = migrated.value(QStringLiteral("views")).toArray()
+                                     .at(0).toObject();
+        check(!view.contains(QStringLiteral("stale"))
+                  && !view.contains(QStringLiteral("stale_reason"))
+                  && !view.contains(QStringLiteral("frame_broken")),
+              "migration strips derived persisted route diagnostics");
+        const CanvasWork parsed = CanvasWork::fromJson(raw);
+        check(!parsed.id.isEmpty() && parsed.schemaVersion == CanvasMigrations::kCurrentSchemaVersion
+                  && parsed.objects.size() == 2,
+              "CanvasWork::fromJson migrates legacy fixture");
+        QJsonObject future = raw;
+        future.insert(QStringLiteral("schema_version"), 99);
+        error.clear();
+        check(!CanvasMigrations::migrateAndValidate(future, &error)
+                  && error.contains(QStringLiteral("newer")),
+              "future schema version is rejected");
+    }
+
+    // Shared text Source used by verification/evidence tests.
+    const QString sourcePath = sandbox.filePath(QStringLiteral("evidence.txt"));
+    {
+        QFile f(sourcePath);
+        f.open(QIODevice::WriteOnly);
+        f.write("Alpha establish Beta.\n");
+        f.close();
+    }
+    const QByteArray sourceSha = AnchorResolver::fileSha256(sourcePath);
+    const QString sourceHex = QString::fromLatin1(sourceSha.toHex());
+
+    // 2. Actual-byte Source verification (preserved size+mtime still fails).
+    {
+        CanvasObject source;
+        source.id = QStringLiteral("src");
+        source.kind = QStringLiteral("source");
+        source.sourcePath = sourcePath;
+        source.sourceSha256 = sourceSha;
+        source.sourceRevision = sourceHex;
+        source.sourceId = QStringLiteral("10.1234/contract");
+        CanvasWork work;
+        work.id = QStringLiteral("verify");
+        work.objects = {source};
+        work.sources = {sourcePath};
+        work.sourceHashes.insert(sourcePath, sourceSha);
+        QStringList errors;
+        check(CanvasValidation::verifyWorkSources(work, &errors) && errors.isEmpty(),
+              "unchanged Source bytes verify");
+        const QDateTime originalMtime = QFileInfo(sourcePath).lastModified();
+        QFile::setPermissions(sourcePath, QFile::permissions(sourcePath) | QFileDevice::WriteOwner);
+        QByteArray bytes = readFile(sourcePath);
+        bytes[0] = bytes[0] == 'A' ? 'B' : 'A';
+        QFile f(sourcePath);
+        f.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        f.write(bytes);
+        f.close();
+        QFile t(sourcePath); t.open(QIODevice::ReadWrite);
+        t.setFileTime(originalMtime, QFileDevice::FileModificationTime);
+        t.close();
+        errors.clear();
+        check(!CanvasValidation::verifyWorkSources(work, &errors)
+                  && errors.join(QStringLiteral(" ")).contains(QStringLiteral("changed")),
+              "replaced bytes fail verification despite unchanged size/mtime");
+        QFile restore(sourcePath);
+        restore.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        restore.write("Alpha establish Beta.\n");
+        restore.close();
+        t.open(QIODevice::ReadWrite);
+        t.setFileTime(originalMtime, QFileDevice::FileModificationTime);
+        t.close();
+    }
+
+    // 3. Exact anchor resolution, corrupt offsets rejected, resolved export.
+    {
+        CanvasObject claim;
+        claim.id = QStringLiteral("claim"); claim.kind = QStringLiteral("text");
+        claim.x = 20; claim.y = 20; claim.w = 240; claim.h = 60; claim.text = QStringLiteral("Claim");
+        CanvasObject source;
+        source.id = QStringLiteral("src"); source.kind = QStringLiteral("source");
+        source.sourcePath = sourcePath; source.sourceSha256 = sourceSha;
+        source.sourceRevision = sourceHex; source.sourceId = QStringLiteral("10.1234/contract");
+        source.x = 500; source.y = 20; source.w = 180; source.h = 120;
+        CanvasWork work;
+        work.id = QStringLiteral("anchor-contract");
+        work.objects = {claim, source};
+        work.sources = {sourcePath};
+        work.sourceHashes.insert(sourcePath, sourceSha);
+        CanvasLink link;
+        link.id = QStringLiteral("l-anchor");
+        link.fromId = claim.id; link.toId = source.id; link.label = QStringLiteral("quote");
+        link.evidenceKind = QStringLiteral("anchor");
+        link.evidenceNoteId = QStringLiteral("note");
+        link.evidenceAnchorId = QStringLiteral("anchor");
+        link.evidenceSourceId = source.sourceId;
+        link.evidenceRevision = sourceHex;
+        link.evidencePage = 0;
+        work.links = {link};
+        Anchor anchor;
+        anchor.id = QStringLiteral("anchor");
+        anchor.text = QStringLiteral("establish");
+        anchor.sourceSha256 = sourceSha;
+        anchor.page = 0; anchor.start = 6; anchor.end = 15;
+        CanvasValidation::AnchorLookup lookup =
+            [&anchor](const QString &noteId, const QString &id, Anchor *out) {
+                if (noteId != QLatin1String("note") || id != QLatin1String("anchor")) return false;
+                if (out) *out = anchor;
+                return true;
+            };
+        const CanvasValidation::EvidenceResult ok =
+            CanvasValidation::verifyEvidence(work, link, lookup);
+        check(ok.ok && ok.verified && ok.start == 6 && ok.end == 15
+                  && ok.quote == QStringLiteral("establish"),
+              "anchor evidence resolves exact characters at recorded offsets");
+        Anchor corrupt = anchor;
+        corrupt.start = 5; corrupt.end = 14;
+        const CanvasValidation::AnchorLookup badLookup =
+            [&corrupt](const QString &, const QString &, Anchor *out) {
+                if (out) *out = corrupt;
+                return true;
+            };
+        check(!CanvasValidation::verifyEvidence(work, link, badLookup).ok,
+              "corrupt anchor offsets rejected despite hash and lookup match");
+        const QString out = sandbox.filePath(QStringLiteral("anchor-export"));
+        QDir().mkpath(out);
+        QString exportError;
+        check(!exportCanvas(work, sandbox.filePath(QStringLiteral("c")),
+                            sandbox.filePath(QStringLiteral("cur")), out,
+                            &exportError, {}),
+              "anchor evidence blocks export without note resolver");
+        check(exportCanvas(work, sandbox.filePath(QStringLiteral("c")),
+                           sandbox.filePath(QStringLiteral("cur")), out,
+                           &exportError, lookup),
+              "verified anchor evidence exports");
+        QFile wf(out + QStringLiteral("/work.json")); wf.open(QIODevice::ReadOnly);
+        const QJsonObject exported = QJsonDocument::fromJson(wf.readAll()).object();
+        const QJsonObject l = exported.value(QStringLiteral("work")).toObject()
+            .value(QStringLiteral("links")).toArray().first().toObject();
+        const QJsonObject resolved = l.value(QStringLiteral("evidence_resolved")).toObject();
+        check(l.value(QStringLiteral("evidence_verified")).toBool()
+                  && resolved.value(QStringLiteral("start")).toInt() == 6
+                  && resolved.value(QStringLiteral("end")).toInt() == 15
+                  && resolved.value(QStringLiteral("text")).toString() == QStringLiteral("establish"),
+              "export carries resolved exact anchor locator");
+    }
+
+    // 4. Source identity binding and revision dedup.
+    {
+        const QString ext = sandbox.filePath(QStringLiteral("binder-source.txt"));
+        QFile f(ext); f.open(QIODevice::WriteOnly); f.write("same revision\n"); f.close();
+        CanvasStore store;
+        CanvasWork a = store.createCanvas();
+        const QString copyA = store.importSource(a.id, ext);
+        const QString copyA2 = store.importSource(a.id, ext);
+        check(!copyA.isEmpty() && copyA == copyA2,
+              "identical revisions dedupe to one private copy in a canvas");
+        const QByteArray sha = AnchorResolver::fileSha256(copyA);
+        const QString fallback = store.sourceLibraryId(sha);
+        check(fallback == QStringLiteral("sha256:") + QString::fromLatin1(sha.toHex()),
+              "unknown local Source gets deterministic content-addressed library id");
+        SourceInfo known;
+        known.kind = QStringLiteral("doi");
+        known.id = QStringLiteral("10.5555/known");
+        const QVector<SourceIdentityBinder::KnownSource> knowns{{copyA, known}};
+        const SourceIdentityBinder::Binding bound =
+            SourceIdentityBinder::bindSource(copyA2, knowns, QString());
+        check(bound.info.id == known.id && bound.info.kind == known.kind
+                  && bound.sha256 == sha && bound.revision == QString::fromLatin1(sha.toHex()),
+              "SourceIdentityBinder binds private copy to existing SourceInfo.id");
+        check(store.sourceLibraryId(sha, known.id) == known.id
+                  && store.sourceLibraryId(sha) == known.id,
+              "bound library identity persists for the revision hash");
+    }
+
+    // 5. Route policy: broken frame blocks export; scene change retains camera
+    // and requires acknowledgement.
+    {
+        CanvasWork work;
+        work.id = QStringLiteral("route-contract");
+        CanvasObject shape;
+        shape.id = QStringLiteral("shape"); shape.kind = QStringLiteral("shape");
+        shape.shape = QStringLiteral("rect"); shape.x = 100; shape.y = 100;
+        shape.w = 200; shape.h = 140; shape.fill = QStringLiteral("#112233");
+        work.objects = {shape};
+        CanvasView view;
+        view.id = QStringLiteral("v"); view.name = QStringLiteral("View");
+        view.frame = QRectF(0, 0, 1080, 2000); view.fit = QStringLiteral("frame");
+        view.centerX = 540; view.centerY = 1000; view.zoom = 1.0;
+        view.targetIds = {shape.id};
+        view.frameSignature = CanvasRoute::frameSignature(work, view);
+        view.sceneSignature = CanvasRoute::contentSignature(work, view);
+        work.views = {view};
+        CanvasRoute::Status status = CanvasRoute::evaluate(work, view);
+        check(!status.frameBroken && !status.sceneChanged && !status.stale(),
+              "untouched route view is clean");
+        const CanvasRoute::Camera cam1 = CanvasRoute::effectiveCamera(view, QSize(900, 600));
+        const CanvasRoute::Camera cam2 = CanvasRoute::effectiveCamera(view, QSize(600, 900));
+        check(cam1.center == cam2.center && cam1.zoom != cam2.zoom,
+              "effective camera fits intended frame across aspect ratios");
+
+        CanvasWork moved = work;
+        moved.objects[0].x = 220;
+        status = CanvasRoute::evaluate(moved, moved.views.first());
+        check(status.frameBroken && !status.sceneChanged,
+              "moving a target marks a broken frame, not just scene content");
+        const QString out = sandbox.filePath(QStringLiteral("route-export"));
+        QDir().mkpath(out);
+        QString err;
+        check(!exportCanvas(moved, sandbox.filePath(QStringLiteral("c")),
+                            sandbox.filePath(QStringLiteral("cur")), out, &err)
+                  && err.contains(QStringLiteral("stale")),
+              "broken frame blocks export until reframed");
+
+        CanvasWork recolored = work;
+        recolored.objects[0].fill = QStringLiteral("#ff5500");
+        status = CanvasRoute::evaluate(recolored, recolored.views.first());
+        check(!status.frameBroken && status.sceneChanged,
+              "content change marks scene changed while retaining frame");
+        err.clear();
+        check(!exportCanvas(recolored, sandbox.filePath(QStringLiteral("c")),
+                            sandbox.filePath(QStringLiteral("cur")), out, &err)
+                  && err.contains(QStringLiteral("acknowledgement")),
+              "unacknowledged scene change blocks export");
+        recolored.views[0].sceneSignature =
+            CanvasRoute::contentSignature(recolored, recolored.views.first());
+        status = CanvasRoute::evaluate(recolored, recolored.views.first());
+        check(!status.stale()
+                  && CanvasRoute::effectiveCamera(recolored.views.first(), QSize(900, 600)).center
+                         == CanvasRoute::effectiveCamera(work.views.first(), QSize(900, 600)).center,
+              "acknowledging scene change keeps camera and clears warning");
+        check(exportCanvas(recolored, sandbox.filePath(QStringLiteral("c")),
+                           sandbox.filePath(QStringLiteral("cur")), out, &err),
+              "acknowledged scene change exports");
+    }
+
+    // 6. Curated snapshot survives deleting all undo history.
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        work.title = QStringLiteral("Curated contract");
+        check(store.save(work), "curated canvas saves");
+        CanvasWidget widget;
+        widget.resize(800, 600); widget.show(); settle(20);
+        widget.setCanvasStore(&store);
+        widget.setCanvas(work);
+        QString error;
+        check(widget.captureStage(QStringLiteral("Retained stage"),
+                                  QStringLiteral("process"),
+                                  QStringLiteral("Decision text"),
+                                  true, {}, &error),
+              "stage captured");
+        const CanvasStage stage = widget.canvas().stages.first();
+        const QByteArray before = store.readCuratedSnapshot(work.id, stage.snapshot);
+        HistoryStore history(sandbox.filePath(QStringLiteral("contract-history.sqlite")));
+        check(history.open(), "history opens");
+        history.record(QStringLiteral("canvas"), work.id, QByteArrayLiteral("{}"),
+                       QStringLiteral("Initial"));
+        history.deleteAll();
+        const QByteArray after = store.readCuratedSnapshot(work.id, stage.snapshot);
+        QStringList errors;
+        check(!before.isEmpty() && before == after
+                  && CanvasValidation::verifyCuratedSnapshot(after, QStringLiteral("stage"),
+                                                             {}, &errors) && errors.isEmpty(),
+              "curated stage survives history deletion and validates as native snapshot");
+    }
+
+    // 7. Reader completeness: missing bundled Source asset surfaces an explicit
+    // Incomplete publication banner (executed with Node when available).
+    {
+        const QString img = sandbox.filePath(QStringLiteral("reader-source.png"));
+        QImage im(40, 30, QImage::Format_RGB32); im.fill(QColor(40, 120, 180));
+        check(im.save(img), "reader source png writes");
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        const QString copy = store.importSource(work.id, img);
+        CanvasObject src;
+        src.id = QStringLiteral("src"); src.kind = QStringLiteral("source");
+        src.sourcePath = copy;
+        check(store.save(work), "reader canvas saves");
+        CanvasWidget widget;
+        widget.resize(800, 600); widget.show(); settle(20);
+        widget.setCanvasStore(&store); widget.setCanvas(work);
+        check(widget.addSourceObject(copy), "reader source object added");
+        check(store.save(widget.canvas()), "reader source canvas saves");
+        const QString out = sandbox.filePath(QStringLiteral("reader-export"));
+        QDir().mkpath(out);
+        QString error;
+        check(exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                           store.curatedDirectory(work.id), out, &error),
+              "reader export succeeds");
+        QFile::remove(out + QStringLiteral("/sources/reader-source.png"));
+        QDir(out + QStringLiteral("/sources")).removeRecursively();
+        const QString node = QStandardPaths::findExecutable(QStringLiteral("node"));
+        if (!node.isEmpty()) {
+            QProcess process;
+            process.start(node, {QStringLiteral(MYELIN_SOURCE_DIR) +
+                                     QStringLiteral("/tests/canvas_reader_missing_asset.js"),
+                                 out,
+                                 QStringLiteral(MYELIN_SOURCE_DIR) +
+                                     QStringLiteral("/resources/canvas_reader.js")});
+            check(process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit
+                      && process.exitCode() == 0,
+                  "web reader shows Incomplete publication for missing source asset");
+        }
+    }
+
+    std::printf("%s (%d failures)\n",
+                failures ? "canvas contract tests FAILED" : "canvas contract tests ok", failures);
+    return failures ? 1 : 0;
+}
