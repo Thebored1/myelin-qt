@@ -45,6 +45,11 @@ qt_add_library(myelin-core STATIC
     src/mainwindow_ui.cpp
     src/mainwindow_worklist.cpp
     src/mainwindow_history.cpp
+    src/mainwindow_canvasmenus.cpp
+    src/mainwindow_library.cpp
+    src/pinchzoom.h
+    src/sourcelibrary.h
+    src/sourcelibrary.cpp
     src/anchor.h
     src/anchor.cpp
     src/markdowneditor.h
@@ -237,7 +242,9 @@ if(MYELIN_BUILD_BENCH)
     add_test(NAME selection COMMAND selection-test)
 
     qt_add_executable(regression-test tests/regression_test.cpp)
-    target_link_libraries(regression-test PRIVATE myelin-core)
+    target_link_libraries(regression-test PRIVATE myelin-core Qt6::Test)
+    target_compile_definitions(regression-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME regression COMMAND regression-test)
 
     qt_add_executable(fundamentals-test tests/fundamentals_test.cpp)

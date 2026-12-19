@@ -279,6 +279,11 @@ bool CanvasWidget::promoteAlternative(const QString &id, QString *error)
     if (raw.isEmpty()) return false;
     CanvasCuration::AlternativePayload payload;
     if (!CanvasCuration::parseAlternativeSnapshot(raw, &payload, error)) return false;
+    QStringList sourceProblems;
+    if (!CanvasCuration::verifyPayloadSources(payload, &sourceProblems)) {
+        if (error) *error = sourceProblems.join(QStringLiteral("; "));
+        return false;
+    }
 
     const CanvasGroup liveGroup = m_canvas.groups.at(groupIndex);
     QSet<QString> oldGroupIds;
@@ -327,6 +332,7 @@ bool CanvasWidget::promoteAlternative(const QString &id, QString *error)
         if (objectIdMap.contains(object.id)) object.id = objectIdMap.value(object.id);
         object.x += origin.x();
         object.y += origin.y();
+        clampObjectToSheet(object);
         promotedObjects.append(object);
     }
     QVector<CanvasLink> promotedLinks;
@@ -360,8 +366,14 @@ bool CanvasWidget::promoteAlternative(const QString &id, QString *error)
 
     for (const CanvasObject &object : promotedObjects) {
         m_canvas.objects.append(object);
-        if (!object.sourcePath.isEmpty() && !m_canvas.sources.contains(object.sourcePath)) {
-            m_canvas.sources.append(object.sourcePath);
+        if (!object.sourcePath.isEmpty()) {
+            if (!m_canvas.sources.contains(object.sourcePath)) {
+                m_canvas.sources.append(object.sourcePath);
+            }
+            if (object.sourceSha256.size() == 32
+                && !m_canvas.sourceHashes.contains(object.sourcePath)) {
+                m_canvas.sourceHashes.insert(object.sourcePath, object.sourceSha256);
+            }
         }
     }
     for (const CanvasLink &link : promotedLinks) m_canvas.links.append(link);

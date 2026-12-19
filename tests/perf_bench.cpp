@@ -25,6 +25,7 @@
 #include "searchpalette.h"
 #include "sourcepane.h"
 #include "sourcedock.h"
+#include "sourcelibrary.h"
 #include "sourcemark.h"
 #include "theme.h"
 
@@ -34,6 +35,8 @@
 #include <QLineF>
 #include <QListWidget>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QPainter>
 #include <QPdfDocument>
 #include <QPdfPageNavigator>
@@ -97,6 +100,14 @@ double medianMs(int runs, const std::function<void()> &work)
 }
 
 struct Result { const char *name; double ms; double budget; };
+
+// One touchpad pinch event (scale delta `value`) at `at` in `target`.
+void sendPinch(QWidget *target, const QPointF &at, qreal value)
+{
+    QNativeGestureEvent pinch(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(), 2,
+                              at, at, target->mapToGlobal(at), value, QPointF());
+    QApplication::sendEvent(target, &pinch);
+}
 
 } // namespace
 
@@ -469,6 +480,24 @@ int main(int argc, char **argv)
         table.setRows(rows);
         table.show();
         QApplication::processEvents();
+        // Every Home rebuild (incl. search keystrokes) collects source uses
+        // and compares the library signature; hashing happens on a worker.
+        {
+            QVector<SourceLibrary::Use> uses;
+            for (int i = 0; i < 1000; ++i) {
+                uses.append({QStringLiteral("/home/user/.local/share/Myelin/notes/%1/source-%2.pdf")
+                                 .arg(i % 300).arg(i),
+                             QStringLiteral("work-%1").arg(i % 300),
+                             QStringLiteral("Work item %1").arg(i % 300),
+                             SourceLibrary::WorkKind::Note, QStringLiteral("Paper title %1").arg(i)});
+            }
+            QByteArray last;
+            results.append({"source library change check (1k uses)", medianMs(30, [&] {
+                QVector<SourceLibrary::Use> copy = uses; // collection cost
+                const QByteArray signature = SourceLibrary::signature(copy);
+                if (signature != last) last = signature;
+            }), 2});
+        }
         results.append({"Home table paint (1k rows)", medianMs(30, [&] {
             table.viewport()->repaint();
         }), 6});
@@ -542,6 +571,22 @@ int main(int argc, char **argv)
             QApplication::processEvents();
         }), 10});
         QTest::mouseRelease(viewport, Qt::LeftButton, {}, word);
+    }
+
+    // 4c. Touchpad pinch on the PDF: one gesture event re-zooms and repaints
+    //     (pinches arrive at input rate, like mouse moves). Zoom is restored
+    //     afterwards so later PDF metrics see the same layout.
+    {
+        const QPdfView::ZoomMode mode = pdfView->zoomMode();
+        const qreal factor = pdfView->zoomFactor();
+        int pinchStep = 0;
+        results.append({"PDF pinch step + paint", medianMs(30, [&] {
+            sendPinch(viewport, QPointF(200, 200), (++pinchStep % 2) ? 0.04 : -0.04);
+            viewport->repaint();
+        }), 10});
+        pdfView->setZoomMode(mode);
+        pdfView->setZoomFactor(factor);
+        QApplication::processEvents();
     }
 
     // 5a. Pinned-quote marks are rebuilt on every note keystroke that touches
@@ -727,6 +772,17 @@ int main(int argc, char **argv)
             liquid.resize(width, 760);
             liquid.viewport()->repaint();
         }), 16});
+        {
+            // Pinch re-measures the column like a resize; same budget.
+            const qreal zoom = liquid.zoom();
+            int pinchStep = 0;
+            results.append({"liquid pinch step + paint", medianMs(20, [&] {
+                sendPinch(liquid.viewport(), QPointF(200, 200),
+                          (++pinchStep % 2) ? 0.04 : -0.04);
+                liquid.viewport()->repaint();
+            }), 16});
+            liquid.setZoom(zoom);
+        }
         int scrollStep = 0;
         results.append({"liquid scroll + paint", medianMs(40, [&] {
             QScrollBar *bar = liquid.verticalScrollBar();
@@ -859,6 +915,14 @@ int main(int argc, char **argv)
         results.append({"canvas paint (500 objects)", medianMs(30, [&] {
             canvas.repaint();
         }), 6});
+        {
+            // Touchpad pinch: O(1) camera update + one paint per gesture event.
+            int pinchStep = 0;
+            results.append({"canvas pinch step + paint", medianMs(30, [&] {
+                sendPinch(&canvas, QPointF(450, 350), (++pinchStep % 2) ? 0.04 : -0.04);
+                canvas.repaint();
+            }), 6});
+        }
 
         canvas.setMode(CanvasWidget::Mode::Read);
         canvas.goToView(0, false);

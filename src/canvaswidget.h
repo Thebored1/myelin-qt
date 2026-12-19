@@ -104,6 +104,12 @@ public:
     void addView();
     void removeView(int index);
     void moveView(int from, int to);
+    bool renameView(int index, const QString &name);
+    bool reframeView(int index); // record the current camera into an existing view
+    // Effective zoom for the current viewport (viewport-aspect fit for views
+    // authored with an intended frame; legacy views keep their stored zoom).
+    qreal effectiveViewZoom(const CanvasView &view) const;
+    int currentRouteView() const; // nearest view on the route, -1 without views
     const QVector<CanvasView> &views() const { return m_canvas.views; }
     void goToView(int index, bool animate = true);
     void overview();
@@ -120,6 +126,9 @@ public:
     QPointF worldToViewport(const QPointF &world) const;
     QPointF viewportToWorld(const QPointF &view) const;
     void fitWorldRect(const QRectF &worldRect);
+    // Multiply the zoom, keeping the world point under `cursor` fixed
+    // (Ctrl+wheel and pinch).
+    void zoomAround(const QPointF &cursor, qreal factor);
 
 signals:
     void edited();
@@ -127,11 +136,15 @@ signals:
     void selectionChanged();
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
     void exploringChanged(bool exploring);
+    // Emitted only when the nearest route view changes (not per scroll step).
+    void routeViewChanged(int index);
+    void editRequested(); // Edit-mode double-click on a non-source object
     void statusMessage(const QString &message);
     void historyChanged();
     void historyRestored();
 
 protected:
+    bool event(QEvent *event) override; // touchpad pinch (native zoom gesture)
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
@@ -175,6 +188,11 @@ private:
     void unindexObject(int index, const QRectF &bounds);
     void indexObject(int index, const QRectF &bounds);
     void recomputeContentHeight();
+    QString computeViewSignature(const CanvasView &view);
+    void populateViewIntent(CanvasView &view);
+    QRectF currentVisibleWorldRect() const;
+    void refreshViewStaleness();
+    QPointF viewCenter(const CanvasView &view) const;
     int hitTestObject(const QPointF &worldPoint);
     QVector<int> visibleObjects(const QRectF &worldRect);
 
@@ -211,7 +229,11 @@ private:
     };
     HistoryEntry currentHistoryEntry() const;
     void pushHistoryState(const HistoryEntry &entry);
-    void pushUndoSnapshot(const QString &summary = QStringLiteral("Canvas edit"));
+    // Discrete commands never coalesce, even when they share a label. Only
+    // continuous gestures (drag move/resize) pass coalesce=true.
+    void pushUndoSnapshot(const QString &summary = QStringLiteral("Canvas edit"),
+                          bool coalesce = false);
+    void clampObjectToSheet(CanvasObject &object) const;
     void restoreHistoryEntry(const HistoryEntry &entry);
     void restoreFromCanvasBytes(const QByteArray &bytes);
     void flushPendingHistory();
@@ -284,7 +306,9 @@ private:
     QString m_pressFocusId;
 
     // Reading route.
+    void notifyRouteView();
     qreal m_routePos = 0;
+    int m_lastRouteView = -1;
     bool m_exploring = false;
     QString m_focusedLinkObject; // Read-mode evidence reveal
 

@@ -1,5 +1,7 @@
 #include "canvaswidget.h"
 
+#include "anchor.h"
+
 #include "theme.h"
 
 #include <QFileInfo>
@@ -137,6 +139,7 @@ void CanvasWidget::addTextObject()
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - 40);
     object.y = qMax<qreal>(0, center.y() - 60);
     object.h = 80;
+    clampObjectToSheet(object);
     pushUndoSnapshot(QStringLiteral("Add text"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
@@ -161,6 +164,7 @@ void CanvasWidget::addLabelObject()
     object.h = 44;
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
+    clampObjectToSheet(object);
     pushUndoSnapshot(QStringLiteral("Add label"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
@@ -208,6 +212,7 @@ void CanvasWidget::addShapeObject(const QString &shape)
     }
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
+    clampObjectToSheet(object);
     pushUndoSnapshot(QStringLiteral("Add shape"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
@@ -231,6 +236,7 @@ void CanvasWidget::addVisualObject(const QString &visualKind)
     const QPointF center = viewportToWorld(QPointF(width() / 2.0, height() / 2.0));
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - object.w - 20);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
+    clampObjectToSheet(object);
     pushUndoSnapshot(QStringLiteral("Add visual"));
     m_canvas.objects.append(object);
     const int index = m_canvas.objects.size() - 1;
@@ -252,6 +258,11 @@ bool CanvasWidget::addSourceObject(const QString &path)
     object.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     object.kind = QStringLiteral("source");
     object.sourcePath = path;
+    object.sourceSha256 = AnchorResolver::cachedFileSha256(path);
+    if (object.sourceSha256.size() != 32) {
+        emit statusMessage(tr("Could not compute the source identity."));
+        return false;
+    }
     object.page = 0;
     const QSizeF extent = sourceExtent(path, 0);
     const qreal aspect = extent.height() > 0 ? extent.width() / extent.height() : 1.0;
@@ -260,9 +271,11 @@ bool CanvasWidget::addSourceObject(const QString &path)
     const QPointF center = viewportToWorld(QPointF(width() / 2.0, height() / 2.0));
     object.x = qBound<qreal>(-200, center.x() - object.w / 2, CanvasWork::kWidth - 40);
     object.y = qMax<qreal>(0, center.y() - object.h / 2);
+    clampObjectToSheet(object);
     pushUndoSnapshot(QStringLiteral("Add source"));
     m_canvas.objects.append(object);
     if (!m_canvas.sources.contains(path)) m_canvas.sources.append(path);
+    m_canvas.sourceHashes.insert(path, object.sourceSha256);
     const int index = m_canvas.objects.size() - 1;
     m_objectIndexById.insert(object.id, index);
     indexObject(index, objectBounds(index));
@@ -337,6 +350,7 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
     next.id = id;
     next.w = qMax<qreal>(40, next.w);
     next.h = qMax<qreal>(30, next.h);
+    clampObjectToSheet(next);
     next.opacity = qBound<qreal>(0.0, next.opacity, 1.0);
     m_canvas.objects[index] = next;
     if (next.isTextLike()) ensureTextCache(next);

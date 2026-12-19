@@ -28,55 +28,6 @@ QFont mono(const QWidget *w, int px)
 }
 } // namespace
 
-// ---------------------------------------------------------------- WorkspaceCard
-
-WorkspaceCard::WorkspaceCard(QWidget *parent)
-    : QWidget(parent)
-{
-    setFixedHeight(52);
-}
-
-void WorkspaceCard::setSubtitle(const QString &subtitle)
-{
-    if (subtitle == m_subtitle) return;
-    m_subtitle = subtitle;
-    update();
-}
-
-void WorkspaceCard::paintEvent(QPaintEvent *)
-{
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(Theme::Surface);
-    p.drawRoundedRect(QRectF(rect()), Theme::RadiusCard, Theme::RadiusCard);
-    constexpr int inset = 10;
-    constexpr int tileSize = 30;
-    const QRectF tile(inset, (height() - tileSize) / 2.0, tileSize, tileSize);
-    p.setBrush(Theme::Text);
-    p.drawRoundedRect(tile, Theme::RadiusControl, Theme::RadiusControl);
-    p.setPen(Theme::Ink);
-    p.setFont(sized(this, 17));
-    p.drawText(tile, Qt::AlignCenter, QStringLiteral("✻"));
-
-    const QFont titleFont = mono(this, 13);
-    const QFont subtitleFont = sized(this, 11);
-    const QFontMetrics titleMetrics(titleFont);
-    const QFontMetrics subtitleMetrics(subtitleFont);
-    const int x = int(tile.right()) + inset;
-    const int blockHeight = titleMetrics.height() + subtitleMetrics.height() + 1;
-    const int top = (height() - blockHeight) / 2;
-    const int textWidth = width() - x - inset;
-    p.setPen(Theme::Text);
-    p.setFont(titleFont);
-    p.drawText(QRect(x, top, textWidth, titleMetrics.height()),
-               Qt::AlignLeft | Qt::AlignVCenter, tr("Myelin"));
-    p.setPen(Theme::TextMuted);
-    p.setFont(subtitleFont);
-    p.drawText(QRect(x, top + titleMetrics.height() + 1, textWidth, subtitleMetrics.height()),
-               Qt::AlignLeft | Qt::AlignVCenter, m_subtitle);
-}
-
 // ---------------------------------------------------------------- NavItem
 
 NavItem::NavItem(const QString &glyph, const QString &text, const QString &hint, QWidget *parent)

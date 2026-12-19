@@ -43,31 +43,125 @@ QString textValue(const QJsonValue &value)
     return {};
 }
 
-void drawWrapped(QPainter &painter, const QRectF &rect, int flags, const QString &text)
+QJsonArray colorJson(const QColor &color)
 {
-    if (text.isEmpty() || rect.isEmpty()) return;
-    painter.drawText(rect, flags | Qt::TextWordWrap, text);
+    return QJsonArray{color.red(), color.green(), color.blue(), color.alpha()};
 }
 
-void drawArrow(QPainter &painter, const QPointF &from, const QPointF &to, const QColor &color)
+QJsonArray pointJson(const QPointF &p)
 {
-    painter.setPen(QPen(color, 1.5));
-    painter.drawLine(from, to);
-    const QPointF d = to - from;
-    const qreal len = std::hypot(d.x(), d.y());
-    if (len < 0.1) return;
-    const QPointF u(d.x() / len, d.y() / len);
-    const QPointF n(-u.y(), u.x());
-    const qreal size = qMin<qreal>(10.0, len * 0.35);
-    const QPointF base = to - u * size;
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(color);
-    painter.drawPolygon(QPolygonF{to, base + n * (size * 0.45), base - n * (size * 0.45)});
+    return QJsonArray{p.x(), p.y()};
 }
+
+QColor colorFromJson(const QJsonValue &value)
+{
+    const QJsonArray a = value.toArray();
+    if (a.size() != 4) return {};
+    return QColor(qBound(0, a.at(0).toInt(), 255), qBound(0, a.at(1).toInt(), 255),
+                  qBound(0, a.at(2).toInt(), 255), qBound(0, a.at(3).toInt(), 255));
+}
+
+QPointF pointFromJson(const QJsonValue &value)
+{
+    const QJsonArray a = value.toArray();
+    return a.size() == 2 ? QPointF(a.at(0).toDouble(), a.at(1).toDouble()) : QPointF();
+}
+
+// Assign align/valign from Qt-like ints: 0 low/left, 1 center, 2 high/right.
+class DisplayBuilder
+{
+public:
+    QJsonArray items;
+
+    void addRect(const QRectF &r, const QColor &fill, const QColor &stroke = QColor(),
+                 qreal strokeWidth = 0, qreal radius = 0)
+    {
+        QJsonObject item{{QStringLiteral("type"), QStringLiteral("rect")},
+                         {QStringLiteral("x"), r.x()}, {QStringLiteral("y"), r.y()},
+                         {QStringLiteral("w"), r.width()}, {QStringLiteral("h"), r.height()}};
+        if (fill.alpha() > 0) item.insert(QStringLiteral("fill"), colorJson(fill));
+        if (stroke.alpha() > 0 && strokeWidth > 0) {
+            item.insert(QStringLiteral("stroke"), colorJson(stroke));
+            item.insert(QStringLiteral("stroke_width"), strokeWidth);
+        }
+        if (radius > 0) item.insert(QStringLiteral("radius"), radius);
+        items.append(item);
+    }
+
+    void addEllipse(const QPointF &center, qreal rx, qreal ry, const QColor &fill,
+                    const QColor &stroke = QColor(), qreal strokeWidth = 0)
+    {
+        QJsonObject item{{QStringLiteral("type"), QStringLiteral("ellipse")},
+                         {QStringLiteral("cx"), center.x()}, {QStringLiteral("cy"), center.y()},
+                         {QStringLiteral("rx"), rx}, {QStringLiteral("ry"), ry}};
+        if (fill.alpha() > 0) item.insert(QStringLiteral("fill"), colorJson(fill));
+        if (stroke.alpha() > 0 && strokeWidth > 0) {
+            item.insert(QStringLiteral("stroke"), colorJson(stroke));
+            item.insert(QStringLiteral("stroke_width"), strokeWidth);
+        }
+        items.append(item);
+    }
+
+    void addPolygon(const QPolygonF &polygon, const QColor &fill, const QColor &stroke = QColor(),
+                    qreal strokeWidth = 0)
+    {
+        QJsonArray points;
+        for (const QPointF &p : polygon) points.append(pointJson(p));
+        QJsonObject item{{QStringLiteral("type"), QStringLiteral("polygon")},
+                         {QStringLiteral("points"), points}};
+        if (fill.alpha() > 0) item.insert(QStringLiteral("fill"), colorJson(fill));
+        if (stroke.alpha() > 0 && strokeWidth > 0) {
+            item.insert(QStringLiteral("stroke"), colorJson(stroke));
+            item.insert(QStringLiteral("stroke_width"), strokeWidth);
+        }
+        items.append(item);
+    }
+
+    void addLine(const QPointF &from, const QPointF &to, const QColor &stroke, qreal width)
+    {
+        items.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("line")},
+                                 {QStringLiteral("x1"), from.x()},
+                                 {QStringLiteral("y1"), from.y()},
+                                 {QStringLiteral("x2"), to.x()},
+                                 {QStringLiteral("y2"), to.y()},
+                                 {QStringLiteral("stroke"), colorJson(stroke)},
+                                 {QStringLiteral("stroke_width"), width}});
+    }
+
+    void addArrow(const QPointF &from, const QPointF &to, const QColor &color)
+    {
+        items.append(QJsonObject{{QStringLiteral("type"), QStringLiteral("arrow")},
+                                 {QStringLiteral("x1"), from.x()},
+                                 {QStringLiteral("y1"), from.y()},
+                                 {QStringLiteral("x2"), to.x()},
+                                 {QStringLiteral("y2"), to.y()},
+                                 {QStringLiteral("color"), colorJson(color)}});
+    }
+
+    void addLabel(const QRectF &rect, const QString &text, qreal size, const QColor &color,
+                  bool bold = false, bool mono = false, int align = 1, int valign = 1,
+                  bool wrap = true)
+    {
+        if (text.isEmpty()) return;
+        items.append(QJsonObject{
+            {QStringLiteral("type"), QStringLiteral("label")},
+            {QStringLiteral("x"), rect.x()}, {QStringLiteral("y"), rect.y()},
+            {QStringLiteral("w"), rect.width()}, {QStringLiteral("h"), rect.height()},
+            {QStringLiteral("text"), text},
+            {QStringLiteral("size"), size},
+            {QStringLiteral("color"), colorJson(color)},
+            {QStringLiteral("bold"), bold},
+            {QStringLiteral("mono"), mono},
+            {QStringLiteral("align"), align},
+            {QStringLiteral("valign"), valign},
+            {QStringLiteral("wrap"), wrap},
+        });
+    }
+};
 
 // timeline: events along a horizontal axis; numeric "at" values are placed
 // proportionally, otherwise events are spread evenly in array order.
-void paintTimeline(QPainter &painter, const CanvasObject &object, const QRectF &r)
+void buildTimeline(DisplayBuilder &b, const CanvasObject &object, const QRectF &r)
 {
     const QJsonArray events = object.data.value(QStringLiteral("events")).toArray();
     const QColor accent = colorFrom(object.recipe.value(QStringLiteral("accent")).toString(),
@@ -79,12 +173,10 @@ void paintTimeline(QPainter &painter, const CanvasObject &object, const QRectF &
     if (area.width() <= 10 || area.height() <= 10) return;
 
     const qreal axisY = area.center().y();
-    painter.setPen(QPen(Theme::BorderHi, 2));
-    painter.drawLine(QPointF(area.left(), axisY), QPointF(area.right(), axisY));
+    b.addLine(QPointF(area.left(), axisY), QPointF(area.right(), axisY), Theme::BorderHi, 2);
     if (events.isEmpty()) {
-        painter.setFont(labelFont(12));
-        painter.setPen(muted);
-        painter.drawText(area, Qt::AlignCenter, QStringLiteral("Timeline — add events in data"));
+        b.addLabel(area, QStringLiteral("Timeline — add events in data"), 12, muted,
+                   false, false, 1, 1, true);
         return;
     }
 
@@ -106,14 +198,12 @@ void paintTimeline(QPainter &painter, const CanvasObject &object, const QRectF &
     }
     const QString axisLabel = object.recipe.value(QStringLiteral("axis")).toString();
     if (!axisLabel.isEmpty()) {
-        painter.setFont(labelFont(10, true));
-        painter.setPen(muted);
-        painter.drawText(QRectF(area.left(), r.bottom() - pad - 16, area.width(), 16),
-                         Qt::AlignLeft | Qt::AlignVCenter, axisLabel);
+        b.addLabel(QRectF(area.left(), r.bottom() - pad - 16, area.width(), 16), axisLabel,
+                   10, muted, false, true, 0, 1, false);
     }
 
     const qreal labelH = qMax<qreal>(26, (area.height() - 16) * 0.38);
-    painter.setFont(labelFont(qMin<qreal>(15, qMax<qreal>(9, r.height() / 14))));
+    const qreal eventFontSize = qMin<qreal>(15, qMax<qreal>(9, r.height() / 14));
     for (int i = 0; i < events.size(); ++i) {
         const QJsonObject event = events.at(i).toObject();
         qreal x = area.left() + (events.size() == 1 ? area.width() / 2
@@ -122,32 +212,25 @@ void paintTimeline(QPainter &painter, const CanvasObject &object, const QRectF &
             x = area.left() + area.width() * (numeric.at(i) - lo) / (hi - lo);
         }
         const bool above = (i % 2) == 0;
-        painter.setPen(QPen(accent, 2));
-        painter.setBrush(accent);
-        painter.drawEllipse(QPointF(x, axisY), 6, 6);
-        const QRectF textRect(x - qMin<qreal>(86, area.width() / 4), above
-                                  ? axisY - 14 - labelH : axisY + 14,
+        b.addEllipse(QPointF(x, axisY), 6, 6, accent);
+        const QRectF textRect(x - qMin<qreal>(86, area.width() / 4),
+                              above ? axisY - 14 - labelH : axisY + 14,
                               qMin<qreal>(172, area.width() / 2), labelH);
         const QString label = event.value(QStringLiteral("label")).toString(
             event.value(QStringLiteral("title")).toString());
-        painter.setPen(Theme::Text);
-        drawWrapped(painter, textRect, (above ? Qt::AlignBottom : Qt::AlignTop)
-                                           | Qt::AlignHCenter, label);
+        b.addLabel(textRect, label, eventFontSize, Theme::Text, false, false, 1,
+                   above ? 2 : 0, true);
         const QString atText = textValue(event.value(QStringLiteral("at")));
         if (!atText.isEmpty()) {
-            painter.setFont(labelFont(9, true));
-            painter.setPen(dim);
             const qreal y = above ? textRect.top() - 16 : textRect.bottom() + 2;
-            painter.drawText(QRectF(textRect.left(), y, textRect.width(), 16),
-                             Qt::AlignHCenter | Qt::AlignVCenter, atText);
-            painter.setFont(labelFont(qMin<qreal>(15, qMax<qreal>(9, r.height() / 14))));
+            b.addLabel(QRectF(textRect.left(), y, textRect.width(), 16), atText, 9, dim,
+                       false, true, 1, 1, false);
         }
     }
-    Q_UNUSED(muted);
 }
 
 // matrix: rows x columns table/heatmap with editable cell values.
-void paintMatrix(QPainter &painter, const CanvasObject &object, const QRectF &r)
+void buildMatrix(DisplayBuilder &b, const CanvasObject &object, const QRectF &r)
 {
     const QJsonArray rows = object.data.value(QStringLiteral("rows")).toArray();
     const QJsonArray columns = object.data.value(QStringLiteral("columns")).toArray();
@@ -158,16 +241,15 @@ void paintMatrix(QPainter &painter, const CanvasObject &object, const QRectF &r)
     const qreal pad = 10;
     const QRectF area = r.adjusted(pad, pad, -pad, -pad);
     if (area.width() < 20 || area.height() < 20 || columns.isEmpty() || rows.isEmpty()) {
-        painter.setFont(labelFont(12));
-        painter.setPen(Theme::TextMuted);
-        painter.drawText(area, Qt::AlignCenter, QStringLiteral("Matrix — add rows, columns and values"));
+        b.addLabel(area, QStringLiteral("Matrix — add rows, columns and values"), 12,
+                   Theme::TextMuted, false, false, 1, 1, true);
         return;
     }
     qreal leftW = 56;
-    painter.setFont(labelFont(qMin<qreal>(12, area.height() / (rows.size() + 3))));
-    const QFontMetricsF fm(painter.font());
+    const qreal rowFont = qMin<qreal>(12, area.height() / (rows.size() + 3));
+    const QFontMetricsF rowMetrics(labelFont(rowFont));
     for (const QJsonValue &row : rows) {
-        leftW = qMax(leftW, fm.horizontalAdvance(textValue(row)) + 12);
+        leftW = qMax(leftW, rowMetrics.horizontalAdvance(textValue(row)) + 12);
     }
     leftW = qMin(leftW, area.width() * 0.34);
     const qreal headerH = qMin<qreal>(28, area.height() * 0.22);
@@ -184,46 +266,39 @@ void paintMatrix(QPainter &painter, const CanvasObject &object, const QRectF &r)
     if (hi <= 0) hi = 1;
 
     for (int c = 0; c < columns.size(); ++c) {
-        painter.setFont(labelFont(qMin<qreal>(11, cellW / 5.2), true));
-        painter.setPen(Theme::TextDim);
-        painter.drawText(QRectF(grid.left() + c * cellW, area.top(), cellW, headerH),
-                         Qt::AlignCenter, textValue(columns.at(c)));
+        b.addLabel(QRectF(grid.left() + c * cellW, area.top(), cellW, headerH),
+                   textValue(columns.at(c)), qMin<qreal>(11, cellW / 5.2), Theme::TextDim,
+                   false, true, 1, 1, false);
     }
     for (int row = 0; row < rows.size(); ++row) {
-        painter.setFont(labelFont(qMin<qreal>(11, cellH / 2.4)));
-        painter.setPen(Theme::TextDim);
-        painter.drawText(QRectF(area.left(), grid.top() + row * cellH, leftW - 6, cellH),
-                         Qt::AlignRight | Qt::AlignVCenter, textValue(rows.at(row)));
+        b.addLabel(QRectF(area.left(), grid.top() + row * cellH, leftW - 6, cellH),
+                   textValue(rows.at(row)), qMin<qreal>(11, cellH / 2.4), Theme::TextDim,
+                   false, false, 2, 1, false);
         const QJsonArray rowValues = values.size() > row ? values.at(row).toArray() : QJsonArray();
         for (int col = 0; col < columns.size(); ++col) {
             const QRectF cell(grid.left() + col * cellW, grid.top() + row * cellH, cellW, cellH);
             const double value = col < rowValues.size() ? rowValues.at(col).toDouble() : 0;
             QColor fill = accent;
             fill.setAlpha(int(qBound<qreal>(0.08, 0.12 + 0.72 * std::abs(value) / hi, 0.86) * 255));
-            painter.fillRect(cell, fill);
-            painter.setPen(QPen(Theme::BorderHi, 1));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRect(cell);
+            b.addRect(cell, fill, Theme::BorderHi, 1);
             if (showValues && col < rowValues.size()) {
-                painter.setFont(labelFont(qMin<qreal>(11, qMin(cellW, cellH) / 2.4), true));
-                painter.setPen(Theme::Text);
-                painter.drawText(cell, Qt::AlignCenter, textValue(rowValues.at(col)));
+                b.addLabel(cell, textValue(rowValues.at(col)),
+                           qMin<qreal>(11, qMin(cellW, cellH) / 2.4), Theme::Text,
+                           false, true, 1, 1, false);
             }
         }
     }
 }
 
 // radar: axes around a circle, one polygon per series.
-void paintRadar(QPainter &painter, const CanvasObject &object, const QRectF &r)
+void buildRadar(DisplayBuilder &b, const CanvasObject &object, const QRectF &r)
 {
     const QJsonArray axes = object.data.value(QStringLiteral("axes")).toArray();
     const QJsonArray series = object.data.value(QStringLiteral("series")).toArray();
     const QRectF area = r.adjusted(32, 26, -32, -26);
     if (axes.size() < 3 || area.width() < 20 || area.height() < 20) {
-        painter.setFont(labelFont(12));
-        painter.setPen(Theme::TextMuted);
-        painter.drawText(r.adjusted(10, 10, -10, -10), Qt::AlignCenter,
-                         QStringLiteral("Radar — add axes and series"));
+        b.addLabel(r.adjusted(10, 10, -10, -10), QStringLiteral("Radar — add axes and series"),
+                   12, Theme::TextMuted, false, false, 1, 1, true);
         return;
     }
     const QPointF center = area.center();
@@ -243,21 +318,16 @@ void paintRadar(QPainter &painter, const CanvasObject &object, const QRectF &r)
         const qreal angle = -M_PI / 2 + 2 * M_PI * axis / count;
         return center + QPointF(std::cos(angle), std::sin(angle)) * radius * fraction;
     };
-    painter.setPen(QPen(Theme::Border, 1));
-    painter.setBrush(Qt::NoBrush);
     for (int ring = 1; ring <= 4; ++ring) {
         QPolygonF polygon;
         for (int i = 0; i < count; ++i) polygon << pointAt(i, ring / 4.0);
-        painter.drawPolygon(polygon);
+        b.addPolygon(polygon, QColor(), Theme::Border, 1);
     }
     for (int i = 0; i < count; ++i) {
-        painter.setPen(QPen(Theme::Border, 1));
-        painter.drawLine(center, pointAt(i, 1.0));
-        painter.setFont(labelFont(10));
-        painter.setPen(Theme::TextDim);
+        b.addLine(center, pointAt(i, 1.0), Theme::Border, 1);
         const QPointF labelPoint = center + (pointAt(i, 1.0) - center) * 1.13;
-        const QRectF labelRect(labelPoint.x() - 48, labelPoint.y() - 10, 96, 20);
-        painter.drawText(labelRect, Qt::AlignCenter, textValue(axes.at(i)));
+        b.addLabel(QRectF(labelPoint.x() - 48, labelPoint.y() - 10, 96, 20),
+                   textValue(axes.at(i)), 10, Theme::TextDim, false, false, 1, 1, false);
     }
     const QColor fallback[] = {Theme::AccentInk, Theme::Success, Theme::Warning, Theme::Danger};
     for (int s = 0; s < series.size(); ++s) {
@@ -274,28 +344,21 @@ void paintRadar(QPainter &painter, const CanvasObject &object, const QRectF &r)
         }
         QColor fill = color;
         fill.setAlpha(56);
-        painter.setPen(QPen(color, 2));
-        painter.setBrush(fill);
-        painter.drawPolygon(polygon);
-        painter.setBrush(color);
-        painter.setPen(Qt::NoPen);
-        for (const QPointF &p : polygon) painter.drawEllipse(p, 3, 3);
+        b.addPolygon(polygon, fill, color, 2);
+        for (const QPointF &p : polygon) b.addEllipse(p, 3, 3, color);
     }
-    Q_UNUSED(radius);
 }
 
 // relations: nodes at normalized positions (or a deterministic circle) and
 // directed edges with optional relation labels.
-void paintRelations(QPainter &painter, const CanvasObject &object, const QRectF &r)
+void buildRelations(DisplayBuilder &b, const CanvasObject &object, const QRectF &r)
 {
     const QJsonArray nodes = object.data.value(QStringLiteral("nodes")).toArray();
     const QJsonArray edges = object.data.value(QStringLiteral("edges")).toArray();
     const QRectF area = r.adjusted(14, 14, -14, -14);
     if (nodes.isEmpty() || area.width() < 20 || area.height() < 20) {
-        painter.setFont(labelFont(12));
-        painter.setPen(Theme::TextMuted);
-        painter.drawText(area, Qt::AlignCenter,
-                         QStringLiteral("Relations — add nodes and edges"));
+        b.addLabel(area, QStringLiteral("Relations — add nodes and edges"), 12,
+                   Theme::TextMuted, false, false, 1, 1, true);
         return;
     }
     QHash<QString, QPointF> positions;
@@ -320,48 +383,43 @@ void paintRelations(QPainter &painter, const CanvasObject &object, const QRectF 
                                        Theme::AccentInk);
     const QColor nodeFill = colorFrom(object.recipe.value(QStringLiteral("node_color")).toString(),
                                       Theme::VioletBg);
-    painter.setFont(labelFont(9, true));
     for (const QJsonValue &e : edges) {
         const QJsonObject edge = e.toObject();
         const QString from = edge.value(QStringLiteral("from")).toString();
         const QString to = edge.value(QStringLiteral("to")).toString();
         if (!positions.contains(from) || !positions.contains(to)) continue;
         const QPointF a = positions.value(from);
-        const QPointF b = positions.value(to);
-        drawArrow(painter, a, b, edgeColor);
+        const QPointF c = positions.value(to);
+        b.addArrow(a, c, edgeColor);
         const QString label = edge.value(QStringLiteral("label")).toString();
         if (!label.isEmpty()) {
-            const QPointF mid = (a + b) / 2;
-            painter.setPen(Theme::TextDim);
-            painter.drawText(QRectF(mid.x() - 44, mid.y() - 9, 88, 18),
-                             Qt::AlignCenter, label);
+            const QPointF mid = (a + c) / 2;
+            b.addLabel(QRectF(mid.x() - 44, mid.y() - 9, 88, 18), label, 9, Theme::TextDim,
+                       false, true, 1, 1, false);
         }
     }
-    painter.setFont(labelFont(11));
+    const QFont nodeFont = labelFont(11);
+    const QFontMetricsF fm(nodeFont);
     for (const QString &id : ids) {
         const QPointF p = positions.value(id);
         const QString label = labels.value(id);
-        const QFontMetricsF fm(painter.font());
         const qreal w = qBound<qreal>(42, fm.horizontalAdvance(label) + 20, 130);
         const QRectF box(p.x() - w / 2, p.y() - 13, w, 26);
-        painter.setPen(QPen(Theme::BorderHi, 1));
-        painter.setBrush(nodeFill);
-        painter.drawRoundedRect(box, 5, 5);
-        painter.setPen(Theme::Text);
-        painter.drawText(box.adjusted(4, 0, -4, 0), Qt::AlignCenter,
-                         fm.elidedText(label, Qt::ElideRight, int(w - 8)));
+        b.addRect(box, nodeFill, Theme::BorderHi, 1, 5);
+        b.addLabel(box.adjusted(4, 0, -4, 0),
+                   fm.elidedText(label, Qt::ElideRight, int(w - 8)), 11, Theme::Text,
+                   false, false, 1, 1, false);
     }
 }
 
-// map: normalized geographic polygons from data, colored by a numeric value.
-void paintMap(QPainter &painter, const CanvasObject &object, const QRectF &r)
+// map: normalized geographic polygons from data, coloured by a numeric value.
+void buildMap(DisplayBuilder &b, const CanvasObject &object, const QRectF &r)
 {
     const QJsonArray features = object.data.value(QStringLiteral("features")).toArray();
     const QRectF area = r.adjusted(10, 10, -10, -10);
     if (features.isEmpty() || area.width() < 20 || area.height() < 20) {
-        painter.setFont(labelFont(12));
-        painter.setPen(Theme::TextMuted);
-        painter.drawText(area, Qt::AlignCenter, QStringLiteral("Map — add polygon features"));
+        b.addLabel(area, QStringLiteral("Map — add polygon features"), 12, Theme::TextMuted,
+                   false, false, 1, 1, true);
         return;
     }
     QJsonArray bounds = object.data.value(QStringLiteral("bounds")).toArray();
@@ -411,8 +469,6 @@ void paintMap(QPainter &painter, const CanvasObject &object, const QRectF &r)
         }
         QColor fill = accent;
         fill.setAlpha(int(qBound<qreal>(0.16, 0.22 + 0.68 * fraction, 0.9) * 255));
-        painter.setPen(QPen(Theme::TextDim, 1));
-        painter.setBrush(fill);
         QPointF labelAt;
         bool haveLabelAt = false;
         for (const QJsonValue &pv : feature.value(QStringLiteral("polygons")).toArray()) {
@@ -420,24 +476,143 @@ void paintMap(QPainter &painter, const CanvasObject &object, const QRectF &r)
             if (ring.size() < 3) continue;
             QPolygonF polygon;
             for (const QJsonValue &pt : ring) polygon << mapPoint(pt);
-            painter.drawPolygon(polygon);
+            b.addPolygon(polygon, fill, Theme::TextDim, 1);
             const QPointF c = polygon.isEmpty() ? QPointF() : polygon.boundingRect().center();
             labelAt = haveLabelAt ? (labelAt + c) / 2 : c;
             haveLabelAt = true;
         }
         const QString name = feature.value(QStringLiteral("name")).toString();
         if (showLabels && haveLabelAt && !name.isEmpty()) {
-            painter.setFont(labelFont(10, true));
-            painter.setPen(Theme::Text);
-            painter.drawText(QRectF(labelAt.x() - 48, labelAt.y() - 9, 96, 18),
-                             Qt::AlignCenter, name);
+            b.addLabel(QRectF(labelAt.x() - 48, labelAt.y() - 9, 96, 18), name, 10,
+                       Theme::Text, false, true, 1, 1, false);
         }
     }
 }
 
+void buildDisplay(DisplayBuilder &b, const CanvasObject &object)
+{
+    const QRectF bounds = object.bounds();
+    if (object.kind != QLatin1String("visual") || bounds.width() <= 1 || bounds.height() <= 1) {
+        return;
+    }
+    if (object.visualKind == QLatin1String("timeline")) buildTimeline(b, object, bounds);
+    else if (object.visualKind == QLatin1String("matrix")) buildMatrix(b, object, bounds);
+    else if (object.visualKind == QLatin1String("radar")) buildRadar(b, object, bounds);
+    else if (object.visualKind == QLatin1String("relations")) buildRelations(b, object, bounds);
+    else if (object.visualKind == QLatin1String("map")) buildMap(b, object, bounds);
+    else {
+        b.addLabel(bounds, QStringLiteral("Visual — choose timeline, matrix, radar, map or relations"),
+                   12, Theme::TextMuted, false, false, 1, 1, true);
+    }
+}
+
+int labelAlignment(int align, int valign)
+{
+    int flags = 0;
+    flags |= align == 0 ? int(Qt::AlignLeft) : align == 2 ? int(Qt::AlignRight)
+                                                          : int(Qt::AlignHCenter);
+    flags |= valign == 0 ? int(Qt::AlignTop) : valign == 2 ? int(Qt::AlignBottom)
+                                                             : int(Qt::AlignVCenter);
+    return flags;
+}
+
 } // namespace
 
-bool CanvasVisuals::paint(QPainter &painter, const CanvasObject &object)
+namespace CanvasVisuals {
+
+QJsonObject display(const CanvasObject &object)
+{
+    DisplayBuilder builder;
+    buildDisplay(builder, object);
+    return QJsonObject{
+        {QStringLiteral("kind"), object.visualKind},
+        {QStringLiteral("items"), builder.items},
+    };
+}
+
+void paintDisplay(QPainter &painter, const QJsonObject &display)
+{
+    const QJsonArray items = display.value(QStringLiteral("items")).toArray();
+    for (const QJsonValue &value : items) {
+        const QJsonObject item = value.toObject();
+        const QString type = item.value(QStringLiteral("type")).toString();
+        const QColor fill = colorFromJson(item.value(QStringLiteral("fill")));
+        const QColor stroke = colorFromJson(item.value(QStringLiteral("stroke")));
+        const QColor color = colorFromJson(item.value(QStringLiteral("color")));
+        const qreal strokeWidth = item.value(QStringLiteral("stroke_width")).toDouble(1.0);
+        if (type == QLatin1String("rect")) {
+            const QRectF rect(item.value(QStringLiteral("x")).toDouble(),
+                              item.value(QStringLiteral("y")).toDouble(),
+                              item.value(QStringLiteral("w")).toDouble(),
+                              item.value(QStringLiteral("h")).toDouble());
+            const qreal radius = item.value(QStringLiteral("radius")).toDouble(0.0);
+            painter.setPen(stroke.alpha() > 0 ? QPen(stroke, strokeWidth) : QPen(Qt::NoPen));
+            painter.setBrush(fill.alpha() > 0 ? QBrush(fill) : QBrush(Qt::NoBrush));
+            if (radius > 0) painter.drawRoundedRect(rect, radius, radius);
+            else painter.drawRect(rect);
+        } else if (type == QLatin1String("ellipse")) {
+            const QPointF center(item.value(QStringLiteral("cx")).toDouble(),
+                                 item.value(QStringLiteral("cy")).toDouble());
+            const qreal rx = item.value(QStringLiteral("rx")).toDouble();
+            const qreal ry = item.value(QStringLiteral("ry")).toDouble();
+            painter.setPen(stroke.alpha() > 0 ? QPen(stroke, strokeWidth) : QPen(Qt::NoPen));
+            painter.setBrush(fill.alpha() > 0 ? QBrush(fill) : QBrush(Qt::NoBrush));
+            painter.drawEllipse(center, rx, ry);
+        } else if (type == QLatin1String("polygon")) {
+            QPolygonF polygon;
+            for (const QJsonValue &point : item.value(QStringLiteral("points")).toArray()) {
+                polygon << pointFromJson(point);
+            }
+            painter.setPen(stroke.alpha() > 0 ? QPen(stroke, strokeWidth) : QPen(Qt::NoPen));
+            painter.setBrush(fill.alpha() > 0 ? QBrush(fill) : QBrush(Qt::NoBrush));
+            painter.drawPolygon(polygon);
+        } else if (type == QLatin1String("line")) {
+            if (stroke.alpha() <= 0) continue;
+            const QPointF p1(item.value(QStringLiteral("x1")).toDouble(),
+                             item.value(QStringLiteral("y1")).toDouble());
+            const QPointF p2(item.value(QStringLiteral("x2")).toDouble(),
+                             item.value(QStringLiteral("y2")).toDouble());
+            painter.setPen(QPen(stroke, strokeWidth));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(p1, p2);
+        } else if (type == QLatin1String("arrow")) {
+            const QPointF from(item.value(QStringLiteral("x1")).toDouble(),
+                               item.value(QStringLiteral("y1")).toDouble());
+            const QPointF to(item.value(QStringLiteral("x2")).toDouble(),
+                             item.value(QStringLiteral("y2")).toDouble());
+            painter.setPen(QPen(color, 1.5));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawLine(from, to);
+            const QPointF d = to - from;
+            const qreal len = std::hypot(d.x(), d.y());
+            if (len < 0.1) continue;
+            const QPointF u(d.x() / len, d.y() / len);
+            const QPointF n(-u.y(), u.x());
+            const qreal size = qMin<qreal>(10.0, len * 0.35);
+            const QPointF base = to - u * size;
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.drawPolygon(QPolygonF{to, base + n * (size * 0.45), base - n * (size * 0.45)});
+        } else if (type == QLatin1String("label")) {
+            const QRectF rect(item.value(QStringLiteral("x")).toDouble(),
+                              item.value(QStringLiteral("y")).toDouble(),
+                              item.value(QStringLiteral("w")).toDouble(),
+                              item.value(QStringLiteral("h")).toDouble());
+            const QFont font = labelFont(item.value(QStringLiteral("size")).toDouble(10),
+                                         item.value(QStringLiteral("mono")).toBool(false),
+                                         item.value(QStringLiteral("bold")).toBool(false));
+            painter.setFont(font);
+            painter.setPen(color.alpha() > 0 ? color : QColor(Theme::Text));
+            painter.setBrush(Qt::NoBrush);
+            int flags = labelAlignment(item.value(QStringLiteral("align")).toInt(1),
+                                       item.value(QStringLiteral("valign")).toInt(1));
+            if (item.value(QStringLiteral("wrap")).toBool(true)) flags |= int(Qt::TextWordWrap);
+            painter.drawText(rect, flags, item.value(QStringLiteral("text")).toString());
+        }
+    }
+}
+
+bool paint(QPainter &painter, const CanvasObject &object)
 {
     if (object.kind != QLatin1String("visual")) return false;
     const QRectF bounds = object.bounds();
@@ -445,17 +620,9 @@ bool CanvasVisuals::paint(QPainter &painter, const CanvasObject &object)
     painter.save();
     painter.setClipRect(bounds);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    if (object.visualKind == QLatin1String("timeline")) paintTimeline(painter, object, bounds);
-    else if (object.visualKind == QLatin1String("matrix")) paintMatrix(painter, object, bounds);
-    else if (object.visualKind == QLatin1String("radar")) paintRadar(painter, object, bounds);
-    else if (object.visualKind == QLatin1String("relations")) paintRelations(painter, object, bounds);
-    else if (object.visualKind == QLatin1String("map")) paintMap(painter, object, bounds);
-    else {
-        painter.setFont(labelFont(12));
-        painter.setPen(Theme::TextMuted);
-        painter.drawText(bounds, Qt::AlignCenter,
-                         QStringLiteral("Visual — choose timeline, matrix, radar, map or relations"));
-    }
+    paintDisplay(painter, display(object));
     painter.restore();
     return true;
 }
+
+} // namespace CanvasVisuals

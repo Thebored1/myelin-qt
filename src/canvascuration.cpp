@@ -1,5 +1,7 @@
 #include "canvascuration.h"
 
+#include "anchor.h"
+
 #include "canvasvisuals.h"
 #include "canvaswidget.h"
 #include "theme.h"
@@ -302,6 +304,62 @@ QString stageRoleName(const QString &role)
     return QStringLiteral("Process");
 }
 
+bool verifyWorkSources(const CanvasWork &work, QStringList *errors)
+{
+    bool ok = true;
+    QSet<QString> reported;
+    auto fail = [&](const QString &message, const QString &path) {
+        ok = false;
+        if (reported.contains(path)) return;
+        reported.insert(path);
+        if (errors) errors->append(message);
+    };
+    for (const CanvasObject &object : work.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        const QString path = object.sourcePath;
+        const QFileInfo info(path);
+        const QByteArray manifest = work.sourceHashes.value(path);
+        const QByteArray recorded = object.sourceSha256.size() == 32
+            ? object.sourceSha256 : manifest;
+        if (manifest.size() == 32 && object.sourceSha256.size() == 32
+            && manifest != object.sourceSha256) {
+            fail(QStringLiteral("Source identity mismatch between manifest and object: %1")
+                     .arg(info.fileName()), path);
+            continue;
+        }
+        if (recorded.size() != 32) {
+            fail(QStringLiteral("Source has no recorded SHA-256 identity: %1").arg(info.fileName()), path);
+            continue;
+        }
+        if (!info.isFile()) {
+            fail(QStringLiteral("Source file is missing: %1").arg(info.fileName()), path);
+            continue;
+        }
+        const QByteArray actual = AnchorResolver::cachedFileSha256(path);
+        if (actual.size() != 32) {
+            fail(QStringLiteral("Source could not be hashed: %1").arg(info.fileName()), path);
+        } else if (actual != recorded) {
+            fail(QStringLiteral("Source bytes changed since recorded: %1").arg(info.fileName()), path);
+        }
+    }
+    return ok;
+}
+
+bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors)
+{
+    CanvasWork temporary;
+    temporary.objects = payload.objects;
+    for (const CanvasObject &object : payload.objects) {
+        if (object.kind == QLatin1String("source") && object.sourcePath.size() > 0) {
+            const QString path = object.sourcePath;
+            if (!temporary.sourceHashes.contains(path)) {
+                temporary.sourceHashes.insert(path, object.sourceSha256);
+            }
+        }
+    }
+    return verifyWorkSources(temporary, errors);
+}
+
 QString objectSummary(const CanvasObject &object)
 {
     QString out = QStringLiteral("%1 · %2×%3 at (%4, %5)")
@@ -523,20 +581,50 @@ AlternativeCompareDialog::AlternativeCompareDialog(
             errorLabel->setText(error);
             return;
         }
-        QRectF selectedFit;
-        QRectF altFit;
-        const CanvasWork selectedWork = CanvasCuration::groupPreviewWork(
-            live, *alt, raw, true, &selectedFit, &error);
-        const CanvasWork altWork = CanvasCuration::groupPreviewWork(
-            live, *alt, raw, false, &altFit, &error);
-        if (selectedWork.objects.isEmpty() || altWork.objects.isEmpty()) {
+        CanvasCuration::AlternativePayload verifiedPayload;
+        if (!CanvasCuration::parseAlternativeSnapshot(raw, &verifiedPayload, &error)) {
             errorLabel->setText(error);
             return;
         }
-        selectedView->setCanvas(selectedWork);
+        QStringList sourceProblems;
+        if (!CanvasCuration::verifyPayloadSources(verifiedPayload, &sourceProblems)) {
+            errorLabel->setText(sourceProblems.join(QStringLiteral("; ")));
+            selectedView->setCanvas(CanvasWork());
+            altView->setCanvas(CanvasWork());
+            promoteButton->setEnabled(false);
+            return;
+        }
+        bool liveGroupExists = false;
+        for (const CanvasGroup &group : live.groups) {
+            if (group.id == alt->groupId) { liveGroupExists = true; break; }
+        }
+        QRectF selectedFit;
+        QRectF altFit;
+        const CanvasWork altWork = CanvasCuration::groupPreviewWork(
+            live, *alt, raw, false, &altFit, &error);
+        if (altWork.objects.isEmpty()) {
+            selectedView->setCanvas(CanvasWork());
+            altView->setCanvas(CanvasWork());
+            promoteButton->setEnabled(false);
+            errorLabel->setText(error);
+            return;
+        }
+        QString selectedError;
+        const CanvasWork selectedWork = CanvasCuration::groupPreviewWork(
+            live, *alt, raw, true, &selectedFit, &selectedError);
+        if (selectedWork.objects.isEmpty()) {
+            selectedView->setCanvas(CanvasWork());
+            selectedCaption->setText(tr("Selected (live group) — deleted"));
+            errorLabel->setText(tr("The live selected group was deleted; the retained alternative "
+                                   "remains inspectable and can still be exported."));
+        } else {
+            selectedView->setCanvas(selectedWork);
+            selectedView->setFitRect(selectedFit);
+            selectedCaption->setText(tr("Selected (live group)"));
+        }
         altView->setCanvas(altWork);
-        selectedView->setFitRect(selectedFit);
         altView->setFitRect(altFit);
+        promoteButton->setEnabled(allowPromote && liveGroupExists);
         altCaption->setText(tr("Retained alternative · %1 (%2)")
                                 .arg(alt->displayName(),
                                      CanvasCuration::alternativeStatusName(alt->status)));
@@ -586,28 +674,39 @@ CanvasProcessDialog::CanvasProcessDialog(
         item->setFont(font);
     };
     addSection(tr("CONSTRUCTION · CURRENT WORK"));
-    auto *workItem = new QListWidgetItem(tr("  Current Work"), list);
+    auto *workItem = new QListWidgetItem(tr("  Current work"), list);
     workItem->setData(Qt::UserRole, QStringLiteral("work"));
     const QVector<CanvasObject> &objects = canvas.objects;
+    auto capitalized = [](QString text) {
+        if (!text.isEmpty()) text[0] = text.at(0).toUpper();
+        return text;
+    };
     for (const CanvasObject &object : objects) {
         const QString label = object.isTextLike()
-            ? QStringLiteral("  • %1 “%2”").arg(object.kind, object.text.simplified().left(34))
+            ? (object.callout > 0
+                   ? tr("      Callout %1 — “%2”").arg(object.callout).arg(object.text.simplified().left(34))
+                   : tr("      Text — “%1”").arg(object.text.simplified().left(34)))
             : object.kind == QLatin1String("source")
-                ? QStringLiteral("  • source · %1 · p.%2")
+                ? tr("      Source — %1, p.%2")
                       .arg(QFileInfo(object.sourcePath).fileName()).arg(object.page + 1)
             : object.kind == QLatin1String("visual")
-                ? QStringLiteral("  • visual · %1").arg(object.visualKind)
+                ? tr("      %1 visual").arg(capitalized(object.visualKind))
             : object.kind == QLatin1String("connector")
-                ? QStringLiteral("  • connector")
-                : QStringLiteral("  • %1 · %2").arg(object.kind, object.shape);
+                ? tr("      Connector")
+                : QStringLiteral("      %1").arg(capitalized(object.shape.isEmpty() ? object.kind
+                                                                                   : object.shape));
         auto *item = new QListWidgetItem(label, list);
         item->setData(Qt::UserRole, QStringLiteral("object"));
         item->setData(Qt::UserRole + 1, object.id);
     }
     addSection(tr("CURATED STAGES"));
     int shownStages = 0;
+    int hiddenStages = 0;
     for (const CanvasStage &stage : canvas.stages) {
-        if (!stage.showInProcess) continue;
+        if (!stage.showInProcess) {
+            ++hiddenStages;
+            continue;
+        }
         auto *item = new QListWidgetItem(
             QStringLiteral("  %1 · %2").arg(stage.displayName(),
                                              CanvasCuration::stageRoleName(stage.role)), list);
@@ -615,14 +714,33 @@ CanvasProcessDialog::CanvasProcessDialog(
         item->setData(Qt::UserRole + 1, stage.id);
         ++shownStages;
     }
+    auto addNote = [list](const QString &text, const QString &tip) {
+        auto *item = new QListWidgetItem(text, list);
+        item->setFlags(Qt::NoItemFlags); // explanatory, not selectable
+        item->setForeground(Theme::TextMuted);
+        item->setToolTip(tip);
+    };
     if (shownStages == 0) {
-        auto *item = new QListWidgetItem(tr("  No stages selected for presentation"), list);
-        item->setFlags(Qt::NoItemFlags);
+        if (hiddenStages) {
+            addNote(tr("  %n hidden from readers", nullptr, hiddenStages),
+                    tr("Turn on “Show in reader process view” in Curate → Stages."));
+        } else {
+            addNote(tr("  None yet — Curate → Capture stage"),
+                    tr("Capture the current canvas with Curate → Capture stage, or pin an "
+                       "earlier revision from History → Pin as stage."));
+        }
+    } else if (hiddenStages) {
+        addNote(tr("  + %n hidden from readers", nullptr, hiddenStages),
+                tr("Hidden stages stay in the Work but are not shown or exported."));
     }
     addSection(tr("CURATED ALTERNATIVES"));
     int shownAlternatives = 0;
+    int hiddenAlternatives = 0;
     for (const CanvasAlternative &alt : canvas.alternatives) {
-        if (!alt.showInProcess) continue;
+        if (!alt.showInProcess) {
+            ++hiddenAlternatives;
+            continue;
+        }
         auto *item = new QListWidgetItem(
             QStringLiteral("  %1 · %2").arg(alt.displayName(),
                                              CanvasCuration::alternativeStatusName(alt.status)), list);
@@ -631,8 +749,17 @@ CanvasProcessDialog::CanvasProcessDialog(
         ++shownAlternatives;
     }
     if (shownAlternatives == 0) {
-        auto *item = new QListWidgetItem(tr("  No alternatives selected for presentation"), list);
-        item->setFlags(Qt::NoItemFlags);
+        if (hiddenAlternatives) {
+            addNote(tr("  %n hidden from readers", nullptr, hiddenAlternatives),
+                    tr("Hidden alternatives stay in the Work but are not shown or exported."));
+        } else {
+            addNote(tr("  None yet — Curate → Retain selection"),
+                    tr("Select a panel (or its objects), then Curate → Retain selection as "
+                       "alternative, or right-click the selection."));
+        }
+    } else if (hiddenAlternatives) {
+        addNote(tr("  + %n hidden from readers", nullptr, hiddenAlternatives),
+                tr("Hidden alternatives stay in the Work but are not shown or exported."));
     }
 
     // Work / construction page.
@@ -760,11 +887,18 @@ CanvasProcessDialog::CanvasProcessDialog(
             } else {
                 const CanvasWork stageWork = CanvasWork::fromJson(
                     QJsonDocument::fromJson(raw).object());
-                stagePreview->setCanvas(stageWork);
-                stageInfo->setText(tr("%1 · %2%3")
-                    .arg(stage->displayName(), CanvasCuration::stageRoleName(stage->role),
-                         stage->decision.isEmpty() ? QString()
-                                                   : QStringLiteral("\n") + stage->decision));
+                QStringList sourceProblems;
+                if (!CanvasCuration::verifyWorkSources(stageWork, &sourceProblems)) {
+                    stagePreview->setCanvas(CanvasWork());
+                    stageInfo->setText(tr("This stage cannot be shown: %1")
+                                           .arg(sourceProblems.join(QStringLiteral("; "))));
+                } else {
+                    stagePreview->setCanvas(stageWork);
+                    stageInfo->setText(tr("%1 · %2%3")
+                        .arg(stage->displayName(), CanvasCuration::stageRoleName(stage->role),
+                             stage->decision.isEmpty() ? QString()
+                                                       : QStringLiteral("\n") + stage->decision));
+                }
             }
             stack->setCurrentIndex(stagePageIndex);
         } else if (kind == QLatin1String("alternative")) {
@@ -778,31 +912,58 @@ CanvasProcessDialog::CanvasProcessDialog(
                                          : QByteArray();
             QRectF selectedFit;
             QRectF altFit;
-            const CanvasWork selectedWork = raw.isEmpty() ? CanvasWork()
-                : CanvasCuration::groupPreviewWork(canvas, *alt, raw, true, &selectedFit, &error);
+            if (!raw.isEmpty()) {
+                CanvasCuration::AlternativePayload verifiedPayload;
+                if (!CanvasCuration::parseAlternativeSnapshot(raw, &verifiedPayload, &error)) {
+                    altInfo->setText(error);
+                } else {
+                    QStringList sourceProblems;
+                    if (!CanvasCuration::verifyPayloadSources(verifiedPayload, &sourceProblems)) {
+                        error = sourceProblems.join(QStringLiteral("; "));
+                        selectedView->setCanvas(CanvasWork());
+                        altView->setCanvas(CanvasWork());
+                        altInfo->setText(error);
+                        stack->setCurrentIndex(altPageIndex);
+                        return;
+                    }
+                }
+            }
             const CanvasWork altWork = raw.isEmpty() ? CanvasWork()
                 : CanvasCuration::groupPreviewWork(canvas, *alt, raw, false, &altFit, &error);
-            if (selectedWork.objects.isEmpty() || altWork.objects.isEmpty()) {
+            if (altWork.objects.isEmpty()) {
                 selectedView->setCanvas(CanvasWork());
                 altView->setCanvas(CanvasWork());
                 altInfo->setText(error.isEmpty() ? tr("That alternative could not be loaded.") : error);
             } else {
-                selectedView->setCanvas(selectedWork);
+                QString selectedError;
+                const CanvasWork selectedWork = CanvasCuration::groupPreviewWork(
+                    canvas, *alt, raw, true, &selectedFit, &selectedError);
+                if (selectedWork.objects.isEmpty()) {
+                    selectedView->setCanvas(CanvasWork());
+                    selectedCaption->setText(tr("Selected (live group) — deleted"));
+                } else {
+                    selectedView->setCanvas(selectedWork);
+                    selectedView->setFitRect(selectedFit);
+                    QTimer::singleShot(0, selectedView, [selectedView, selectedFit] {
+                        selectedView->fitWorldRect(selectedFit);
+                    });
+                    selectedCaption->setText(tr("Selected (live group)"));
+                }
                 altView->setCanvas(altWork);
-                selectedView->setFitRect(selectedFit);
                 altView->setFitRect(altFit);
-                QTimer::singleShot(0, selectedView, [selectedView, selectedFit] {
-                    selectedView->fitWorldRect(selectedFit);
-                });
                 QTimer::singleShot(0, altView, [altView, altFit] {
                     altView->fitWorldRect(altFit);
                 });
-                selectedCaption->setText(tr("Selected (live group)"));
                 altCaption->setText(tr("%1 · %2").arg(
                     CanvasCuration::alternativeStatusName(alt->status), alt->displayName()));
-                altInfo->setText(alt->decision.isEmpty()
+                QString info = alt->decision.isEmpty()
                     ? tr("No author explanation was recorded for this alternative.")
-                    : alt->decision);
+                    : alt->decision;
+                if (selectedWork.objects.isEmpty()) {
+                    info += tr("\nThe live selected group was deleted; the retained alternative "
+                               "remains inspectable here.");
+                }
+                altInfo->setText(info);
             }
             stack->setCurrentIndex(altPageIndex);
         }

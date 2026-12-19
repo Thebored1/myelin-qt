@@ -13,20 +13,6 @@
 // Home screen pieces, all painted directly (no stylesheets, no per-row
 // widgets): radii follow the theme (cards and rows 8, controls 6).
 
-// Sidebar header: app mark in a white tile, app name, a subtitle.
-class WorkspaceCard : public QWidget
-{
-public:
-    explicit WorkspaceCard(QWidget *parent);
-    void setSubtitle(const QString &subtitle);
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
-
-private:
-    QString m_subtitle;
-};
-
 // A sidebar row: a small glyph, a label, an optional key hint.
 class NavItem : public QWidget
 {

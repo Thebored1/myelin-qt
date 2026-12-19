@@ -292,10 +292,12 @@ void MainWindow::buildUi()
         b->setFocusPolicy(Qt::NoFocus);
         return b;
     };
-    auto *addTextButton = canvasButton(tr("+ Text"), tr("Add a placed text block"));
-    auto *addLabelButton = canvasButton(tr("+ Label"), tr("Add a numbered callout label"));
-    auto *addShapeButton = canvasButton(tr("+ Shape"), tr("Add an editable vector shape or connector"));
-    auto *addVisualButton = canvasButton(tr("+ Visual"), tr("Add a structured visual object (data + recipe)"));
+    // Header is mode-aware: composing shows Insert / Compose / Curate and the
+    // selection actions; reading shows only route navigation and Process.
+    auto *insertButton = canvasButton(tr("+ Insert"),
+        tr("Add text, a callout label, a vector shape, a structured visual or a live source"));
+    auto *curateButton = canvasButton(tr("Curate"),
+        tr("Stages and retained alternatives readers can inspect in the process view"));
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
@@ -303,37 +305,49 @@ void MainWindow::buildUi()
     auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
     auto *canvasHistoryButton = canvasButton(tr("History"),
                                              tr("View, restore or delete this canvas's history"));
-    auto *canvasProcessButton = canvasButton(
+    m_canvasProcessButton = canvasButton(
         tr("Process"),
         tr("Reader view: curated stages, rejected alternatives and native construction"));
     undoButton->setEnabled(false);
     redoButton->setEnabled(false);
-    m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object"));
-    m_canvasDeleteButton = canvasButton(tr("Delete"), tr("Delete the selected object"));
+    // Selection actions appear only while something is selected (the title
+    // field absorbs the width, so nothing else in the header moves). Delete,
+    // Unlink, grouping and ordering live in the right-click menu + shortcuts.
+    m_canvasEditButton = canvasButton(tr("Edit"), tr("Edit the selected object (F2 or double-click)"));
     m_canvasLinkButton = canvasButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
-    m_canvasUnlinkButton = canvasButton(tr("Unlink"), tr("Remove observation links for the selected object"));
+    m_canvasEditButton->setVisible(false);
+    m_canvasLinkButton->setVisible(false);
     auto *overviewButton = canvasButton(tr("Overview"), tr("Fit the whole canvas; Esc resumes the route in Read mode"));
     m_canvasRouteButton = canvasButton(tr("Free inspect"), tr("Stop the route and inspect the canvas freely; Return restores your place"));
     m_canvasModeButton = canvasButton(tr("Read"), tr("Switch between composing and directed reading"));
     m_canvasModeButton->setCheckable(true);
-    canvasHeader->addWidget(addTextButton);
-    canvasHeader->addWidget(addLabelButton);
-    canvasHeader->addWidget(addShapeButton);
-    canvasHeader->addWidget(addVisualButton);
+    auto headerDivider = [canvasPane] {
+        auto *line = new QWidget(canvasPane);
+        line->setFixedSize(1, 18);
+        line->setAutoFillBackground(true);
+        Theme::tint(line, Theme::BorderHi);
+        return line;
+    };
+    QWidget *editDivider = headerDivider();
+    QWidget *modeDivider = headerDivider();
+    canvasHeader->addWidget(m_canvasEditButton);
+    canvasHeader->addWidget(m_canvasLinkButton);
     canvasHeader->addWidget(addSourceButton);
+    canvasHeader->addWidget(insertButton);
     canvasHeader->addWidget(composeButton);
+    canvasHeader->addWidget(curateButton);
+    canvasHeader->addWidget(editDivider);
     canvasHeader->addWidget(undoButton);
     canvasHeader->addWidget(redoButton);
     canvasHeader->addWidget(canvasHistoryButton);
-    canvasHeader->addWidget(canvasProcessButton);
-    canvasHeader->addWidget(m_canvasEditButton);
-    canvasHeader->addWidget(m_canvasDeleteButton);
-    canvasHeader->addWidget(m_canvasLinkButton);
-    canvasHeader->addWidget(m_canvasUnlinkButton);
-    canvasHeader->addSpacing(6);
     canvasHeader->addWidget(overviewButton);
     canvasHeader->addWidget(m_canvasRouteButton);
+    canvasHeader->addWidget(m_canvasProcessButton);
+    canvasHeader->addWidget(modeDivider);
     canvasHeader->addWidget(m_canvasModeButton);
+    m_canvasEditChrome = {addSourceButton, insertButton, composeButton, curateButton,
+                          editDivider, undoButton, redoButton, canvasHistoryButton};
+    m_canvasReadChrome = {m_canvasRouteButton, m_canvasProcessButton};
     auto *canvasBody = new QHBoxLayout;
     canvasBody->setContentsMargins(0, 0, 0, 0);
     canvasBody->setSpacing(0);
@@ -350,29 +364,34 @@ void MainWindow::buildUi()
     viewsTitle->setObjectName(QStringLiteral("Section"));
     viewsLayout->addWidget(viewsTitle);
     auto *viewsHint = new QLabel(
-        tr("Each view is a camera position over the same canvas. "
-           "Scrolling in Read moves the canvas between them; nothing is copied."),
+        tr("Frame the canvas, then Add view. Readers scroll from view to view. "
+           "Double-click a view to name it; right-click to reframe."),
         viewsPanel);
     viewsHint->setWordWrap(true);
     QPalette viewsHintPal = viewsHint->palette();
     viewsHintPal.setColor(QPalette::WindowText, Theme::TextMuted);
     viewsHint->setPalette(viewsHintPal);
     viewsLayout->addWidget(viewsHint);
+    m_canvasViewsHint = viewsHint;
     m_canvasViews = new QListWidget(viewsPanel);
     m_canvasViews->setObjectName(QStringLiteral("CanvasViews"));
     m_canvasViews->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_canvasViews->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_canvasViews->setEditTriggers(QAbstractItemView::NoEditTriggers);
     viewsLayout->addWidget(m_canvasViews, 1);
     auto *viewButtons = new QHBoxLayout;
     viewButtons->setSpacing(4);
-    auto *addViewButton = canvasButton(tr("Add view"), tr("Record the current camera as the next view"));
+    auto *addViewButton = canvasButton(tr("+ Add view"), tr("Record the current camera as the next view"));
     auto *viewUpButton = canvasButton(tr("↑"), tr("Move the selected view earlier"));
     auto *viewDownButton = canvasButton(tr("↓"), tr("Move the selected view later"));
     auto *removeViewButton = canvasButton(tr("✕"), tr("Remove the selected view"));
     viewButtons->addWidget(addViewButton);
+    viewButtons->addStretch(1);
     viewButtons->addWidget(viewUpButton);
     viewButtons->addWidget(viewDownButton);
     viewButtons->addWidget(removeViewButton);
     viewsLayout->addLayout(viewButtons);
+    m_canvasEditChrome += {viewsHint, addViewButton, viewUpButton, viewDownButton, removeViewButton};
     canvasBody->addWidget(viewsPanel);
     canvasPaneLayout->addLayout(canvasBody, 1);
     m_canvasStatus = new QLabel(canvasPane);
@@ -382,144 +401,9 @@ void MainWindow::buildUi()
     m_screens->addWidget(canvasScreen);
     m_canvasScreen = canvasScreen;
 
-    connect(addTextButton, &QPushButton::clicked, this, [this] {
-        m_canvas->addTextObject();
-        m_canvas->setFocus();
-    });
-    connect(addLabelButton, &QPushButton::clicked, this, [this] {
-        m_canvas->addLabelObject();
-        m_canvas->setFocus();
-    });
-    auto *shapeMenu = new QMenu(addShapeButton);
-    const QVector<QPair<QString, QString>> shapes{
-        {tr("Rectangle"), QStringLiteral("rect")},
-        {tr("Ellipse"), QStringLiteral("ellipse")},
-        {tr("Frame"), QStringLiteral("frame")},
-        {tr("Line"), QStringLiteral("line")},
-        {tr("Arrow"), QStringLiteral("arrow")},
-        {tr("Polygon"), QStringLiteral("polygon")},
-        {tr("Connector"), QStringLiteral("connector")},
-    };
-    for (const auto &[label, shape] : shapes) {
-        shapeMenu->addAction(label, this, [this, shape] {
-            m_canvas->addShapeObject(shape);
-            m_canvas->setFocus();
-        });
-    }
-    connect(addShapeButton, &QPushButton::clicked, this, [addShapeButton, shapeMenu] {
-        shapeMenu->popup(addShapeButton->mapToGlobal(QPoint(0, addShapeButton->height())));
-    });
-    auto *visualMenu = new QMenu(addVisualButton);
-    const QVector<QPair<QString, QString>> visuals{
-        {tr("Timeline"), QStringLiteral("timeline")},
-        {tr("Matrix"), QStringLiteral("matrix")},
-        {tr("Radar chart"), QStringLiteral("radar")},
-        {tr("Map"), QStringLiteral("map")},
-        {tr("Relational diagram"), QStringLiteral("relations")},
-    };
-    for (const auto &[label, kind] : visuals) {
-        visualMenu->addAction(label, this, [this, kind] {
-            m_canvas->addVisualObject(kind);
-            m_canvas->setFocus();
-        });
-    }
-    connect(addVisualButton, &QPushButton::clicked, this, [addVisualButton, visualMenu] {
-        visualMenu->popup(addVisualButton->mapToGlobal(QPoint(0, addVisualButton->height())));
-    });
-    auto *composeMenu = new QMenu(composeButton);
-    composeMenu->addAction(tr("Undo"), this, [this] { m_canvas->undo(); m_canvas->setFocus(); });
-    composeMenu->addAction(tr("Redo"), this, [this] { m_canvas->redo(); m_canvas->setFocus(); });
-    composeMenu->addSeparator();
-    composeMenu->addAction(tr("Group"), this, [this] { m_canvas->groupSelection(); });
-    composeMenu->addAction(tr("Ungroup"), this, [this] { m_canvas->ungroupSelection(); });
-    composeMenu->addSeparator();
-    QMenu *alignMenu = composeMenu->addMenu(tr("Align"));
-    const QVector<QPair<QString, int>> alignModes{
-        {tr("Left"), 0}, {tr("Center"), 1}, {tr("Right"), 2},
-        {tr("Top"), 3}, {tr("Middle"), 4}, {tr("Bottom"), 5}};
-    for (const auto &[label, mode] : alignModes) {
-        alignMenu->addAction(label, this, [this, mode] { m_canvas->alignSelection(mode); });
-    }
-    QMenu *distributeMenu = composeMenu->addMenu(tr("Distribute"));
-    distributeMenu->addAction(tr("Horizontally"), this,
-                              [this] { m_canvas->distributeSelection(0); });
-    distributeMenu->addAction(tr("Vertically"), this,
-                              [this] { m_canvas->distributeSelection(1); });
-    QMenu *orderMenu = composeMenu->addMenu(tr("Order"));
-    orderMenu->addAction(tr("Bring to Front"), this, [this] { m_canvas->bringToFront(); });
-    orderMenu->addAction(tr("Bring Forward"), this, [this] { m_canvas->bringForward(); });
-    orderMenu->addAction(tr("Send Backward"), this, [this] { m_canvas->sendBackward(); });
-    orderMenu->addAction(tr("Send to Back"), this, [this] { m_canvas->sendToBack(); });
-    QMenu *maskMenu = composeMenu->addMenu(tr("Mask"));
-    for (const auto &[label, mask] : QVector<QPair<QString, QString>>{
-             {tr("None"), QStringLiteral("none")},
-             {tr("Rectangle"), QStringLiteral("rect")},
-             {tr("Ellipse"), QStringLiteral("ellipse")},
-             {tr("Polygon"), QStringLiteral("polygon")}}) {
-        maskMenu->addAction(label, this, [this, mask] { m_canvas->applyMaskToSelection(mask); });
-    }
-    composeMenu->addSeparator();
-    composeMenu->addAction(tr("Retain selection as alternative…"), this, [this] {
-        if (!m_canvas) return;
-        if (!m_canvas->hasSelection()) {
-            QMessageBox::information(this, tr("Retain alternative"),
-                tr("Select the panel or objects to retain first."));
-            return;
-        }
-        QString name, status, decision;
-        bool show = true;
-        if (!promptAlternativeMetadata(this, &name, &status, &decision, &show)) return;
-        QString error;
-        if (!m_canvas->retainSelectionAlternative(name, status, decision, show, &error)) {
-            QMessageBox::warning(this, tr("Retain alternative"),
-                                 error.isEmpty() ? tr("Could not retain this selection.") : error);
-            return;
-        }
-        saveCurrentCanvas();
-        updateCanvasActions();
-    });
-    composeMenu->addAction(tr("Compare / promote alternatives…"), this, [this] {
-        if (!m_canvas || !m_canvases) return;
-        const CanvasWork live = m_canvas->canvas();
-        if (live.alternatives.isEmpty()) {
-            QMessageBox::information(this, tr("Compare alternatives"),
-                tr("Retain a selection as an alternative first."));
-            return;
-        }
-        AlternativeCompareDialog dialog(live, m_currentCanvasId, m_canvases, QString(), true,
-            [this](const QString &id, QString *error) {
-                if (!m_canvas) return false;
-                const bool ok = m_canvas->promoteAlternative(id, error);
-                if (ok) {
-                    saveCurrentCanvas();
-                    updateCanvasActions();
-                }
-                return ok;
-            }, this);
-        dialog.exec();
-        updateCanvasActions();
-    });
-    composeMenu->addAction(tr("Stages…"), this, [this] {
-        if (!m_canvas) return;
-        StageManagerDialog dialog(m_canvas, [this] { openCanvasHistory(); }, this);
-        dialog.exec();
-        saveCurrentCanvas();
-        updateCanvasActions();
-    });
-    connect(composeButton, &QPushButton::clicked, this, [composeButton, composeMenu] {
-        composeMenu->popup(composeButton->mapToGlobal(QPoint(0, composeButton->height())));
-    });
+    setupCanvasMenus(insertButton, composeButton, curateButton);
     connect(canvasHistoryButton, &QPushButton::clicked, this, &MainWindow::openCanvasHistory);
-    connect(canvasProcessButton, &QPushButton::clicked, this, [this] {
-        if (!m_canvas || !m_canvases) return;
-        flushPendingSave();
-        const CanvasWork live = m_canvas->canvas();
-        CanvasProcessDialog dialog(live, m_currentCanvasId, m_canvases,
-            [this](const QString &path, int page, const QRectF &rect) {
-                showSourceExcursion(path, page, rect);
-            }, this);
-        dialog.exec();
-    });
+    connect(m_canvasProcessButton, &QPushButton::clicked, this, &MainWindow::openCanvasProcess);
     connect(undoButton, &QPushButton::clicked, this, [this] {
         m_canvas->undo();
         m_canvas->setFocus();
@@ -534,11 +418,7 @@ void MainWindow::buildUi()
     });
     connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
     connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);
-    connect(m_canvasDeleteButton, &QPushButton::clicked, this, [this] {
-        m_canvas->removeSelectedObject();
-    });
     connect(m_canvasLinkButton, &QPushButton::clicked, this, &MainWindow::linkCanvasObject);
-    connect(m_canvasUnlinkButton, &QPushButton::clicked, this, &MainWindow::unlinkCanvasObject);
     connect(overviewButton, &QPushButton::clicked, this, [this] { m_canvas->overview(); });
     connect(m_canvasRouteButton, &QPushButton::clicked, this, [this] {
         if (!m_canvas) return;
@@ -548,6 +428,7 @@ void MainWindow::buildUi()
     connect(m_canvasModeButton, &QPushButton::toggled, this, [this](bool read) {
         m_canvas->setMode(read ? CanvasWidget::Mode::Read : CanvasWidget::Mode::Edit);
         m_canvasModeButton->setText(read ? tr("Edit") : tr("Read"));
+        updateCanvasModeChrome();
         updateCanvasActions();
         m_canvas->setFocus();
     });
@@ -578,8 +459,31 @@ void MainWindow::buildUi()
         refreshCanvasViews();
         m_canvasViews->setCurrentRow(row + 1);
     });
+    // Keyboard navigation flies to the view. Mouse-driven row changes are
+    // ignored here: a right-click also makes its row current, and flying
+    // there would replace the camera that "Update to current camera" records.
     connect(m_canvasViews, &QListWidget::currentRowChanged, this, [this](int row) {
-        if (row >= 0 && m_canvasViews->hasFocus()) m_canvas->goToView(row, true);
+        if (row >= 0 && m_canvasViews->hasFocus()
+            && QGuiApplication::mouseButtons() == Qt::NoButton) {
+            m_canvas->goToView(row, true);
+        }
+    });
+    // A left click (itemClicked is left-button only) flies to the view,
+    // including the already-current one.
+    connect(m_canvasViews, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        const int row = m_canvasViews->row(item);
+        if (row >= 0) m_canvas->goToView(row, true);
+    });
+    connect(m_canvasViews, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (m_canvas->mode() == CanvasWidget::Mode::Edit) renameCanvasView(m_canvasViews->row(item));
+    });
+    connect(m_canvasViews, &QWidget::customContextMenuRequested, this, &MainWindow::showCanvasViewMenu);
+    // The list follows the reader along the route (only on view changes,
+    // never per scroll step).
+    connect(m_canvas, &CanvasWidget::routeViewChanged, this, [this](int index) {
+        if (index < 0 || index >= m_canvasViews->count()) return;
+        const QSignalBlocker block(m_canvasViews);
+        m_canvasViews->setCurrentRow(index);
     });
     connect(m_canvas, &CanvasWidget::edited, this, [this] { markCanvasDirty(); });
     connect(m_canvas, &CanvasWidget::viewsChanged, this, [this] { refreshCanvasViews(); });
@@ -608,11 +512,10 @@ void MainWindow::buildUi()
     auto *sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(12, 4, 12, 12);
     sidebarLayout->setSpacing(2);
-    m_workspaceCard = new WorkspaceCard(sidebar);
-    sidebarLayout->addWidget(m_workspaceCard);
-    sidebarLayout->addSpacing(14);
+    sidebarLayout->addSpacing(8);
     m_navHome = new NavItem(QStringLiteral("⌂"), tr("Home"), QString(), sidebar);
     m_navHome->setSelected(true);
+    m_navHome->clicked = [this] { setSourceFilter({}); };
     auto *navSearch = new NavItem(QStringLiteral("⌕"), tr("Search"), tr("Ctrl+K"), sidebar);
     auto *navNew = new NavItem(QStringLiteral("+"), tr("New work"), tr("Ctrl+N"), sidebar);
     navSearch->clicked = [this] { m_palette->open(); };
@@ -621,11 +524,52 @@ void MainWindow::buildUi()
     sidebarLayout->addWidget(navSearch);
     sidebarLayout->addWidget(navNew);
     sidebarLayout->addSpacing(18);
-    auto *section = new QLabel(tr("RECENTS"), sidebar);
-    section->setObjectName(QStringLiteral("Section"));
-    section->setContentsMargins(10, 0, 0, 6);
-    sidebarLayout->addWidget(section);
+    // Sources library: every source used across the work, by identity.
+    m_librarySection = new QLabel(tr("SOURCES"), sidebar);
+    m_librarySection->setObjectName(QStringLiteral("Section"));
+    m_librarySection->setContentsMargins(10, 0, 0, 6);
+    m_librarySection->setToolTip(tr("Sources used across your notes, documents and canvases, "
+                                    "grouped by file identity (SHA-256). Click one to list the "
+                                    "work that uses it."));
+    sidebarLayout->addWidget(m_librarySection);
+    m_sourceLibrary = new QListWidget(sidebar);
+    m_sourceLibrary->setObjectName(QStringLiteral("SourceLibrary"));
+    m_sourceLibrary->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_sourceLibrary->setFrameShape(QFrame::NoFrame);
+    m_sourceLibrary->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_sourceLibrary->setUniformItemSizes(true);
+    m_sourceLibrary->setMouseTracking(true);
+    m_sourceLibrary->viewport()->setAttribute(Qt::WA_Hover, true);
+    m_sourceLibrary->setItemDelegate(new SourceLibrary::Delegate(m_sourceLibrary));
+    m_sourceLibrary->setContextMenuPolicy(Qt::CustomContextMenu);
+    {
+        QPalette pal = m_sourceLibrary->palette();
+        pal.setColor(QPalette::Base, Theme::Canvas);
+        m_sourceLibrary->setPalette(pal);
+    }
+    sidebarLayout->addWidget(m_sourceLibrary, 1);
+    m_libraryEmpty = new QLabel(tr("Sources you add to notes, documents and canvases "
+                                   "appear here."), sidebar);
+    m_libraryEmpty->setWordWrap(true);
+    m_libraryEmpty->setContentsMargins(10, 0, 10, 0);
+    m_libraryEmpty->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    {
+        QPalette pal = m_libraryEmpty->palette();
+        pal.setColor(QPalette::WindowText, Theme::TextMuted);
+        m_libraryEmpty->setPalette(pal);
+    }
+    m_libraryEmpty->hide();
+    sidebarLayout->addWidget(m_libraryEmpty, 1);
+    connect(m_sourceLibrary, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        const QByteArray sha = item->data(SourceLibrary::ShaRole).toByteArray();
+        setSourceFilter(sha == m_sourceFilterSha ? QByteArray() : sha); // click again to clear
+    });
+    connect(m_sourceLibrary, &QWidget::customContextMenuRequested, this,
+            &MainWindow::showSourceLibraryMenu);
+    // The work list is not shown (Home's table lists every work); it remains
+    // the current-work selection model that opening/deleting work uses.
     m_list = new QListWidget(sidebar);
+    m_list->hide();
     m_list->setObjectName(QStringLiteral("WorkList"));
     m_list->setSelectionMode(QAbstractItemView::SingleSelection);
     m_list->setFrameShape(QFrame::NoFrame);
@@ -636,7 +580,6 @@ void MainWindow::buildUi()
         pal.setColor(QPalette::Base, Theme::Canvas);
         m_list->setPalette(pal);
     }
-    sidebarLayout->addWidget(m_list, 1);
     homeLayout->addWidget(sidebar);
 
     // Home panel: breadcrumb, filter tabs, search, actions, the notes table.
@@ -661,6 +604,11 @@ void MainWindow::buildUi()
     crumbRow->addWidget(crumbRoot);
     crumbRow->addWidget(crumbSep);
     crumbRow->addWidget(m_crumb);
+    m_sourceFilterClear = ghost(tr("✕ Show all work"), homeMain,
+                                tr("Stop filtering Home by this source"));
+    m_sourceFilterClear->hide();
+    connect(m_sourceFilterClear, &QPushButton::clicked, this, [this] { setSourceFilter({}); });
+    crumbRow->addWidget(m_sourceFilterClear);
     crumbRow->addStretch(1);
     // Actions sit on the breadcrumb row and the search on the tabs row, so
     // Home stays narrow enough for the window to snap to a third/half of
@@ -700,8 +648,8 @@ void MainWindow::buildUi()
         showNoteScreen();
     };
     m_homeTabs->changed = [this](int index) {
-        static const char *names[] = {"All work", "Notes", "Documents", "Canvases"};
-        m_crumb->setText(tr(names[qBound(0, index, 3)]));
+        Q_UNUSED(index);
+        updateHomeCrumb();
         rebuildRecent();
     };
 

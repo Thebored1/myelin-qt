@@ -10,6 +10,10 @@
 #include <functional>
 
 #include "sourceblock.h"
+#include "sourcelibrary.h"
+
+#include <atomic>
+#include <memory>
 
 class MarkdownEditor;
 struct Anchor;
@@ -27,12 +31,16 @@ class ParagraphIndex;
 struct ParagraphHit;
 struct SourceInfo;
 class QAbstractButton;
+class QAction;
+class QMenu;
+class QPoint;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QSplitter;
 class QTimer;
+class QThreadPool;
 
 class MainWindow : public QMainWindow
 {
@@ -40,6 +48,7 @@ class MainWindow : public QMainWindow
 
 public:
     explicit MainWindow(QWidget *parent = nullptr);
+    ~MainWindow() override;
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -105,12 +114,31 @@ private:
     void linkCanvasObject();
     void unlinkCanvasObject();
     void updateCanvasRouteButton();
+    // Canvas menus, shortcuts and mode-aware header (mainwindow_canvasmenus.cpp).
+    void setupCanvasMenus(QPushButton *insertButton, QPushButton *composeButton,
+                          QPushButton *curateButton);
+    void updateCanvasModeChrome();
+    void showCanvasContextMenu(const QPoint &pos);
+    void showCanvasViewMenu(const QPoint &pos);
+    void renameCanvasView(int row);
+    void captureCanvasStage();
+    void retainCanvasAlternative();
+    void compareCanvasAlternatives();
+    void manageCanvasStages();
+    void openCanvasProcess();
     void showSourceExcursion(const QString &path, int page, const QRectF &sourceRect);
     void createDocumentFromFile();
     void selectWorkInList(const QString &id);
     void loadNoteIntoEditor(const QString &id);
     void loadPendingSources();
     void rebuildRecent();
+    // Home sidebar Sources library (mainwindow_library.cpp): rebuilt off the
+    // GUI thread when the set of source uses changes; a source filters Home.
+    void refreshSourceLibrary();
+    void applySourceLibrary(QVector<SourceLibrary::Entry> entries);
+    void setSourceFilter(const QByteArray &sha);
+    void showSourceLibraryMenu(const QPoint &pos);
+    void updateHomeCrumb();
     // Rebuilds the sidebar work list. With selectCurrent true (filter typing)
     // it only keeps the current work selected when it still matches and never
     // opens a different work. Otherwise returns the work to open.
@@ -178,14 +206,27 @@ private:
     QListWidget *m_canvasViews = nullptr;
     QPushButton *m_canvasModeButton = nullptr;
     QPushButton *m_canvasEditButton = nullptr;
-    QPushButton *m_canvasDeleteButton = nullptr;
     QPushButton *m_canvasLinkButton = nullptr;
-    QPushButton *m_canvasUnlinkButton = nullptr;
     QPushButton *m_canvasRouteButton = nullptr;
+    QPushButton *m_canvasProcessButton = nullptr;
+    QWidget *m_canvasViewsHint = nullptr;
+    QVector<QWidget *> m_canvasEditChrome; // shown only while composing
+    QVector<QWidget *> m_canvasReadChrome; // shown only while reading
+    QHash<QString, QAction *> m_canvasActions; // shared by menus + shortcuts
+    QHash<QString, QMenu *> m_canvasMenus;           // submenus shared by header + context menus
     QLabel *m_canvasStatus = nullptr;
     QWidget *m_editorPane = nullptr;
     QWidget *m_homeSidebar = nullptr;
-    class WorkspaceCard *m_workspaceCard = nullptr;
+    QListWidget *m_sourceLibrary = nullptr;
+    QLabel *m_librarySection = nullptr;
+    QLabel *m_libraryEmpty = nullptr;
+    QPushButton *m_sourceFilterClear = nullptr;
+    QVector<SourceLibrary::Entry> m_libraryEntries;
+    QByteArray m_librarySignature;
+    QByteArray m_sourceFilterSha;
+    QSet<QString> m_sourceFilterWorks;
+    QThreadPool *m_libraryPool = nullptr;               // one worker; joined on destruction
+    std::shared_ptr<std::atomic<bool>> m_libraryCancel; // the latest build's cancel flag
     class NavItem *m_navHome = nullptr;
     class SegmentedTabs *m_homeTabs = nullptr;
     class NotesTable *m_notesTable = nullptr;

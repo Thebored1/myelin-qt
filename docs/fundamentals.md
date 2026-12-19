@@ -75,6 +75,11 @@ instant and regressions fail the build.
 - PDF geometry comes from pdfium (`third_party/pdfium`, `dlopen`'d); QtPdf
   page text remains the offset authority. Never get geometry through
   `QPdfDocument::getSelection*` on a hot path (it re-parses the page).
+- Route views record intended framing (world frame, reference aspect,
+  target object IDs and a geometry signature). Viewport aspect changes fit the
+  intended frame; edits that move/resize/remove intended objects mark the view
+  stale. Never silently reroute a stale view: the author reframes it, and
+  stale views block export.
 
 **Enforcement:** `perf-bench` ctest, `MYELIN_PERF_SCALE` only scales budgets on
 slow CI machines, and `fundamentals-test` checks the benchmark gate exists and
@@ -93,6 +98,9 @@ Native creation must stay editable and structured:
 - **Shape/connector** → vector geometry/relationships.
 - **Structured visual** → data + visual recipe rendered live
   (timeline/matrix/radar/map/relations), never an arbitrary pasted bitmap.
+  Calculations (proportions, value scaling, colours, label geometry) live in
+  one C++ display-list layer serialized for the exported reader; the web
+  reader paints that list rather than reimplementing chart math.
 - **Group** → objects + relationships (`CanvasGroup` + link ids).
 - **Liquid blocks/anchor quotes** → exact source text slices + page offsets.
 
@@ -119,10 +127,17 @@ objects stay native.
   through the verification ladder.
 - Licence/bundling decisions are per file/location; a CC BY preprint never
   makes a publisher PDF bundleable.
+- Canvas source objects and the canvas source manifest record the immutable
+  SHA-256 identity of each private copy. Loading, comparison/process preview
+  and export verify those hashes; replaced or missing bytes block export
+  loudly, and old curated stages cannot silently resolve against changed
+  bytes.
+- Canvas export fails loudly if a source file/page is missing, unreadable or
+  cannot be rendered; it never degrades to a placeholder and returns success.
 
 **Enforcement:** `semantic-test`/`regression-test` source copy/hash tests and
 fundamentals private-copy checks (read-only copies, original edits do not
-change copies).
+change copies); Canvas manifest/export verification tests in `regression-test`.
 
 ---
 

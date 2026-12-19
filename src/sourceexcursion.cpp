@@ -1,5 +1,6 @@
 #include "sourceexcursion.h"
 
+#include "pinchzoom.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -83,12 +84,25 @@ protected:
     void wheelEvent(QWheelEvent *event) override
     {
         if (event->modifiers() & Qt::ControlModifier) {
-            const int steps = int(event->angleDelta().y() / 120);
-            if (steps != 0) zoomBy(std::pow(1.15, steps));
+            if (!qFuzzyIsNull(PinchZoom::wheelSteps(event))) {
+                zoomBy(PinchZoom::wheelFactor(event, 1.15));
+            }
             event->accept();
             return;
         }
         QGraphicsView::wheelEvent(event);
+    }
+
+    bool viewportEvent(QEvent *event) override
+    {
+        const qreal factor = PinchZoom::gestureFactor(event);
+        if (factor > 0) {
+            // AnchorUnderMouse keeps the pinched point under the fingers.
+            zoomBy(factor);
+            event->accept();
+            return true;
+        }
+        return QGraphicsView::viewportEvent(event);
     }
 
 private:

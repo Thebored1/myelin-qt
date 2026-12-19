@@ -171,6 +171,45 @@ int main(int argc, char **argv)
         && !curationUi.contains(QStringLiteral("setStyleSheet"));
     check(curatedWiring, "curated stages/alternatives are native, wired, and separate from history");
 
+    // Web/desktop parity, source identity, route intent and interaction guards
+    // from the MyelinWeb review.
+    {
+        const QString storeSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvasstore.cpp")));
+        const QString visualSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvasvisuals.cpp")));
+        const QString cameraSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvaswidget_camera.cpp")));
+        const QString historySrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvaswidget_history.cpp")));
+        const QString inputSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvaswidget_input.cpp")));
+        const QString readerJs = QString::fromUtf8(
+            readFile(root + QStringLiteral("/resources/canvas_reader.js")));
+        const QString readerHtml = QString::fromUtf8(
+            readFile(root + QStringLiteral("/resources/canvas_reader.html")));
+        const bool reviewGuards = storeSrc.contains(QStringLiteral("verifySourceManifest"))
+            && storeSrc.contains(QStringLiteral("source_sha256"))
+            && storeSrc.contains(QStringLiteral("source_hashes"))
+            && exporter.contains(QStringLiteral("verifyWorkSources"))
+            && exporter.contains(QStringLiteral("export blocked"))
+            && exporter.contains(QStringLiteral("CanvasVisuals::display"))
+            && visualSrc.contains(QStringLiteral("paintDisplay"))
+            && cameraSrc.contains(QStringLiteral("effectiveViewZoom"))
+            && cameraSrc.contains(QStringLiteral("refreshViewStaleness"))
+            && cameraSrc.contains(QStringLiteral("sceneSignature"))
+            && historySrc.contains(QStringLiteral("coalesce"))
+            && inputSrc.contains(QStringLiteral("CanvasWork::kWidth"))
+            && readerJs.contains(QStringLiteral("visual_display"))
+            && readerJs.contains(QStringLiteral("openSourceExcursion"))
+            && readerJs.contains(QStringLiteral("activateLinkForObject"))
+            && readerJs.contains(QStringLiteral("prevRouteView"))
+            && readerHtml.contains(QStringLiteral("sourceExcursion"))
+            && readerHtml.contains(QStringLiteral("prevBtn"));
+        check(reviewGuards,
+              "visual display list, source identity, route intent, history gesture split and web interaction are guarded");
+    }
+
     // Persistence stores must use atomic writes; SQLite history/search stores WAL.
     for (const char *store : {"notestore.cpp", "canvasstore.cpp", "documentstore.cpp"}) {
         const QString text = QString::fromUtf8(

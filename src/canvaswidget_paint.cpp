@@ -444,9 +444,11 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
         label = tr("No views yet — add views in Edit mode");
     } else {
         const int shown = qBound(1, qRound(m_routePos) + 1, n);
-        label = m_exploring ? tr("Exploring · view %1 / %2").arg(shown).arg(n)
-                            : tr("View %1 / %2 · scroll to move · drag to explore")
-                                  .arg(shown).arg(n);
+        const QString &name = m_canvas.views.at(shown - 1).name;
+        const QString where = name.isEmpty() ? tr("View %1 / %2").arg(shown).arg(n)
+                                             : tr("%1 · %2 / %3").arg(name).arg(shown).arg(n);
+        label = m_exploring ? tr("Exploring · %1 · Esc returns").arg(where)
+                            : tr("%1 · scroll to move · drag to explore").arg(where);
     }
     QFont font(Theme::InterfaceMonoFamily);
     font.setPixelSize(11);

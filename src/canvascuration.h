@@ -6,6 +6,7 @@
 #include <QDialog>
 #include <QRectF>
 #include <QString>
+#include <QStringList>
 
 #include <functional>
 
@@ -39,6 +40,12 @@ bool parseAlternativeSnapshot(const QByteArray &bytes, AlternativePayload *out,
 CanvasWork groupPreviewWork(const CanvasWork &live, const CanvasAlternative &alt,
                             const QByteArray &payload, bool selected,
                             QRectF *fitRect, QString *error = nullptr);
+
+// Verify every source object against its recorded immutable SHA-256. Errors
+// name the source (and prevent retired stages from resolving against replaced
+// bytes). Used by comparison/process previews and Canvas export.
+bool verifyWorkSources(const CanvasWork &work, QStringList *errors = nullptr);
+bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors = nullptr);
 
 QString objectSummary(const CanvasObject &object);
 QString alternativeStatusName(const QString &status);

@@ -1,5 +1,7 @@
 #include "canvasstore.h"
 
+#include "anchor.h"
+
 #include <QDebug>
 #include <QDir>
 #include <QCryptographicHash>
@@ -34,6 +36,17 @@ QJsonArray pointArray(const QVector<QPointF> &points)
     return out;
 }
 
+QString shaToHex(const QByteArray &sha)
+{
+    return QString::fromLatin1(sha.toHex());
+}
+
+QByteArray shaFromHex(const QJsonValue &value)
+{
+    const QByteArray sha = QByteArray::fromHex(value.toString().toLatin1());
+    return sha.size() == 32 ? sha : QByteArray();
+}
+
 QVector<QPointF> pointsFromArray(const QJsonArray &a)
 {
     QVector<QPointF> out;
@@ -62,6 +75,7 @@ QJsonObject CanvasObject::toJson() const
         {QStringLiteral("page"), page},
     };
     if (!sourcePath.isEmpty()) o.insert(QStringLiteral("source_path"), sourcePath);
+    if (sourceSha256.size() == 32) o.insert(QStringLiteral("source_sha256"), shaToHex(sourceSha256));
     if (!sourceRect.isNull() && sourceRect.width() > 0 && sourceRect.height() > 0) {
         o.insert(QStringLiteral("source_rect"), rectArray(sourceRect));
     }
@@ -101,6 +115,7 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.italic = json.value(QStringLiteral("italic")).toBool();
     o.align = qBound(0, json.value(QStringLiteral("align")).toInt(), 2);
     o.sourcePath = json.value(QStringLiteral("source_path")).toString();
+    o.sourceSha256 = shaFromHex(json.value(QStringLiteral("source_sha256")));
     o.page = qMax(0, json.value(QStringLiteral("page")).toInt());
     o.sourceRect = rectFromArray(json.value(QStringLiteral("source_rect")).toArray());
     if (o.sourceRect.width() <= 0 || o.sourceRect.height() <= 0) o.sourceRect = QRectF();
@@ -173,21 +188,52 @@ CanvasGroup CanvasGroup::fromJson(const QJsonObject &json)
 
 QJsonObject CanvasView::toJson() const
 {
-    return QJsonObject{
+    QJsonObject json{
         {QStringLiteral("id"), id},
         {QStringLiteral("center_x"), centerX},
         {QStringLiteral("center_y"), centerY},
         {QStringLiteral("zoom"), zoom},
     };
+    // Optional: omitted when empty so unnamed views keep their old encoding
+    // (and old history snapshots keep deduplicating).
+    if (!name.isEmpty()) json.insert(QStringLiteral("name"), name);
+    if (!frame.isEmpty()) json.insert(QStringLiteral("frame"), rectArray(frame));
+    if (fit != QLatin1String("width")) json.insert(QStringLiteral("fit"), fit);
+    if (referenceAspect > 0) json.insert(QStringLiteral("reference_aspect"), referenceAspect);
+    if (!targetIds.isEmpty()) {
+        QJsonArray targets;
+        for (const QString &id : targetIds) targets.append(id);
+        json.insert(QStringLiteral("targets"), targets);
+    }
+    if (!sceneSignature.isEmpty()) json.insert(QStringLiteral("scene_signature"), sceneSignature);
+    if (stale) {
+        json.insert(QStringLiteral("stale"), true);
+        if (!staleReason.isEmpty()) json.insert(QStringLiteral("stale_reason"), staleReason);
+    }
+    return json;
 }
 
 CanvasView CanvasView::fromJson(const QJsonObject &json)
 {
     CanvasView v;
     v.id = json.value(QStringLiteral("id")).toString();
+    v.name = json.value(QStringLiteral("name")).toString().simplified();
     v.centerX = json.value(QStringLiteral("center_x")).toDouble(540);
     v.centerY = json.value(QStringLiteral("center_y")).toDouble(360);
     v.zoom = qBound<qreal>(0.2, json.value(QStringLiteral("zoom")).toDouble(1.0), 8.0);
+    v.frame = rectFromArray(json.value(QStringLiteral("frame")).toArray());
+    if (v.frame.width() <= 0 || v.frame.height() <= 0) v.frame = QRectF();
+    v.fit = json.value(QStringLiteral("fit")).toString(QStringLiteral("width"));
+    if (v.fit != QLatin1String("frame") || v.frame.isEmpty()) v.fit = QStringLiteral("width");
+    v.referenceAspect = json.value(QStringLiteral("reference_aspect")).toDouble(0.0);
+    if (v.referenceAspect <= 0) v.referenceAspect = 0;
+    for (const QJsonValue &target : json.value(QStringLiteral("targets")).toArray()) {
+        const QString id = target.toString();
+        if (!id.isEmpty() && !v.targetIds.contains(id)) v.targetIds.append(id);
+    }
+    v.sceneSignature = json.value(QStringLiteral("scene_signature")).toString();
+    v.stale = json.value(QStringLiteral("stale")).toBool(false);
+    v.staleReason = json.value(QStringLiteral("stale_reason")).toString();
     return v;
 }
 
@@ -339,6 +385,12 @@ QJsonObject CanvasWork::toJson() const
     for (const CanvasAlternative &alt : alternatives) alternativeArray.append(alt.toJson());
     QJsonArray sourceArray;
     for (const QString &source : sources) sourceArray.append(source);
+    QJsonObject sourceHashObject;
+    for (auto it = sourceHashes.cbegin(); it != sourceHashes.cend(); ++it) {
+        if (it.value().size() == 32 && !it.key().isEmpty()) {
+            sourceHashObject.insert(it.key(), shaToHex(it.value()));
+        }
+    }
     return QJsonObject{
         {QStringLiteral("id"), id},
         {QStringLiteral("title"), title},
@@ -351,6 +403,7 @@ QJsonObject CanvasWork::toJson() const
         {QStringLiteral("stages"), stageArray},
         {QStringLiteral("alternatives"), alternativeArray},
         {QStringLiteral("sources"), sourceArray},
+        {QStringLiteral("source_hashes"), sourceHashObject},
     };
 }
 
@@ -435,7 +488,25 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
 
     for (const QJsonValue &value : json.value(QStringLiteral("sources")).toArray()) {
         const QString path = value.toString();
-        if (!path.isEmpty()) canvas.sources.append(path);
+        if (!path.isEmpty() && !canvas.sources.contains(path)) canvas.sources.append(path);
+    }
+    const QJsonObject hashObject = json.value(QStringLiteral("source_hashes")).toObject();
+    for (auto it = hashObject.constBegin(); it != hashObject.constEnd(); ++it) {
+        const QByteArray sha = shaFromHex(it.value());
+        if (sha.size() == 32) canvas.sourceHashes.insert(it.key(), sha);
+    }
+    // Reconcile the source manifest with object-level identities. A conflict
+    // is preserved for verification to report rather than silently rewritten.
+    for (CanvasObject &object : canvas.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        if (!canvas.sources.contains(object.sourcePath)) canvas.sources.append(object.sourcePath);
+        if (object.sourceSha256.size() == 32) {
+            if (!canvas.sourceHashes.contains(object.sourcePath)) {
+                canvas.sourceHashes.insert(object.sourcePath, object.sourceSha256);
+            }
+        } else if (canvas.sourceHashes.contains(object.sourcePath)) {
+            object.sourceSha256 = canvas.sourceHashes.value(object.sourcePath);
+        }
     }
     if (!canvas.created.isValid()) canvas.created = canvas.modified;
     if (!canvas.modified.isValid()) canvas.modified = canvas.created;
@@ -484,6 +555,7 @@ bool CanvasStore::save(CanvasWork canvas, bool touch)
 {
     const int index = indexOf(canvas.id);
     if (index < 0) return false;
+    ensureSourceHashes(canvas);
     if (touch) canvas.modified = QDateTime::currentDateTime();
     QSaveFile file(filePath(canvas.id));
     if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
@@ -616,6 +688,67 @@ QString CanvasStore::importSource(const QString &id, const QString &path) const
     return target;
 }
 
+void CanvasStore::ensureSourceHashes(CanvasWork &canvas) const
+{
+    for (CanvasObject &object : canvas.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        if (!canvas.sources.contains(object.sourcePath)) canvas.sources.append(object.sourcePath);
+        if (!QFileInfo::exists(object.sourcePath)) continue;
+        QByteArray actual;
+        if (object.sourceSha256.size() == 32) {
+            actual = object.sourceSha256; // preserve existing identity for verification
+        } else if (canvas.sourceHashes.contains(object.sourcePath)
+                   && canvas.sourceHashes.value(object.sourcePath).size() == 32) {
+            object.sourceSha256 = canvas.sourceHashes.value(object.sourcePath);
+            actual = object.sourceSha256;
+        } else {
+            actual = AnchorResolver::cachedFileSha256(object.sourcePath);
+            if (actual.size() == 32) object.sourceSha256 = actual;
+        }
+        if (!canvas.sourceHashes.contains(object.sourcePath)) {
+            if (object.sourceSha256.size() == 32) canvas.sourceHashes.insert(object.sourcePath, object.sourceSha256);
+            else if (actual.size() == 32) canvas.sourceHashes.insert(object.sourcePath, actual);
+        }
+    }
+}
+
+bool CanvasStore::verifySourceManifest(const CanvasWork &canvas, QStringList *errors) const
+{
+    bool ok = true;
+    auto fail = [&](const QString &message) {
+        ok = false;
+        if (errors) errors->append(message);
+    };
+    for (const CanvasObject &object : canvas.objects) {
+        if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
+        const QString path = object.sourcePath;
+        const QFileInfo info(path);
+        const QByteArray manifest = canvas.sourceHashes.value(path);
+        const QByteArray recorded = object.sourceSha256.size() == 32 ? object.sourceSha256 : manifest;
+        if (manifest.size() == 32 && object.sourceSha256.size() == 32
+            && manifest != object.sourceSha256) {
+            fail(QStringLiteral("Source identity mismatch between manifest and object: %1")
+                     .arg(info.fileName()));
+            continue;
+        }
+        if (recorded.size() != 32) {
+            fail(QStringLiteral("Source has no recorded SHA-256 identity: %1").arg(info.fileName()));
+            continue;
+        }
+        if (!info.isFile()) {
+            fail(QStringLiteral("Source file is missing: %1").arg(path));
+            continue;
+        }
+        const QByteArray actual = AnchorResolver::cachedFileSha256(path);
+        if (actual.size() != 32) {
+            fail(QStringLiteral("Source could not be hashed: %1").arg(info.fileName()));
+        } else if (actual != recorded) {
+            fail(QStringLiteral("Source bytes changed since recorded: %1").arg(info.fileName()));
+        }
+    }
+    return ok;
+}
+
 void CanvasStore::load()
 {
     m_canvases.clear();
@@ -639,6 +772,12 @@ void CanvasStore::load()
             qWarning().noquote() << "canvas store: skipping record with mismatched id"
                                  << info.filePath();
             continue;
+        }
+        ensureSourceHashes(canvas);
+        QStringList problems;
+        if (!verifySourceManifest(canvas, &problems)) {
+            qWarning().noquote() << "canvas store: source verification failed for" << canvas.id
+                                 << ":" << problems.join(QStringLiteral("; "));
         }
         m_canvases.append(canvas);
     }

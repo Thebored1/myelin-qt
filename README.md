@@ -8,7 +8,12 @@ Notes are one kind of work, not the only one.
 - Create, edit and delete notes
 - Open a PDF, EPUB, HTML, Markdown or text file as its own **document**, with no note attached
 - **+ New work** opens a screen to choose: create a note, or open a document
-- Home lists both: **All**, **Notes**, **Documents**, and Recents mixes them
+- Home lists every work: **All**, **Notes**, **Documents**, **Canvases**
+- The Home sidebar's **Sources** library lists every source used across your work, grouped
+  by file identity (SHA-256, so each work's private copy of the same paper is one entry),
+  with how many works use it. Click a source to show only the work that uses it (click
+  again or **✕ Show all work** to clear); right-click to open it or copy its hash. Built on
+  a background thread from the cached hashes
 - Search across note titles and content, and across every attached or standalone source
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)
@@ -43,31 +48,50 @@ note.
 ## Canvas works
 
 **+ New work → Create canvas** opens a 1080-unit-wide canvas (height grows with the work).
-Objects are placed freely: **+ Text** adds a wrapped text block, **+ Source** imports a
-PDF, image or other source file (survey, measurements, model) as a private copy and
-places a window onto it. Drag to move, drag the lower-right handle to resize, and
-**Edit** sets text content/font/alignment or a source's page and crop rectangle (PDF
-points, or image pixels; width/height 0 means the whole source). PDF and image source
+Objects are placed freely: **+ Source** imports a PDF, image or other source file
+(survey, measurements, model) as a private copy and places a window onto it; **+ Insert**
+adds text, a numbered callout label, a vector shape or a structured visual. Drag to move,
+drag the lower-right handle to resize, and **Edit** (F2, or double-click a non-source
+object) sets text content/font/alignment or a source's page and crop rectangle (PDF
+points, or image pixels; width/height 0 means the whole source).
+
+The canvas header is mode-aware. Composing shows **+ Source**, **+ Insert**, **Compose**
+(group, align, distribute, order, mask), **Curate** (stages and alternatives), undo/redo
+and **History**; **Edit** and **Link** appear only while something is selected. Reading
+shows only **Overview**, **Free inspect** / **Return to route** and **Process**.
+Right-click an object for its actions (edit, link/unlink, group, align, order, mask,
+retain as alternative, delete) or empty canvas to insert, add a view or capture a stage.
+Shortcuts while the canvas has focus: Del delete, F2 edit, Ctrl+A select all, Ctrl+G /
+Ctrl+Shift+G group/ungroup, Ctrl+] / Ctrl+[ forward/backward, Ctrl+Shift+] / Ctrl+Shift+[
+front/back, arrows nudge (Shift ×10).
+
+**Pinch to zoom.** A touchpad pinch zooms the canvas (around the point between your
+fingers), the PDF source view, Liquid and the full-screen source excursion, as Ctrl+wheel
+does. Both native touchpad gestures (X11 XInput 2.4, Wayland) and the fine-grained
+Ctrl+wheel stream some touchpads send for a pinch are handled. PDF and image source
 windows render the original bytes live — never a frozen crop, and the PDF is never
 modified; other file types sit as live source cards that open in their own application.
 
 **Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
 full-screen source excursion: images open at native full resolution, PDFs render a
 high-resolution page, and the authored crop region is highlighted. Fit, 1:1, zoom
-(Ctrl+wheel / − / +) and drag-pan let the reader survey details. **Open original ↗**
+(touchpad pinch, Ctrl+wheel / − / +) and drag-pan let the reader survey details. **Open original ↗**
 hands the private source copy to the system application for surveys, measurements or
 model inspection. **← Back to canvas** (or Esc) closes the excursion and returns to the
 exact canvas camera they left.
 
 **Stop and inspect freely.** In Read mode, scroll follows the directed route until the
-reader pauses — **Free inspect**, **Overview**, dragging, Ctrl+wheel, or opening a
+reader pauses — **Free inspect**, **Overview**, dragging, pinching, Ctrl+wheel, or opening a
 linked relation all leave the route position untouched while the canvas behaves like a
 free pan/zoom surface. **Return to route** (or Esc) flies back to that exact route place;
 scrolling again resumes the route from there.
 
 **Views** are an ordered list of camera positions (centre + zoom) over the same canvas,
 not copied panels or exports. Author them in Edit mode: frame the canvas and press
-**Add view**; reorder with ↑ / ↓; click a view to fly there. In **Read** mode, scrolling
+**+ Add view**; reorder with ↑ / ↓; click a view to fly there. Double-click a view to
+name it (the name shows in the reading HUD and the exported reader); right-click a view
+to rename, **Update to current camera**, move or remove it. While reading, the list
+follows the route. In **Read** mode, scrolling
 moves the canvas physically between views (smooth pan/zoom interpolation, reversible by
 scrolling back). **Overview** fits the whole sheet. The canvas
 sheet stays 1080 logical units wide so relationships remain bounded enough to turn into
@@ -101,11 +125,11 @@ History is a private undo/crash log. The Work also carries **curated presentatio
 explicitly choose:
 
 - **Retain a rejected alternative:** select a panel (or group its objects), use
-  **Compose → Retain selection as alternative…**, give it a name, status (`rejected`,
+  **Curate → Retain selection as alternative…** (or right-click the selection), give it a name, status (`rejected`,
   `exploration`, `candidate`), an authored decision and optional comparison framing.
   The live group stays selected; the alternative keeps a native snapshot of that group's
   objects and links — never a flattened image.
-- **Compare and promote:** **Compose → Compare / promote alternatives…** shows the live
+- **Compare and promote:** **Curate → Compare alternatives…** shows the live
   selected group beside a retained alternative at the same framing, with the decision
   text. **Promote to selected** restores the alternative's native construction as the live
   group in one undoable edit.
@@ -114,11 +138,13 @@ explicitly choose:
   `Show in reader process view`. Curated stages and alternatives live content-addressed
   under `canvases/<id>/curated/` (SHA-256 verified, atomic, read-only) — deleting undo
   history never deletes them.
-- **Process view:** the canvas **Process** button opens the reader-facing excursion:
+- **Process view:** the canvas **Process** button (Read mode) or **Curate → Preview
+  process view** opens the reader-facing excursion:
   curated stages, selected vs rejected alternative comparisons, and **Construction**
   listing the current native objects (text, live sources, vector shapes, data+recipe
   visuals, groups and links). **← Back to Work** returns to the exact canvas camera/route.
-- **Stages manager:** **Compose → Stages…** captures the current canvas as a stage,
+- **Stages manager:** **Curate → Capture stage…** captures the current canvas directly;
+  **Curate → Stages…** also captures the current canvas as a stage,
   reorders, edits, shows/hides or deletes curated stages; **Pin from history…** opens the
   history dialog.
 
@@ -235,6 +261,22 @@ View state — Liquid mode, page, zoom and markup visibility — is stored per
 source path, so every note and standalone document keeps its own opening
 view, including separate copies of the same paper. Source marks are
 content-addressed by document bytes instead, so they follow the file.
+
+## Source identity, route intent and exported reader interactions
+
+- Canvas source windows and the canvas source manifest record the SHA-256 of each private copy.
+  Replaced or missing bytes fail verification and block export; export also fails if a PDF page
+  cannot be rendered or an image is unreadable.
+- Each authored view records its intended frame, reference aspect, target objects and a geometry
+  signature. Moving, resizing or removing intended objects marks the view **⚠ stale**; reframe it
+  (right-click → Update to current camera) before publishing. Stale views are never silently
+  rerouted and block export.
+- The desktop and exported readers share one visual display list (timeline/matrix/radar/map/
+  relations calculations are computed once in C++ and painted by the web reader), so value scaling,
+  proportions and colours do not drift between platforms.
+- The exported Canvas reader supports desktop and touch interaction: previous/next view controls,
+  source-window taps/double-clicks opening a full-screen Source with pan/zoom/crop highlight and
+  exact camera return, support-link reveal framing, Process, and Construction inspection.
 
 ## Publishing
 

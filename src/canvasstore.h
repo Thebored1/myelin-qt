@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
+#include <QHash>
 #include <QJsonObject>
+#include <QStringList>
 #include <QObject>
 #include <QPointF>
 #include <QRectF>
@@ -30,6 +33,7 @@ struct CanvasObject
     int align = 0;           // 0 left, 1 center, 2 right
     int callout = 0;         // >0: numbered callout badge for text/label
     QString sourcePath;      // imported private copy inside the canvas folder
+    QByteArray sourceSha256; // 32-byte identity of the source bytes (never path/filename)
     int page = 0;            // PDF page (0-based); images have one surface
     QRectF sourceRect;       // PDF points / image pixels; empty = whole source
     qreal opacity = 1.0;     // 0..1
@@ -78,9 +82,21 @@ struct CanvasGroup
 struct CanvasView
 {
     QString id;
+    QString name;            // optional author label ("Detail 3"); empty = "View N"
     qreal centerX = 540;
     qreal centerY = 360;
     qreal zoom = 1.0;        // 1.0 = the full 1080 logical width fits the viewport
+    // Intended framing and invalidation. New views record the visible world
+    // rectangle, reference aspect, focused object IDs and a scene signature.
+    // When target objects move/resize/disappear the view is marked stale (never
+    // silently rerouted). Legacy views with no intent keep their camera.
+    QRectF frame;            // world rect intended to be visible; empty = legacy
+    QString fit = QStringLiteral("width"); // "width" | "frame"
+    qreal referenceAspect = 0.0; // viewport w/h when authored
+    QVector<QString> targetIds;  // intended objects (empty = objects in frame)
+    QString sceneSignature;      // SHA-256 of target/frame geometry at capture
+    bool stale = false;
+    QString staleReason;
     QJsonObject toJson() const;
     static CanvasView fromJson(const QJsonObject &json);
 };
@@ -158,6 +174,7 @@ struct CanvasWork
     QVector<CanvasStage> stages;             // curated complete-work revisions
     QVector<CanvasAlternative> alternatives; // retained group versions
     QVector<QString> sources;      // private source copies owned by this canvas
+    QHash<QString, QByteArray> sourceHashes; // source manifest: path -> 32-byte SHA-256
 
     QString displayTitle() const;
     qreal contentHeight() const;
@@ -193,6 +210,12 @@ public:
                                  QString *error = nullptr) const;
     QByteArray readCuratedSnapshot(const QString &canvasId, const QString &hash,
                                    QString *error = nullptr) const;
+
+    // Source identity: fill missing hashes from the existing bytes (legacy
+    // canvases) and verify recorded hashes against the actual bytes. Never
+    // silently accepts replaced bytes or inconsistent manifest/object hashes.
+    void ensureSourceHashes(CanvasWork &canvas) const;
+    bool verifySourceManifest(const CanvasWork &canvas, QStringList *errors = nullptr) const;
 
 signals:
     void canvasesChanged();

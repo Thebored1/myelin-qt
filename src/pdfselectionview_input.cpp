@@ -1,4 +1,6 @@
 #include "pdfselectionview.h"
+
+#include "pinchzoom.h"
 #include "theme.h"
 #include "pdfiumlib.h"
 #include "sourceblock.h"
@@ -502,14 +504,24 @@ void PdfSelectionView::copySelection() const
 void PdfSelectionView::wheelEvent(QWheelEvent *event)
 {
     if (event->modifiers() & Qt::ControlModifier) {
-        const int steps = event->angleDelta().y() / 120;
-        if (steps != 0) {
-            zoomBy(std::pow(1.1, steps));
-            event->accept();
-            return;
-        }
+        // Fractional steps: a touchpad pinch sent as Ctrl+wheel is a stream
+        // of deltas far below one notch.
+        if (!qFuzzyIsNull(PinchZoom::wheelSteps(event))) zoomBy(PinchZoom::wheelFactor(event, 1.1));
+        event->accept();
+        return;
     }
     QPdfView::wheelEvent(event);
+}
+
+bool PdfSelectionView::viewportEvent(QEvent *event)
+{
+    const qreal factor = PinchZoom::gestureFactor(event);
+    if (factor > 0) {
+        zoomBy(factor);
+        event->accept();
+        return true;
+    }
+    return QPdfView::viewportEvent(event);
 }
 
 void PdfSelectionView::keyPressEvent(QKeyEvent *event)

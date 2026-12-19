@@ -51,10 +51,26 @@
   .object-detail { white-space:pre-wrap; color:var(--dim); font-size:13px; }
   .muted { color:var(--dim); }
   .back-link { margin-bottom:10px; }
+  .hidden { display:none !important; }
+  #toast { position:absolute; left:50%; bottom:18px; transform:translateX(-50%); z-index:25;
+           background:rgba(20,20,20,.92); border:1px solid var(--border); border-radius:8px;
+           padding:7px 12px; color:var(--text); font-size:13px; max-width:min(560px,86vw);
+           text-align:center; pointer-events:none; }
+  #sourceExcursion { position:fixed; inset:0; z-index:40; background:#1e1e1e; display:flex;
+                     flex-direction:column; }
+  .source-bar { display:flex; align-items:center; gap:8px; padding:10px 12px;
+                border-bottom:1px solid var(--border); background:#202020; }
+  .source-bar strong { flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .source-spacer { flex:1; }
+  .source-link { color:var(--accent); text-decoration:none; border:1px solid var(--border);
+                 border-radius:8px; padding:5px 10px; }
+  #sourceCanvas { flex:1; width:100%; min-height:0; display:block; touch-action:none;
+                  background:#1e1e1e; }
   @media (max-width: 760px) {
     #title { max-width:32vw; }
     #hud { padding:8px; gap:5px; }
     #routeLabel { display:none; }
+    .source-bar { flex-wrap:wrap; gap:5px; padding:8px; }
     #panel { width:100vw; border-left:0; }
     canvas.preview { height:240px; }
     .compare { grid-template-columns:1fr; }
@@ -67,6 +83,8 @@
   <div id="hud">
     <div id="title">{{TITLE}}</div>
     <div class="controls">
+      <button id="prevBtn" type="button" aria-label="Previous view">‹ View</button>
+      <button id="nextBtn" type="button" aria-label="Next view">View ›</button>
       <button id="overviewBtn" type="button">Overview</button>
       <button id="freeBtn" type="button">Free inspect</button>
       <button id="processBtn" type="button">Process</button>
@@ -74,6 +92,20 @@
     </div>
     <div id="routeLabel"></div>
   </div>
+  <div id="sourceExcursion" class="hidden" role="dialog" aria-modal="true" aria-label="Source inspection">
+    <div class="source-bar">
+      <button id="sourceBack" type="button">← Back to Work</button>
+      <strong id="sourceName"></strong>
+      <span class="source-spacer"></span>
+      <button id="sourceFit" type="button">Fit</button>
+      <button id="sourceActual" type="button">1:1</button>
+      <button id="sourceZoomOut" type="button" aria-label="Zoom out">−</button>
+      <button id="sourceZoomIn" type="button" aria-label="Zoom in">+</button>
+      <a id="sourceOriginal" class="source-link" target="_blank" rel="noopener">Open asset ↗</a>
+    </div>
+    <canvas id="sourceCanvas"></canvas>
+  </div>
+  <div id="toast" class="hidden" role="status"></div>
   <aside id="panel" class="hidden">
     <div class="panel-head">
       <strong id="panelTitle"></strong>

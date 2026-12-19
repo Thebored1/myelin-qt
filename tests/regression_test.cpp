@@ -7,6 +7,8 @@
 #include "canvasstore.h"
 #include "canvascuration.h"
 #include "canvaswidget.h"
+#include "canvasvisuals.h"
+#include "liquidview.h"
 #include "markdowneditor.h"
 #include "mainwindow.h"
 #include "exporter.h"
@@ -16,6 +18,7 @@
 #include "searchindex.h"
 #include "sourcemark.h"
 #include "sourceblock.h"
+#include "sourcelibrary.h"
 
 #include <QApplication>
 #include <QDir>
@@ -27,9 +30,17 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QLineF>
+#include <QMouseEvent>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
+#include <QWheelEvent>
+#include <QPushButton>
 #include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
+#include <QTest>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QThread>
@@ -139,6 +150,22 @@ static QByteArray makeEpub(const QByteArray &chapter)
     appendU32(out, centralOffset);
     appendU16(out, 0);
     return out;
+}
+
+
+static QVector<QJsonObject> visualItems(const QJsonObject &display, const QString &type)
+{
+    QVector<QJsonObject> out;
+    for (const QJsonValue &v : display.value(QStringLiteral("items")).toArray()) {
+        const QJsonObject item = v.toObject();
+        if (type.isEmpty() || item.value(QStringLiteral("type")).toString() == type) out.append(item);
+    }
+    return out;
+}
+
+static bool nearValue(qreal a, qreal b, qreal epsilon = 0.05)
+{
+    return qAbs(a - b) <= epsilon;
 }
 
 int main(int argc, char **argv)
@@ -419,6 +446,69 @@ int main(int argc, char **argv)
             if (canvas) {
                 canvas->addTextObject();
                 settle(10);
+                // Mode-aware header: composing tools are hidden while
+                // reading, and reading controls are hidden while composing.
+                QWidget *pane = canvas->parentWidget();
+                auto button = [pane](const QString &text) -> QPushButton * {
+                    for (QPushButton *b : pane->findChildren<QPushButton *>()) {
+                        if (b->text() == text) return b;
+                    }
+                    return nullptr;
+                };
+                QPushButton *insert = button(QStringLiteral("+ Insert"));
+                QPushButton *curate = button(QStringLiteral("Curate"));
+                QPushButton *process = button(QStringLiteral("Process"));
+                QPushButton *edit = button(QStringLiteral("Edit"));
+                QPushButton *mode = button(QStringLiteral("Read"));
+                check(insert && curate && process && edit && mode, "canvas header controls exist");
+                if (insert && curate && process && edit && mode) {
+                    check(insert->isVisible() && curate->isVisible() && !process->isVisible(),
+                          "Edit mode shows composing tools, not reader controls");
+                    check(edit->isVisible(), "selection actions show while an object is selected");
+                    canvas->selectObjects({});
+                    check(!edit->isVisible(), "selection actions hide without a selection");
+                    mode->click();
+                    settle(10);
+                    check(!insert->isVisible() && !curate->isVisible() && process->isVisible(),
+                          "Read mode hides composing tools and shows Process");
+                    mode->click();
+                    settle(10);
+                    check(insert->isVisible() && !process->isVisible(),
+                          "returning to Edit restores the composing header");
+                }
+
+                // Views list: a right-click must not fly the camera to the
+                // clicked view, or "Update to current camera" would record
+                // that view's own camera and change nothing.
+                auto *viewsList = window.findChild<QListWidget *>(QStringLiteral("CanvasViews"));
+                check(viewsList != nullptr, "canvas views list exists");
+                if (viewsList) {
+                    canvas->fitWorldRect(QRectF(0, 0, 1080, 400));
+                    canvas->addView();
+                    canvas->fitWorldRect(QRectF(0, 900, 540, 300));
+                    canvas->addView();
+                    settle(20);
+                    canvas->fitWorldRect(QRectF(300, 1500, 300, 200)); // the "current camera"
+                    const QPointF framed = canvas->cameraCenter();
+                    viewsList->setFocus();
+                    viewsList->setCurrentRow(1);
+                    settle(400); // keyboard-style change flies to view 2
+                    canvas->fitWorldRect(QRectF(300, 1500, 300, 200));
+                    const QRect rowRect = viewsList->visualItemRect(viewsList->item(0));
+                    QTest::mousePress(viewsList->viewport(), Qt::RightButton, {}, rowRect.center());
+                    QTest::mouseRelease(viewsList->viewport(), Qt::RightButton, {}, rowRect.center());
+                    settle(400);
+                    check(QLineF(canvas->cameraCenter(), framed).length() < 0.5,
+                          "right-clicking a view keeps the current camera");
+                    check(canvas->reframeView(0), "update to current camera changes the view");
+                    check(qAbs(canvas->views().at(0).centerY - framed.y()) < 0.5,
+                          "the view now holds the camera that was framed");
+                    QTest::mouseClick(viewsList->viewport(), Qt::LeftButton, {},
+                                      viewsList->visualItemRect(viewsList->item(1)).center());
+                    settle(400);
+                    check(qAbs(canvas->cameraCenter().y() - canvas->views().at(1).centerY) < 0.5,
+                          "left-clicking a view flies to it");
+                }
             }
             window.close();
             settle(50);
@@ -873,6 +963,206 @@ int main(int argc, char **argv)
         check(!shot.isNull(), "composition canvas paints");
     }
 
+    // Canvas UX: named/reframed views, route-follow signal, click-to-select
+    // without dirtying the work, right-click targeting.
+    {
+        CanvasView named;
+        named.id = QStringLiteral("v");
+        named.name = QStringLiteral("  Detail   3 ");
+        const QJsonObject namedJson = named.toJson();
+        check(CanvasView::fromJson(namedJson).name == QStringLiteral("Detail 3"),
+              "view names round-trip (simplified)");
+        named.name.clear();
+        check(!named.toJson().contains(QStringLiteral("name")),
+              "unnamed views keep the old JSON encoding");
+
+        CanvasWidget widget;
+        widget.resize(900, 700);
+        widget.show();
+        settle(30);
+        CanvasWork work;
+        work.id = QStringLiteral("ux");
+        widget.setCanvas(work);
+        widget.addView();
+        widget.fitWorldRect(QRectF(0, 600, 540, 400));
+        widget.addView();
+        check(widget.renameView(1, QStringLiteral("Second beat")), "views can be renamed");
+        check(widget.views().at(1).name == QStringLiteral("Second beat"), "view name stored");
+        widget.undo();
+        check(widget.views().at(1).name.isEmpty(), "view rename is undoable");
+        widget.redo();
+        widget.fitWorldRect(QRectF(0, 0, 1080, 300));
+        const QPointF camera = widget.cameraCenter();
+        check(widget.reframeView(0), "a view can be updated to the current camera");
+        check(qAbs(widget.views().at(0).centerY - camera.y()) < 0.01,
+              "reframed view records the current camera");
+        check(!widget.reframeView(0), "reframing to the same camera is a no-op");
+
+        int routeSignals = 0;
+        int lastRouteView = -1;
+        QObject::connect(&widget, &CanvasWidget::routeViewChanged, &widget, [&](int index) {
+            ++routeSignals;
+            lastRouteView = index;
+        });
+        widget.setMode(CanvasWidget::Mode::Read);
+        widget.setRoutePosition(0);
+        routeSignals = 0;
+        for (int i = 0; i <= 10; ++i) widget.setRoutePosition(i * 0.04); // 0 .. 0.4
+        check(routeSignals == 0, "route-follow signal is not emitted per scroll step");
+        widget.setRoutePosition(0.9);
+        check(routeSignals == 1 && lastRouteView == 1,
+              "route-follow signal fires once when the nearest view changes");
+        widget.setMode(CanvasWidget::Mode::Edit);
+
+        widget.fitWorldRect(QRectF(0, 0, 1080, 700));
+        widget.addTextObject();
+        const CanvasObject text = widget.selectedObject();
+        const QPoint onText = widget.worldToViewport(
+            QPointF(text.x + 20, text.y + 20)).toPoint();
+        const QPoint empty = widget.worldToViewport(QPointF(1060, 690)).toPoint();
+        int edits = 0;
+        QObject::connect(&widget, &CanvasWidget::edited, &widget, [&] { ++edits; });
+        QMouseEvent pressEmpty(QEvent::MouseButtonPress, empty, widget.mapToGlobal(empty),
+                               Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &pressEmpty);
+        QMouseEvent releaseEmpty(QEvent::MouseButtonRelease, empty, widget.mapToGlobal(empty),
+                                 Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &releaseEmpty);
+        check(!widget.hasSelection(), "clicking empty canvas clears the selection");
+        QMouseEvent press(QEvent::MouseButtonPress, onText, widget.mapToGlobal(onText),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, onText, widget.mapToGlobal(onText),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &release);
+        check(widget.hasSelection() && widget.selectedObject().id == text.id,
+              "clicking an object selects it");
+        check(edits == 0, "a click without movement does not mark the canvas edited");
+
+        QMouseEvent rightEmpty(QEvent::MouseButtonPress, empty, widget.mapToGlobal(empty),
+                               Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &rightEmpty);
+        check(!widget.hasSelection(), "right-click on empty canvas targets the canvas");
+        QMouseEvent rightText(QEvent::MouseButtonPress, onText, widget.mapToGlobal(onText),
+                              Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &rightText);
+        check(widget.hasSelection() && widget.selectedObject().id == text.id,
+              "right-click selects the object under the cursor");
+        check(edits == 0, "right-click selection does not edit the canvas");
+    }
+
+    // Pinch-to-zoom: native touchpad zoom gestures and fine-grained Ctrl+wheel
+    // (how some touchpads report a pinch) zoom every zoomable surface.
+    {
+        auto pinch = [](QWidget *target, const QPointF &at, qreal value) {
+            QNativeGestureEvent event(Qt::ZoomNativeGesture,
+                                      QPointingDevice::primaryPointingDevice(), 2, at, at,
+                                      target->mapToGlobal(at), value, QPointF());
+            QApplication::sendEvent(target, &event);
+            return event.isAccepted();
+        };
+        auto ctrlWheel = [](QWidget *target, const QPointF &at, int angle) {
+            QWheelEvent event(at, target->mapToGlobal(at), QPoint(0, angle), QPoint(0, angle),
+                              Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(target, &event);
+        };
+
+        CanvasWidget canvas;
+        canvas.resize(900, 700);
+        canvas.show();
+        settle(30);
+        CanvasWork work;
+        work.id = QStringLiteral("pinch");
+        canvas.setCanvas(work);
+        canvas.fitWorldRect(QRectF(0, 0, 1080, 700));
+        const QPointF at(300, 250);
+        const QPointF worldBefore = canvas.viewportToWorld(at);
+        const qreal zoomBefore = canvas.cameraZoom();
+        check(pinch(&canvas, at, 0.25), "canvas accepts a pinch gesture");
+        check(qAbs(canvas.cameraZoom() - zoomBefore * 1.25) < 1e-6, "pinch out zooms the canvas in");
+        const QPointF worldAfter = canvas.viewportToWorld(at);
+        check(QLineF(worldBefore, worldAfter).length() < 0.01,
+              "canvas pinch keeps the point under the fingers fixed");
+        pinch(&canvas, at, -0.2);
+        check(qAbs(canvas.cameraZoom() - zoomBefore) < 1e-6, "pinch in zooms the canvas back out");
+        ctrlWheel(&canvas, at, 12); // a tenth of a notch
+        check(canvas.cameraZoom() > zoomBefore, "fine Ctrl+wheel (touchpad pinch) zooms the canvas");
+        canvas.addView();
+        canvas.setMode(CanvasWidget::Mode::Read);
+        settle(300);
+        check(!canvas.exploring(), "reading starts on the route");
+        pinch(&canvas, at, 0.1);
+        check(canvas.exploring(), "pinching while reading leaves the route for free inspect");
+
+        PdfSelectionView pdf;
+        pdf.resize(600, 500);
+        pdf.show();
+        settle(30);
+        const qreal pdfBefore = pdf.zoomFactor();
+        check(pinch(pdf.viewport(), QPointF(100, 100), 0.5), "PDF view accepts a pinch gesture");
+        check(pdf.zoomMode() == QPdfView::ZoomMode::Custom
+                  && qAbs(pdf.zoomFactor() - pdfBefore * 1.5) < 1e-6,
+              "pinch zooms the PDF view");
+        const qreal pdfPinched = pdf.zoomFactor();
+        ctrlWheel(pdf.viewport(), QPointF(100, 100), -24);
+        check(pdf.zoomFactor() < pdfPinched, "fine Ctrl+wheel zooms the PDF view out");
+
+        LiquidView liquid;
+        liquid.resize(500, 600);
+        liquid.show();
+        settle(30);
+        const qreal liquidBefore = liquid.zoom();
+        liquid.setZoom(1.0);
+        check(pinch(liquid.viewport(), QPointF(100, 100), 0.2), "Liquid view accepts a pinch gesture");
+        check(qAbs(liquid.zoom() - 1.2) < 1e-6, "pinch zooms the Liquid view");
+        liquid.setZoom(liquidBefore);
+    }
+
+    // Sources library groups private copies by byte identity, never by path.
+    {
+        auto write = [&sandbox](const QString &name, const QByteArray &bytes) {
+            const QString path = sandbox.filePath(name);
+            QFile file(path);
+            file.open(QIODevice::WriteOnly);
+            file.write(bytes);
+            return path;
+        };
+        const QString copyA = write(QStringLiteral("lib-note-copy.pdf"), "%PDF-same bytes");
+        const QString copyB = write(QStringLiteral("lib-canvas-copy.pdf"), "%PDF-same bytes");
+        const QString other = write(QStringLiteral("lib-other.png"), "different bytes");
+        using SourceLibrary::Use;
+        using SourceLibrary::WorkKind;
+        const QVector<Use> uses{
+            {copyA, QStringLiteral("n1"), QStringLiteral("Note one"), WorkKind::Note,
+             QStringLiteral("Attention Is All You Need")},
+            {copyB, QStringLiteral("c1"), QStringLiteral("Canvas one"), WorkKind::Canvas, QString()},
+            {copyA, QStringLiteral("n1"), QStringLiteral("Note one"), WorkKind::Note, QString()},
+            {other, QStringLiteral("n2"), QStringLiteral("Note two"), WorkKind::Note, QString()},
+            {sandbox.filePath(QStringLiteral("missing.pdf")), QStringLiteral("n3"),
+             QStringLiteral("Note three"), WorkKind::Note, QString()},
+        };
+        const QVector<SourceLibrary::Entry> entries = SourceLibrary::build(uses);
+        check(entries.size() == 2, "library groups copies with the same bytes and skips missing files");
+        if (entries.size() == 2) {
+            check(entries.at(0).workIds == QVector<QString>({QStringLiteral("n1"), QStringLiteral("c1")})
+                      && entries.at(0).paths.size() == 2,
+                  "one library entry lists every work and private copy with those bytes");
+            check(entries.at(0).name == QStringLiteral("Attention Is All You Need"),
+                  "library prefers paper metadata over the file name");
+            check(entries.at(1).name == QStringLiteral("lib-other")
+                      && entries.at(1).suffix == QStringLiteral("png"),
+                  "unnamed sources fall back to the file name");
+        }
+        check(SourceLibrary::signature(uses) == SourceLibrary::signature(uses),
+              "library signature is stable");
+        QVector<Use> renamed = uses;
+        renamed[1].workTitle = QStringLiteral("Canvas renamed");
+        check(SourceLibrary::signature(renamed) != SourceLibrary::signature(uses),
+              "library signature changes when a work title changes");
+        std::atomic<bool> cancelled{true};
+        check(SourceLibrary::build(uses, &cancelled).isEmpty(), "library build stops when cancelled");
+    }
+
     // Mask and grayscale treatment draw from live source bytes; no flattened
     // replacement object is created.
     {
@@ -1187,6 +1477,369 @@ int main(int argc, char **argv)
             stages.close();
             check(true, "curation dialogs open and close");
         }
+    }
+
+    // Shared visual calculation layer: one C++ display list is used by the
+    // desktop painter and exported reader. Golden geometry/value checks cover
+    // calculations that previously diverged between implementations.
+    {
+        QString sourceRoot = QStringLiteral(MYELIN_SOURCE_DIR);
+        QFile fixtureFile(sourceRoot + QStringLiteral("/tests/canvas_visuals_fixture.json"));
+        check(fixtureFile.open(QIODevice::ReadOnly), "visual fixture opens");
+        const QJsonObject fixture = QJsonDocument::fromJson(fixtureFile.readAll()).object();
+        auto objectFor = [&fixture](const char *key) {
+            return CanvasObject::fromJson(fixture.value(QLatin1String(key)).toObject());
+        };
+
+        const QJsonObject linear = CanvasVisuals::display(objectFor("timeline"));
+        const QVector<QJsonObject> circles = visualItems(linear, QStringLiteral("ellipse"));
+        check(circles.size() == 3
+                  && nearValue(circles.at(0).value(QStringLiteral("cx")).toDouble(), 28.0)
+                  && nearValue(circles.at(1).value(QStringLiteral("cx")).toDouble(), 210.0)
+                  && nearValue(circles.at(2).value(QStringLiteral("cx")).toDouble(), 392.0)
+                  && nearValue(circles.at(0).value(QStringLiteral("cy")).toDouble(), 120.0),
+              "visual fixture: numeric timeline is proportional");
+        const QJsonObject uneven = CanvasVisuals::display(objectFor("timelineUneven"));
+        const QVector<QJsonObject> unevenCircles = visualItems(uneven, QStringLiteral("ellipse"));
+        check(unevenCircles.size() == 3
+                  && nearValue(unevenCircles.at(0).value(QStringLiteral("cx")).toDouble(), 28.0)
+                  && nearValue(unevenCircles.at(1).value(QStringLiteral("cx")).toDouble(), 28.0 + 364.0 / 3.0)
+                  && nearValue(unevenCircles.at(2).value(QStringLiteral("cx")).toDouble(), 392.0),
+              "visual fixture: uneven timeline values stay proportional");
+
+        const QJsonObject radar = CanvasVisuals::display(objectFor("radar"));
+        const QVector<QJsonObject> radarPolys = visualItems(radar, QStringLiteral("polygon"));
+        QVector<QPair<qreal, qreal>> seriesPoints;
+        for (const QJsonObject &poly : radarPolys) {
+            const QJsonArray pts = poly.value(QStringLiteral("points")).toArray();
+            const QJsonArray fill = poly.value(QStringLiteral("fill")).toArray();
+            if (pts.size() == 4 && fill.size() == 4 && fill.at(3).toInt() == 56) {
+                for (const QJsonValue &p : pts) {
+                    const QJsonArray pair = p.toArray();
+                    seriesPoints.append({pair.at(0).toDouble(), pair.at(1).toDouble()});
+                }
+                break;
+            }
+        }
+        bool radarPoint = false;
+        for (const auto &[x, y] : seriesPoints) {
+            if (nearValue(x, 250.0) && nearValue(y, 294.4)) radarPoint = true;
+        }
+        check(radarPoint, "visual fixture: radar respects recipe max");
+
+        const QJsonObject matrix = CanvasVisuals::display(objectFor("matrix"));
+        QVector<int> matrixAlphas;
+        for (const QJsonObject &rect : visualItems(matrix, QStringLiteral("rect"))) {
+            const QJsonArray fill = rect.value(QStringLiteral("fill")).toArray();
+            if (fill.size() == 4) matrixAlphas.append(fill.at(3).toInt());
+        }
+        check(matrixAlphas.size() >= 4
+                  && matrixAlphas.at(0) < matrixAlphas.at(2)
+                  && matrixAlphas.at(2) > matrixAlphas.at(1)
+                  && qAbs(matrixAlphas.at(0) - 122) <= 3
+                  && qAbs(matrixAlphas.at(2) - 214) <= 3,
+              "visual fixture: matrix colour alpha normalises by max magnitude");
+        check(visualItems(matrix, QStringLiteral("label")).size() == 4,
+              "visual fixture: matrix hides values when recipe says show_values=false");
+
+        const QJsonObject map = CanvasVisuals::display(objectFor("map"));
+        const QVector<QJsonObject> mapPolys = visualItems(map, QStringLiteral("polygon"));
+        bool mapCorners = false;
+        if (!mapPolys.isEmpty()) {
+            const QJsonArray pts = mapPolys.first().value(QStringLiteral("points")).toArray();
+            mapCorners = pts.size() == 3
+                && nearValue(pts.at(0).toArray().at(0).toDouble(), 10.0)
+                && nearValue(pts.at(0).toArray().at(1).toDouble(), 10.0)
+                && nearValue(pts.at(1).toArray().at(0).toDouble(), 190.0)
+                && nearValue(pts.at(2).toArray().at(1).toDouble(), 90.0);
+        }
+        check(mapPolys.size() == 2 && mapCorners
+                  && visualItems(map, QStringLiteral("label")).isEmpty(),
+              "visual fixture: map bounds and label option are honoured");
+
+        const QJsonObject relations = CanvasVisuals::display(objectFor("relations"));
+        const QVector<QJsonObject> arrows = visualItems(relations, QStringLiteral("arrow"));
+        const QVector<QJsonObject> nodeRects = visualItems(relations, QStringLiteral("rect"));
+        bool relOk = arrows.size() == 1 && nodeRects.size() == 2;
+        if (relOk) {
+            const QJsonObject arrow = arrows.first();
+            const QJsonArray color = arrow.value(QStringLiteral("color")).toArray();
+            relOk = nearValue(arrow.value(QStringLiteral("x1")).toDouble(), 74.4)
+                && nearValue(arrow.value(QStringLiteral("y1")).toDouble(), 69.6)
+                && nearValue(arrow.value(QStringLiteral("x2")).toDouble(), 225.6)
+                && nearValue(arrow.value(QStringLiteral("y2")).toDouble(), 130.4)
+                && color.size() == 4 && color.at(0).toInt() == 255 && color.at(1).toInt() == 0;
+        }
+        check(relOk, "visual fixture: relation geometry and colours match");
+    }
+
+    // Fixes from the MyelinWeb review: discrete history coalescing, deleted
+    // live groups keeping alternatives readable, fail-loud source identity,
+    // route intent/aspect/staleness, 1080 sheet boundary.
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        HistoryStore history(sandbox.filePath(QStringLiteral("history-discrete.sqlite")));
+        check(history.open(), "discrete history opens");
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(20);
+        widget.setCanvasStore(&store);
+        widget.setHistoryStore(&history);
+        widget.setCanvas(work);
+        widget.addShapeObject(QStringLiteral("rect"));
+        widget.addShapeObject(QStringLiteral("rect"));
+        widget.flushHistory();
+        check(widget.canvas().objects.size() == 2, "two discrete adds produce two objects");
+        widget.undo();
+        check(widget.canvas().objects.size() == 1,
+              "undo after two identical discrete adds removes only the second");
+        widget.undo();
+        check(widget.canvas().objects.isEmpty(),
+              "second undo removes the first discrete add");
+        widget.redo();
+        widget.redo();
+        check(widget.canvas().objects.size() == 2, "redo restores both discrete adds");
+    }
+
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        CanvasObject text;
+        text.id = QStringLiteral("panel-a"); text.kind = QStringLiteral("text");
+        text.x = 80; text.y = 80; text.w = 260; text.h = 70;
+        text.text = QStringLiteral("Retained panel state");
+        CanvasObject shape;
+        shape.id = QStringLiteral("panel-b"); shape.kind = QStringLiteral("shape");
+        shape.shape = QStringLiteral("rect"); shape.x = 80; shape.y = 170;
+        shape.w = 260; shape.h = 120;
+        work.objects = {text, shape};
+        CanvasGroup group;
+        group.id = QStringLiteral("deleted-group"); group.name = QStringLiteral("Panel");
+        group.objectIds = {text.id, shape.id};
+        work.groups = {group};
+        check(store.save(work), "deleted-group canvas saves");
+        CanvasWidget widget;
+        widget.resize(900, 600); widget.show(); settle(20);
+        widget.setCanvasStore(&store); widget.setCanvas(work);
+        widget.selectObjects({text.id, shape.id});
+        QString error;
+        check(widget.retainSelectionAlternative(QStringLiteral("Wide framing"),
+                                                QStringLiteral("rejected"),
+                                                QStringLiteral("Kept after group deletion"),
+                                                true, &error),
+              "alternative retained before group deletion");
+        const CanvasAlternative alt = widget.canvas().alternatives.first();
+        widget.selectObjects(widget.canvas().groups.first().objectIds);
+        widget.removeSelectedObject();
+        check(widget.canvas().groups.isEmpty(), "live group is deleted");
+        const QByteArray raw = store.readCuratedSnapshot(work.id, alt.snapshot, &error);
+        QRectF selectedFit, altFit;
+        const CanvasWork selectedWork = CanvasCuration::groupPreviewWork(
+            widget.canvas(), alt, raw, true, &selectedFit, &error);
+        const CanvasWork altWork = CanvasCuration::groupPreviewWork(
+            widget.canvas(), alt, raw, false, &altFit, &error);
+        check(selectedWork.objects.isEmpty() && altWork.objects.size() == 2
+                  && altWork.objects.first().text == QStringLiteral("Retained panel state"),
+              "deleted live group leaves retained alternative independently readable");
+        AlternativeCompareDialog compare(widget.canvas(), work.id, &store, alt.id, true, nullptr);
+        compare.show(); settle(20); compare.close();
+        check(store.save(widget.canvas()), "deleted-group canvas saves after delete");
+        const QString out = sandbox.filePath(QStringLiteral("deleted-group-export"));
+        QDir().mkpath(out);
+        check(exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                           store.curatedDirectory(work.id), out, &error),
+              "retained alternative exports even after its live group is deleted");
+        QFile exportedFile(out + QStringLiteral("/work.json"));
+        exportedFile.open(QIODevice::ReadOnly);
+        const QJsonObject exported = QJsonDocument::fromJson(exportedFile.readAll()).object();
+        const QJsonArray alts = exported.value(QStringLiteral("alternatives")).toArray();
+        check(alts.size() == 1
+                  && alts.first().toObject().value(QStringLiteral("payload")).toObject()
+                         .value(QStringLiteral("objects")).toArray().size() == 2,
+              "exported alternative payload stays self-contained after group deletion");
+    }
+
+    {
+        const QString imagePath = sandbox.filePath(QStringLiteral("identity-source.png"));
+        QImage img(64, 48, QImage::Format_RGB32);
+        img.fill(QColor(20, 120, 80));
+        check(img.save(imagePath), "identity source image writes");
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        const QString copy = store.importSource(work.id, imagePath);
+        check(!copy.isEmpty(), "identity source copy imports");
+        check(store.save(work), "identity canvas saves");
+        CanvasWidget widget;
+        widget.resize(900, 600); widget.show(); settle(20);
+        widget.setCanvasStore(&store); widget.setCanvas(work);
+        check(widget.addSourceObject(copy), "source object added with identity");
+        const CanvasObject sourceObject = widget.selectedObject();
+        check(sourceObject.sourceSha256.size() == 32
+                  && widget.canvas().sourceHashes.value(copy) == sourceObject.sourceSha256,
+              "source object and manifest record the same SHA-256");
+        check(store.save(widget.canvas()), "identity canvas persists");
+        const QString persistedPath = QDir(store.canvasesDirectory())
+            .filePath(work.id + QStringLiteral(".json"));
+        QFile persisted(persistedPath);
+        persisted.open(QIODevice::ReadOnly);
+        const QJsonObject persistedJson = QJsonDocument::fromJson(persisted.readAll()).object();
+        check(persistedJson.value(QStringLiteral("source_hashes")).toObject()
+                  .value(copy).toString().size() == 64,
+              "source identity is persisted in the canvas source manifest");
+        QStringList problems;
+        check(store.verifySourceManifest(widget.canvas(), &problems) && problems.isEmpty(),
+              "unchanged source verifies against its manifest");
+        const QString out = sandbox.filePath(QStringLiteral("identity-export"));
+        QDir().mkpath(out);
+        QString exportError;
+        check(exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                           store.curatedDirectory(work.id), out, &exportError),
+              "verified source canvas exports");
+
+        QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
+        QFile changed(copy);
+        changed.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        changed.write("replaced bytes");
+        changed.close();
+        problems.clear();
+        check(!store.verifySourceManifest(widget.canvas(), &problems)
+                  && problems.join(QStringLiteral(" ")).contains(QStringLiteral("changed")),
+              "replaced source bytes fail identity verification");
+        exportError.clear();
+        check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), out, &exportError)
+                  && exportError.contains(QStringLiteral("changed")),
+              "export fails loudly naming changed source bytes");
+        QFile::remove(copy);
+        problems.clear();
+        check(!store.verifySourceManifest(widget.canvas(), &problems)
+                  && problems.join(QStringLiteral(" ")).contains(QStringLiteral("missing")),
+              "missing source file fails identity verification");
+        exportError.clear();
+        check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), out, &exportError)
+                  && exportError.contains(QStringLiteral("missing")),
+              "export fails loudly on a missing source");
+
+        const QString badPdf = sandbox.filePath(QStringLiteral("broken.pdf"));
+        QFile bad(badPdf);
+        bad.open(QIODevice::WriteOnly);
+        bad.write("not actually a PDF");
+        bad.close();
+        const QString badCopy = store.importSource(work.id, badPdf);
+        CanvasObject badObject;
+        badObject.id = QStringLiteral("bad-pdf");
+        badObject.kind = QStringLiteral("source");
+        badObject.sourcePath = badCopy;
+        badObject.sourceSha256 = AnchorResolver::fileSha256(badCopy);
+        CanvasWork badWork = widget.canvas();
+        badWork.objects = {badObject};
+        badWork.groups.clear();
+        badWork.links.clear();
+        badWork.sources = {badCopy};
+        badWork.sourceHashes = {{badCopy, badObject.sourceSha256}};
+        exportError.clear();
+        check(!exportCanvas(badWork, store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), out, &exportError)
+                  && exportError.contains(QStringLiteral("PDF")),
+              "export fails loudly on an unreadable PDF source");
+    }
+
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        CanvasObject shape;
+        shape.id = QStringLiteral("route-object");
+        shape.kind = QStringLiteral("shape");
+        shape.shape = QStringLiteral("rect");
+        shape.x = 100; shape.y = 100; shape.w = 200; shape.h = 140;
+        work.objects = {shape};
+        check(store.save(work), "route canvas saves");
+        CanvasWidget widget;
+        widget.resize(900, 600); widget.show(); settle(20);
+        widget.setCanvasStore(&store);
+        widget.setCanvas(work);
+        widget.selectObjects({shape.id});
+        widget.addView();
+        check(widget.views().size() == 1, "route view captured");
+        const CanvasView intent = widget.views().first();
+        check(intent.fit == QStringLiteral("frame") && !intent.frame.isEmpty()
+                  && intent.targetIds.contains(shape.id) && !intent.sceneSignature.isEmpty()
+                  && !intent.stale,
+              "new view stores intended framing, targets and signature");
+        CanvasObject edited = widget.canvas().objects.first();
+        edited.x = -50; edited.w = 200;
+        widget.updateSelectedObject(edited);
+        check(qFuzzyCompare(widget.canvas().objects.first().x, 0.0),
+              "object placement is clamped to the 1080 sheet left edge");
+        edited = widget.canvas().objects.first();
+        edited.x = 1000; edited.w = 200;
+        widget.updateSelectedObject(edited);
+        check(qFuzzyCompare(widget.canvas().objects.first().x, 880.0),
+              "object placement is clamped to the 1080 sheet right edge");
+        edited = widget.canvas().objects.first();
+        edited.x = 40; edited.w = 200; edited.h = 140;
+        widget.updateSelectedObject(edited);
+        check(widget.views().first().stale,
+              "moving a targeted object marks the route view stale");
+        const QString staleOut = sandbox.filePath(QStringLiteral("stale-export"));
+        QDir().mkpath(staleOut);
+        QString error;
+        check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), staleOut, &error)
+                  && error.contains(QStringLiteral("stale")),
+              "stale route view blocks export instead of silently rerouting");
+        check(widget.reframeView(0) && !widget.views().first().stale,
+              "reframing clears stale state with a new intent signature");
+
+        CanvasWidget portrait;
+        portrait.resize(600, 900); portrait.show(); settle(20);
+        portrait.setCanvas(widget.canvas());
+        portrait.setMode(CanvasWidget::Mode::Read);
+        portrait.goToView(0, false);
+        const QRectF frame = portrait.views().first().frame;
+        const QPointF topLeft = portrait.worldToViewport(frame.topLeft());
+        const QPointF bottomRight = portrait.worldToViewport(frame.bottomRight());
+        check(topLeft.x() >= -1.0 && topLeft.y() >= -1.0
+                  && bottomRight.x() <= portrait.width() + 1.0
+                  && bottomRight.y() <= portrait.height() + 1.0,
+              "route frame remains contained across viewport aspect ratios");
+
+        CanvasWork visualWork = store.createCanvas();
+        CanvasObject visual;
+        visual.id = QStringLiteral("export-visual");
+        visual.kind = QStringLiteral("visual");
+        visual.visualKind = QStringLiteral("timeline");
+        visual.x = 20; visual.y = 20; visual.w = 400; visual.h = 200;
+        visual.data = QJsonObject{{QStringLiteral("events"), QJsonArray{
+            QJsonObject{{QStringLiteral("at"), 10}, {QStringLiteral("label"), QStringLiteral("A")}},
+            QJsonObject{{QStringLiteral("at"), 30}, {QStringLiteral("label"), QStringLiteral("B")}}}}};
+        visualWork.objects = {visual};
+        check(store.save(visualWork), "visual export work saves");
+        const QString visualOut = sandbox.filePath(QStringLiteral("visual-export"));
+        QDir().mkpath(visualOut);
+        check(exportCanvas(visualWork, store.canvasDirectory(visualWork.id),
+                           store.curatedDirectory(visualWork.id), visualOut, &error),
+              "visual work exports");
+        QFile vf(visualOut + QStringLiteral("/work.json"));
+        vf.open(QIODevice::ReadOnly);
+        const QJsonObject vdoc = QJsonDocument::fromJson(vf.readAll()).object();
+        const QJsonObject vobj = vdoc.value(QStringLiteral("work")).toObject()
+            .value(QStringLiteral("objects")).toArray().first().toObject();
+        check(vobj.contains(QStringLiteral("visual_display"))
+                  && !vobj.value(QStringLiteral("visual_display")).toObject()
+                         .value(QStringLiteral("items")).toArray().isEmpty(),
+              "Canvas export attaches the shared visual display list");
+        QFile jsFile(QStringLiteral(MYELIN_SOURCE_DIR) + QStringLiteral("/resources/canvas_reader.js"));
+        jsFile.open(QIODevice::ReadOnly);
+        const QString js = QString::fromUtf8(jsFile.readAll());
+        check(js.contains(QStringLiteral("openSourceExcursion"))
+                  && js.contains(QStringLiteral("activateLinkForObject"))
+                  && js.contains(QStringLiteral("prevRouteView"))
+                  && js.contains(QStringLiteral("visual_display")),
+              "web reader wires Source excursion, link reveal, touch route and display list");
     }
 
     std::printf("%s (%d failures)\n",

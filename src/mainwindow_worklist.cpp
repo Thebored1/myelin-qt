@@ -342,12 +342,11 @@ void MainWindow::rebuildRecent()
     rows.reserve(m_store->notes().size() + m_documents->documents().size()
                  + m_canvases->canvases().size());
     static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
-    int noteCount = 0;
-    int documentCount = 0;
-    int canvasCount = 0;
+    // A sidebar source narrows Home to the works that use those bytes.
+    const bool bySource = !m_sourceFilterSha.isEmpty();
     for (const Note &note : m_store->notes()) {
-        ++noteCount;
         if (tab != 0 && tab != 1) continue;
+        if (bySource && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
         preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
@@ -355,16 +354,16 @@ void MainWindow::rebuildRecent()
                      int(note.documents.size()), note.modified, false, false});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        ++documentCount;
         if (tab != 0 && tab != 2) continue;
+        if (bySource && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
         rows.append({document.id, document.displayTitle(), name, 1,
                      document.modified, true, false});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        ++canvasCount;
         if (tab != 0 && tab != 3) continue;
+        if (bySource && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         int sourceObjects = 0;
         QStringList textPreview;
@@ -387,10 +386,7 @@ void MainWindow::rebuildRecent()
     const QString currentId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
         : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
     m_notesTable->setCurrentId(currentId);
-    QString subtitle = noteCount == 1 ? tr("1 note") : tr("%1 notes").arg(noteCount);
-    if (documentCount > 0) subtitle += tr(" · %1 docs").arg(documentCount);
-    if (canvasCount > 0) subtitle += tr(" · %1 canvases").arg(canvasCount);
-    m_workspaceCard->setSubtitle(subtitle);
+    refreshSourceLibrary(); // no-op unless the set of source uses changed
 }
 
 void MainWindow::loadPendingSources()

@@ -3,6 +3,7 @@
 #include "theme.h"
 
 #include <QFileInfo>
+#include <QCryptographicHash>
 #include <QFont>
 #include <QFontMetrics>
 #include <QFontMetricsF>
@@ -70,6 +71,101 @@ void CanvasWidget::fitWorldRect(const QRectF &worldRect)
     m_cameraSet = true;
     stopCameraAnimation();
     update();
+}
+
+QPointF CanvasWidget::viewCenter(const CanvasView &view) const
+{
+    if (view.fit == QLatin1String("frame") && !view.frame.isEmpty()) return view.frame.center();
+    return QPointF(view.centerX, view.centerY);
+}
+
+qreal CanvasWidget::effectiveViewZoom(const CanvasView &view) const
+{
+    if (view.fit == QLatin1String("frame") && !view.frame.isEmpty()
+        && view.frame.width() > 0 && view.frame.height() > 0 && width() > 0 && height() > 0) {
+        const qreal fitScale = qMin(width() / view.frame.width(),
+                                    height() / view.frame.height());
+        return qBound<qreal>(kMinZoom,
+            fitScale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
+    }
+    return view.zoom;
+}
+
+QRectF CanvasWidget::currentVisibleWorldRect() const
+{
+    if (width() <= 0 || height() <= 0) return {};
+    return QRectF(viewportToWorld(QPointF(0, 0)),
+                  viewportToWorld(QPointF(width(), height()))).normalized();
+}
+
+QString CanvasWidget::computeViewSignature(const CanvasView &view)
+{
+    QStringList lines;
+    if (!view.targetIds.isEmpty()) {
+        for (const QString &id : view.targetIds) {
+            const int index = objectIndexForId(id);
+            if (index < 0) {
+                lines.append(id + QStringLiteral("=missing"));
+                continue;
+            }
+            const QRectF b = objectBounds(index);
+            lines.append(QStringLiteral("%1=%2,%3,%4,%5").arg(id)
+                             .arg(qRound64(b.x() * 100.0))
+                             .arg(qRound64(b.y() * 100.0))
+                             .arg(qRound64(b.width() * 100.0))
+                             .arg(qRound64(b.height() * 100.0)));
+        }
+    } else if (!view.frame.isEmpty()) {
+        for (int i = 0; i < m_canvas.objects.size(); ++i) {
+            const QRectF b = objectBounds(i);
+            if (!b.intersects(view.frame)) continue;
+            lines.append(QStringLiteral("%1=%2,%3,%4,%5").arg(m_canvas.objects.at(i).id)
+                             .arg(qRound64(b.x() * 100.0))
+                             .arg(qRound64(b.y() * 100.0))
+                             .arg(qRound64(b.width() * 100.0))
+                             .arg(qRound64(b.height() * 100.0)));
+        }
+    } else {
+        return {};
+    }
+    std::sort(lines.begin(), lines.end());
+    return QString::fromLatin1(
+        QCryptographicHash::hash(lines.join(QLatin1Char('\n')).toUtf8(),
+                                 QCryptographicHash::Sha256).toHex());
+}
+
+void CanvasWidget::populateViewIntent(CanvasView &view)
+{
+    view.frame = currentVisibleWorldRect();
+    view.referenceAspect = height() > 0 ? width() / qreal(height()) : 0.0;
+    view.fit = view.frame.isEmpty() ? QStringLiteral("width") : QStringLiteral("frame");
+    view.targetIds.clear();
+    for (int index : selectionIndices()) {
+        if (index >= 0 && index < m_canvas.objects.size()) {
+            view.targetIds.append(m_canvas.objects.at(index).id);
+        }
+    }
+    view.sceneSignature = computeViewSignature(view);
+    view.stale = false;
+    view.staleReason.clear();
+}
+
+void CanvasWidget::refreshViewStaleness()
+{
+    bool changed = false;
+    for (CanvasView &view : m_canvas.views) {
+        if (view.sceneSignature.isEmpty()) continue; // legacy view: camera only
+        const QString signature = computeViewSignature(view);
+        const bool stale = signature != view.sceneSignature;
+        if (stale != view.stale) {
+            view.stale = stale;
+            view.staleReason = stale
+                ? tr("Objects in this view moved, resized or disappeared after it was authored.")
+                : QString();
+            changed = true;
+        }
+    }
+    if (changed) emit viewsChanged();
 }
 
 void CanvasWidget::resetCamera()
@@ -174,6 +270,7 @@ void CanvasWidget::addView()
     view.centerX = m_centerX;
     view.centerY = m_centerY;
     view.zoom = m_zoom;
+    populateViewIntent(view);
     m_canvas.views.append(view);
     m_routePos = m_canvas.views.size() - 1;
     m_focusedLinkObject.clear();
@@ -211,20 +308,77 @@ void CanvasWidget::moveView(int from, int to)
     update();
 }
 
+bool CanvasWidget::renameView(int index, const QString &name)
+{
+    if (index < 0 || index >= m_canvas.views.size()) return false;
+    const QString clean = name.simplified();
+    if (m_canvas.views.at(index).name == clean) return false;
+    pushUndoSnapshot(QStringLiteral("Rename view"));
+    m_canvas.views[index].name = clean;
+    emit viewsChanged();
+    emit edited();
+    update(); // the Read HUD shows the name
+    return true;
+}
+
+bool CanvasWidget::reframeView(int index)
+{
+    if (index < 0 || index >= m_canvas.views.size()) return false;
+    stopCameraAnimation(); // record where the camera is now, not mid-flight
+    CanvasView updated = m_canvas.views.at(index);
+    updated.centerX = m_centerX;
+    updated.centerY = m_centerY;
+    updated.zoom = m_zoom;
+    populateViewIntent(updated);
+    const CanvasView &old = m_canvas.views.at(index);
+    if (updated.name == old.name && updated.frame == old.frame
+        && updated.targetIds == old.targetIds && updated.sceneSignature == old.sceneSignature
+        && qAbs(updated.centerX - old.centerX) < 1e-6
+        && qAbs(updated.centerY - old.centerY) < 1e-6
+        && qAbs(updated.zoom - old.zoom) < 1e-9 && !old.stale) {
+        return false;
+    }
+    pushUndoSnapshot(QStringLiteral("Reframe view"));
+    m_canvas.views[index] = updated;
+    recomputeContentHeight();
+    emit viewsChanged();
+    emit edited();
+    emit statusMessage(tr("Updated view %1 to the current camera").arg(index + 1));
+    update();
+    return true;
+}
+
+int CanvasWidget::currentRouteView() const
+{
+    if (m_canvas.views.isEmpty()) return -1;
+    return qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1);
+}
+
+void CanvasWidget::notifyRouteView()
+{
+    const int index = currentRouteView();
+    if (index == m_lastRouteView) return;
+    m_lastRouteView = index;
+    emit routeViewChanged(index);
+}
+
 void CanvasWidget::goToView(int index, bool animate)
 {
     if (index < 0 || index >= m_canvas.views.size()) return;
     stopCameraAnimation();
     m_routePos = index;
+    notifyRouteView();
     const bool wasExploring = m_exploring;
     m_exploring = false;
     m_focusedLinkObject.clear();
     if (wasExploring) emit exploringChanged(false);
     const CanvasView &view = m_canvas.views.at(index);
+    const QPointF center = viewCenter(view);
+    const qreal zoom = effectiveViewZoom(view);
     if (animate) {
-        startCameraAnimation(QPointF(view.centerX, view.centerY), view.zoom);
+        startCameraAnimation(center, zoom);
     } else {
-        setCamera(view.centerX, view.centerY, view.zoom);
+        setCamera(center.x(), center.y(), zoom);
     }
     update();
 }
@@ -258,8 +412,9 @@ void CanvasWidget::resumeRoute()
     }
     const int index = qBound(0, qRound(m_routePos), int(m_canvas.views.size()) - 1);
     m_routePos = index;
+    notifyRouteView();
     const CanvasView &view = m_canvas.views.at(index);
-    startCameraAnimation(QPointF(view.centerX, view.centerY), view.zoom);
+    startCameraAnimation(viewCenter(view), effectiveViewZoom(view));
     update();
 }
 
@@ -273,10 +428,14 @@ void CanvasWidget::applyRouteCamera()
     const qreal f = pos - i;
     const CanvasView &a = m_canvas.views.at(i);
     const CanvasView &b = m_canvas.views.at(j);
-    m_centerX = a.centerX + (b.centerX - a.centerX) * f;
-    m_centerY = a.centerY + (b.centerY - a.centerY) * f;
+    const QPointF ca = viewCenter(a);
+    const QPointF cb = viewCenter(b);
+    const qreal za = effectiveViewZoom(a);
+    const qreal zb = effectiveViewZoom(b);
+    m_centerX = ca.x() + (cb.x() - ca.x()) * f;
+    m_centerY = ca.y() + (cb.y() - ca.y()) * f;
     m_zoom = qBound<qreal>(kMinZoom,
-        std::exp(std::log(a.zoom) + (std::log(b.zoom) - std::log(a.zoom)) * f), kMaxZoom);
+        std::exp(std::log(za) + (std::log(zb) - std::log(za)) * f), kMaxZoom);
     m_cameraSet = true;
     update();
 }
@@ -285,6 +444,7 @@ void CanvasWidget::setRoutePosition(qreal position)
 {
     const qreal maxPos = m_canvas.views.isEmpty() ? 0 : qreal(m_canvas.views.size() - 1);
     m_routePos = qBound<qreal>(0, position, maxPos);
+    notifyRouteView();
     stopCameraAnimation();
     if (m_mode == Mode::Read) {
         const bool wasExploring = m_exploring;

@@ -1,6 +1,7 @@
 #include "liquidview.h"
 
 #include "pdfiumlib.h"
+#include "pinchzoom.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -345,12 +346,24 @@ void LiquidView::leaveEvent(QEvent *event)
 void LiquidView::wheelEvent(QWheelEvent *event)
 {
     if (event->modifiers() & Qt::ControlModifier) {
-        const int steps = event->angleDelta().y() / 120;
-        if (steps != 0) setZoom(m_zoom * std::pow(1.1, steps));
+        if (!qFuzzyIsNull(PinchZoom::wheelSteps(event))) {
+            setZoom(m_zoom * PinchZoom::wheelFactor(event, 1.1));
+        }
         event->accept();
         return;
     }
     QAbstractScrollArea::wheelEvent(event);
+}
+
+bool LiquidView::viewportEvent(QEvent *event)
+{
+    const qreal factor = PinchZoom::gestureFactor(event);
+    if (factor > 0) {
+        setZoom(m_zoom * factor);
+        event->accept();
+        return true;
+    }
+    return QAbstractScrollArea::viewportEvent(event);
 }
 
 void LiquidView::keyPressEvent(QKeyEvent *event)

@@ -121,6 +121,12 @@ void MainWindow::switchToCanvas(const QString &id)
     m_currentId.clear();
     m_currentDocumentId.clear();
     m_currentCanvasId = id;
+    QStringList sourceProblems;
+    if (!m_canvases->verifySourceManifest(*stored, &sourceProblems)) {
+        QMessageBox::warning(this, tr("Source verification"),
+            tr("This Canvas has source identity problems; evidence may not match the recorded bytes:\n\n%1")
+                .arg(sourceProblems.join(QStringLiteral("\n"))));
+    }
     m_canvas->setCanvas(*stored);
     m_canvas->setMode(CanvasWidget::Mode::Edit);
     {
@@ -130,12 +136,21 @@ void MainWindow::switchToCanvas(const QString &id)
     }
     m_canvasTitle->setText(stored->title);
     m_canvasTitle->setCursorPosition(0);
-    m_canvasStatus->setText(tr("Saved %1").arg(
-        stored->modified.time().toString(QStringLiteral("HH:mm:ss"))));
+    m_canvasTitle->setReadOnly(false);
+    {
+        // Stored timestamps are UTC; show local time, and the date when the
+        // last save was not today.
+        const QDateTime saved = stored->modified.toLocalTime();
+        m_canvasStatus->setText(saved.date() == QDate::currentDate()
+            ? tr("Saved %1").arg(saved.time().toString(QStringLiteral("HH:mm:ss")))
+            : tr("Saved %1").arg(QLocale().toString(saved, QLocale::ShortFormat)));
+    }
     refreshCanvasViews();
     m_canvasSaveTimer->stop();
     m_canvasDirty = false;
     m_loading = false;
+    updateCanvasModeChrome();
+    updateCanvasActions();
     m_screens->setCurrentWidget(m_canvasScreen);
     m_homeButton->setEnabled(true);
     updateEditorState();
@@ -179,13 +194,21 @@ void MainWindow::refreshCanvasViews()
     for (int i = 0; i < views.size(); ++i) {
         const CanvasView &view = views.at(i);
         auto *item = new QListWidgetItem(
-            tr("%1 · (%2, %3) · %4×")
-                .arg(i + 1)
-                .arg(qRound(view.centerX))
-                .arg(qRound(view.centerY))
-                .arg(view.zoom, 0, 'f', 2),
+            tr("%1   %2%3").arg(i + 1)
+                .arg(view.name.isEmpty() ? tr("View %1").arg(i + 1) : view.name)
+                .arg(view.stale ? tr("  ⚠ stale") : QString()),
             m_canvasViews);
-        item->setToolTip(tr("Camera position %1 — drag to reorder with ↑ / ↓").arg(i + 1));
+        item->setToolTip(view.stale
+            ? tr("Stale view: %1\nRight-click → Update to current camera or remove it.")
+                  .arg(view.staleReason.isEmpty()
+                           ? tr("Objects in this view changed since it was authored.")
+                           : view.staleReason)
+            : tr("Camera at (%1, %2), %3% zoom\n"
+                 "Click to fly there · double-click to rename · right-click for more")
+                  .arg(qRound(view.centerX))
+                  .arg(qRound(view.centerY))
+                  .arg(qRound(view.zoom * 100)));
+        if (view.stale) item->setForeground(Theme::Warning);
         if (i == int(m_canvas->routePosition() + 0.5)) m_canvasViews->setCurrentRow(i);
     }
     if (m_canvasViews->currentRow() < 0 && m_canvasViews->count() > 0) {
@@ -195,16 +218,40 @@ void MainWindow::refreshCanvasViews()
 
 void MainWindow::updateCanvasActions()
 {
-    const bool editable = m_canvas && m_canvas->hasSelection()
-        && m_canvas->mode() == CanvasWidget::Mode::Edit;
-    if (m_canvasEditButton) m_canvasEditButton->setEnabled(editable);
-    if (m_canvasDeleteButton) m_canvasDeleteButton->setEnabled(editable);
-    if (m_canvasLinkButton) {
-        m_canvasLinkButton->setEnabled(editable && m_canvas->selectedCanLink());
-    }
-    if (m_canvasUnlinkButton) {
-        m_canvasUnlinkButton->setEnabled(editable && m_canvas->selectedHasLinks());
-    }
+    if (!m_canvas) return;
+    const bool composing = m_canvas->mode() == CanvasWidget::Mode::Edit;
+    const bool editable = composing && m_canvas->hasSelection();
+    const bool canLink = editable && m_canvas->selectedCanLink();
+    // Hidden (not greyed) when nothing is selected: the header only offers
+    // what can be done right now.
+    if (m_canvasEditButton) m_canvasEditButton->setVisible(editable);
+    if (m_canvasLinkButton) m_canvasLinkButton->setVisible(canLink);
+    // Shortcut-carrying actions follow the same state so a key never fires
+    // an operation that does not apply (menus refresh themselves on open).
+    const int count = editable ? int(m_canvas->selectionIndices().size()) : 0;
+    auto enable = [this](const char *key, bool on) {
+        if (QAction *a = m_canvasActions.value(QLatin1String(key))) a->setEnabled(on);
+    };
+    enable("edit", editable);
+    enable("delete", editable);
+    enable("group", count >= 2);
+    enable("ungroup", editable && !m_canvas->selectionGroupId().isEmpty());
+    enable("front", editable);
+    enable("forward", editable);
+    enable("backward", editable);
+    enable("back", editable);
+    enable("selectAll", composing && !m_canvas->canvas().objects.isEmpty());
+    enable("link", canLink);
+    enable("unlink", editable && m_canvas->selectedHasLinks());
+    enable("retain", editable);
+    enable("captureStage", composing);
+    auto enableMenu = [this](const char *key, bool on) {
+        if (QMenu *m = m_canvasMenus.value(QLatin1String(key))) m->menuAction()->setEnabled(on);
+    };
+    enableMenu("align", count >= 2);
+    enableMenu("distribute", count >= 3);
+    enableMenu("order", editable);
+    enableMenu("mask", editable);
     updateCanvasRouteButton();
 }
 

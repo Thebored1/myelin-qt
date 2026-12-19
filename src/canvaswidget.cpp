@@ -64,6 +64,14 @@ CanvasWidget::~CanvasWidget()
     clearSourceCaches();
 }
 
+void CanvasWidget::clampObjectToSheet(CanvasObject &object) const
+{
+    object.w = qBound<qreal>(20, object.w, CanvasWork::kWidth);
+    object.h = qMax<qreal>(20, object.h);
+    object.x = qBound<qreal>(0, object.x, CanvasWork::kWidth - object.w);
+    object.y = qMax<qreal>(0, object.y);
+}
+
 void CanvasWidget::clearSourceCaches()
 {
     for (auto it = m_docs.begin(); it != m_docs.end(); ++it) {
@@ -87,6 +95,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
+    if (m_canvasStore) m_canvasStore->ensureSourceHashes(m_canvas);
     m_undoHistory.clear();
     m_redoHistory.clear();
     m_dragChanged = false;
@@ -162,6 +171,7 @@ void CanvasWidget::setMode(Mode mode)
     const bool wasExploring = m_exploring;
     m_mode = mode;
     m_selected = -1;
+    m_selectionIds.clear(); // a stale multi-selection must not survive Read
     m_drag = Drag::None;
     m_exploring = false;
     m_focusedLinkObject.clear();
@@ -458,9 +468,11 @@ void CanvasWidget::recomputeContentHeight()
         bottom = qMax(bottom, objectBounds(i).bottom() + 160.0);
     }
     for (const CanvasView &view : m_canvas.views) {
-        bottom = qMax(bottom, view.centerY + 300.0);
+        const QPointF center = viewCenter(view);
+        bottom = qMax(bottom, center.y() + 300.0);
     }
     m_contentHeight = bottom;
+    refreshViewStaleness();
 }
 
 QVector<int> CanvasWidget::visibleObjects(const QRectF &worldRect)

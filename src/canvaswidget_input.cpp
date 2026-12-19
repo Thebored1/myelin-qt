@@ -1,5 +1,6 @@
 #include "canvaswidget.h"
 
+#include "pinchzoom.h"
 #include "theme.h"
 
 #include <QFileInfo>
@@ -48,18 +49,7 @@ void CanvasWidget::wheelEvent(QWheelEvent *event)
         setExploring(true);
     }
     if (event->modifiers() & Qt::ControlModifier) {
-        const qreal steps = angle.y() / 120.0;
-        if (!qFuzzyIsNull(steps)) {
-            const QPointF cursor = event->position();
-            const QPointF before = viewportToWorld(cursor);
-            const qreal nextZoom = qBound<qreal>(kMinZoom, m_zoom * std::pow(1.12, steps), kMaxZoom);
-            m_zoom = nextZoom;
-            const qreal s = currentScale();
-            // Keep the world point under the cursor fixed while zooming.
-            m_centerX = before.x() - (cursor.x() - width() / 2.0) / s;
-            m_centerY = before.y() - (cursor.y() - height() / 2.0) / s;
-            update();
-        }
+        zoomAround(event->position(), PinchZoom::wheelFactor(event, 1.12));
         event->accept();
         return;
     }
@@ -72,9 +62,49 @@ void CanvasWidget::wheelEvent(QWheelEvent *event)
     event->accept();
 }
 
+void CanvasWidget::zoomAround(const QPointF &cursor, qreal factor)
+{
+    if (qFuzzyCompare(factor, 1.0) || factor <= 0) return;
+    stopCameraAnimation();
+    const QPointF before = viewportToWorld(cursor);
+    m_zoom = qBound<qreal>(kMinZoom, m_zoom * factor, kMaxZoom);
+    const qreal s = currentScale();
+    // Keep the world point under the cursor fixed while zooming.
+    m_centerX = before.x() - (cursor.x() - width() / 2.0) / s;
+    m_centerY = before.y() - (cursor.y() - height() / 2.0) / s;
+    update();
+}
+
+bool CanvasWidget::event(QEvent *event)
+{
+    const qreal factor = PinchZoom::gestureFactor(event);
+    if (factor > 0) {
+        // Like Ctrl+wheel: in Read mode a pinch leaves the route (Esc /
+        // Return to route restores the reader's place).
+        if (m_mode == Mode::Read) setExploring(true);
+        zoomAround(PinchZoom::gesturePosition(event), factor);
+        event->accept();
+        return true;
+    }
+    return QWidget::event(event);
+}
+
 void CanvasWidget::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
+    if (event->button() == Qt::RightButton && m_mode == Mode::Edit && m_drag == Drag::None) {
+        // Right-click targets what is under the cursor (keeping an existing
+        // multi-selection that contains it) so the context menu acts on it.
+        const int hit = hitTestObject(viewportToWorld(event->position()));
+        if (hit >= 0 && !m_selectionIds.contains(m_canvas.objects.at(hit).id)) {
+            selectGroupOf(hit);
+        } else if (hit < 0 && (!m_selectionIds.isEmpty() || m_selected >= 0)) {
+            m_selected = -1;
+            m_selectionIds.clear();
+            emit selectionChanged();
+            update();
+        }
+    }
     if (event->button() != Qt::LeftButton) {
         QWidget::mousePressEvent(event);
         return;
@@ -183,7 +213,9 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const QPointF world = viewportToWorld(pos);
     if (m_drag == Drag::MoveObject) {
-        if (!m_dragChanged && m_history) pushUndoSnapshot(QStringLiteral("Move objects"));
+        if (!m_dragChanged && m_history) {
+            pushUndoSnapshot(QStringLiteral("Move objects"), true);
+        }
         m_dragChanged = true;
         qreal dx = world.x() - m_pressWorld.x();
         qreal dy = world.y() - m_pressWorld.y();
@@ -205,6 +237,16 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         const QPointF snap = snappedMoveDelta(proposed, moving);
         dx += snap.x();
         dy += snap.y();
+        // Enforce the 1080-unit Work width (and top boundary); vertical
+        // height remains unlimited. Multi-selections wider than the sheet
+        // (legacy data) cannot be clamped horizontally.
+        if (m_dragOldBounds.width() <= CanvasWork::kWidth) {
+            const QRectF moved = m_dragOldBounds.translated(dx, dy);
+            if (moved.left() < 0) dx += -moved.left();
+            else if (moved.right() > CanvasWork::kWidth) dx -= moved.right() - CanvasWork::kWidth;
+        }
+        const QRectF movedVertical = m_dragOldBounds.translated(0, dy);
+        if (movedVertical.top() < 0) dy += -movedVertical.top();
         qreal oldBottom = 0;
         for (int index : selected) {
             oldBottom = qMax(oldBottom, objectBounds(index).bottom());
@@ -216,7 +258,6 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
             object.y = start.y() + dy;
             const QRectF newBounds = objectBounds(index);
             indexObject(index, newBounds);
-            m_dragOldBounds = m_dragOldBounds.united(newBounds);
             if (newBounds.bottom() > oldBottom) {
                 m_contentHeight = qMax(m_contentHeight, newBounds.bottom() + 160);
             }
@@ -227,7 +268,9 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
     }
     const int index = primaryIndex();
     if (index < 0) { m_drag = Drag::None; return; }
-    if (!m_dragChanged && m_history) pushUndoSnapshot(QStringLiteral("Resize object"));
+    if (!m_dragChanged && m_history) {
+        pushUndoSnapshot(QStringLiteral("Resize object"), true);
+    }
     m_dragChanged = true;
     const qreal oldBottom = objectBounds(index).bottom();
     unindexObject(index, m_dragOldBounds);
@@ -256,7 +299,9 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
             if (qAbs(d) < bestY && qAbs(d) <= threshold) { bestY = qAbs(d); nextH += d; }
         }
     }
-    object.w = qMax<qreal>(40, nextW);
+    object.x = qBound<qreal>(0, object.x, CanvasWork::kWidth - 40);
+    nextW = qBound<qreal>(40, nextW, CanvasWork::kWidth - object.x);
+    object.w = nextW;
     if (object.kind != QLatin1String("text") && object.kind != QLatin1String("label")) {
         object.h = qMax<qreal>(30, nextH);
     }
@@ -275,14 +320,16 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
         const Drag finished = m_drag;
         m_drag = Drag::None;
         if (finished == Drag::MoveObject || finished == Drag::ResizeObject) {
-            rebuildSpatialIndex(); // anchored connectors follow their endpoints
-            recomputeContentHeight();
-            if (m_dragChanged) {
+            const bool changed = m_dragChanged;
+            m_dragChanged = false;
+            if (changed) {
+                rebuildSpatialIndex(); // anchored connectors follow their endpoints
+                recomputeContentHeight();
                 if (m_history) flushPendingHistory();
                 else pushHistoryState(m_dragBefore);
+                // A plain click only selects: it must not dirty/rewrite the work.
+                emit edited();
             }
-            m_dragChanged = false;
-            emit edited();
         }
         event->accept();
         return;
@@ -302,11 +349,13 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
                 selectOnly(hit);
             }
             const CanvasObject &object = m_canvas.objects.at(hit);
-            if (object.kind == QLatin1String("source")) {
-                emit followSourceRequested(object.sourcePath, object.page, object.sourceRect);
-            }
             update();
             event->accept();
+            if (object.kind == QLatin1String("source")) {
+                emit followSourceRequested(object.sourcePath, object.page, object.sourceRect);
+            } else {
+                emit editRequested(); // text, labels, shapes, visuals: open the editor
+            }
             return;
         }
     } else {
@@ -415,6 +464,13 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         if (dx != 0 || dy != 0) {
             const QVector<int> selected = selectionIndices();
             if (selected.isEmpty()) return;
+            const QRectF bounds = selectionBounds();
+            if (bounds.width() <= CanvasWork::kWidth) {
+                if (bounds.left() + dx < 0) dx = -bounds.left();
+                else if (bounds.right() + dx > CanvasWork::kWidth) dx = CanvasWork::kWidth - bounds.right();
+            }
+            if (bounds.top() + dy < 0) dy = -bounds.top();
+            if (qFuzzyIsNull(dx) && qFuzzyIsNull(dy)) return;
             pushUndoSnapshot(QStringLiteral("Move objects"));
             for (int index : selected) {
                 unindexObject(index, objectBounds(index));

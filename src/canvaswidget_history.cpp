@@ -57,11 +57,14 @@ void CanvasWidget::setHistoryStore(HistoryStore *store)
     emit historyChanged();
 }
 
-void CanvasWidget::pushUndoSnapshot(const QString &summary)
+void CanvasWidget::pushUndoSnapshot(const QString &summary, bool coalesce)
 {
     if (m_history) {
         if (m_canvas.id.isEmpty()) return;
-        if (m_pendingHistory && m_pendingHistorySummary != summary) {
+        // Coalesce only a continuing gesture with the same label. Two
+        // discrete commands with the same label ("Add text", "Capture stage",
+        // "Move objects" by keyboard) must remain two revisions.
+        if (m_pendingHistory && !(coalesce && m_pendingHistorySummary == summary)) {
             flushPendingHistory();
         }
         m_pendingHistory = true;

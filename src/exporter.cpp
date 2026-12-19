@@ -4,6 +4,7 @@
 
 #include "canvascuration.h"
 #include "canvasstore.h"
+#include "canvasvisuals.h"
 #include "markdownrenderer.h"
 #include "note.h"
 #include "sourceblock.h"
@@ -411,14 +412,21 @@ QByteArray readCuratedFile(const QString &dirPath, const QString &hash, QString 
 void rewriteWorkSources(CanvasWork &work, const QHash<QString, QString> &pathToRel)
 {
     QVector<QString> sources;
+    QHash<QString, QByteArray> hashes;
     for (CanvasObject &object : work.objects) {
         if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
-        const auto it = pathToRel.constFind(object.sourcePath);
-        if (it != pathToRel.cend()) object.sourcePath = it.value();
-        else object.sourcePath = QStringLiteral("sources/") + QFileInfo(object.sourcePath).fileName();
+        const QString original = object.sourcePath;
+        const auto it = pathToRel.constFind(original);
+        object.sourcePath = it != pathToRel.cend()
+            ? it.value()
+            : QStringLiteral("sources/") + QFileInfo(original).fileName();
         if (!sources.contains(object.sourcePath)) sources.append(object.sourcePath);
+        const QByteArray sha = object.sourceSha256.size() == 32
+            ? object.sourceSha256 : work.sourceHashes.value(original);
+        if (sha.size() == 32) hashes.insert(object.sourcePath, sha);
     }
     work.sources = sources;
+    work.sourceHashes = hashes;
 }
 
 void rewritePayloadSources(CanvasCuration::AlternativePayload &payload,
@@ -442,6 +450,24 @@ QString uniqueExportName(const QString &wanted, QSet<QString> &used)
     for (int n = 2; used.contains(name); ++n) name = QStringLiteral("%1-%2%3").arg(base).arg(n).arg(suffix);
     used.insert(name);
     return name;
+}
+
+QJsonObject objectExportJson(const CanvasObject &object)
+{
+    QJsonObject json = object.toJson();
+    if (object.kind == QLatin1String("visual")) {
+        json.insert(QStringLiteral("visual_display"), CanvasVisuals::display(object));
+    }
+    return json;
+}
+
+QJsonObject workExportJson(const CanvasWork &work)
+{
+    QJsonObject json = work.toJson();
+    QJsonArray objects;
+    for (const CanvasObject &object : work.objects) objects.append(objectExportJson(object));
+    json.insert(QStringLiteral("objects"), objects);
+    return json;
 }
 
 } // namespace
@@ -525,6 +551,48 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
         alternatives.append(item);
     }
 
+    // Verify the current Work and every curated stage/alternative against its
+    // recorded immutable source SHA-256 before writing anything. Missing or
+    // replaced evidence blocks export loudly instead of degrading to a
+    // placeholder in the reader.
+    {
+        for (int i = 0; i < canvas.views.size(); ++i) {
+            if (canvas.views.at(i).stale) {
+                if (error) *error = QStringLiteral("Canvas export blocked: route view %1 is stale (%2). "
+                                                   "Reframe or remove the view before publishing.")
+                                        .arg(i + 1)
+                                        .arg(canvas.views.at(i).staleReason.isEmpty()
+                                                 ? QStringLiteral("its intended objects changed")
+                                                 : canvas.views.at(i).staleReason);
+                return false;
+            }
+        }
+        QStringList problems;
+        if (!CanvasCuration::verifyWorkSources(canvas, &problems)) {
+            if (error) *error = QStringLiteral("Canvas export blocked: %1")
+                                    .arg(problems.join(QStringLiteral("; ")));
+            return false;
+        }
+        for (const StageExport &item : stages) {
+            problems.clear();
+            if (!CanvasCuration::verifyWorkSources(item.work, &problems)) {
+                if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
+                                        .arg(item.meta.displayName(),
+                                             problems.join(QStringLiteral("; ")));
+                return false;
+            }
+        }
+        for (const AltExport &item : alternatives) {
+            problems.clear();
+            if (!CanvasCuration::verifyPayloadSources(item.payload, &problems)) {
+                if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
+                                        .arg(item.meta.displayName(),
+                                             problems.join(QStringLiteral("; ")));
+                return false;
+            }
+        }
+    }
+
     QStringList sortedSources(sourcePaths.begin(), sourcePaths.end());
     std::sort(sortedSources.begin(), sortedSources.end());
     QHash<QString, QString> pathToRel;
@@ -534,7 +602,10 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     dir.mkpath(QStringLiteral("sources"));
     for (const QString &path : std::as_const(sortedSources)) {
         const QFileInfo info(path);
-        if (!info.isFile()) continue;
+        if (!info.isFile()) {
+            if (error) *error = QStringLiteral("Source file is missing: %1").arg(info.fileName());
+            return false;
+        }
         const QString unique = uniqueExportName(info.fileName(), usedSourceNames);
         const QString relative = QStringLiteral("sources/") + unique;
         const QString target = dir.filePath(relative);
@@ -559,43 +630,66 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
             reader.setAutoTransform(true);
             const QSize size = reader.size();
             s.insert(QStringLiteral("kind"), QStringLiteral("image"));
-            if (size.isValid()) {
-                s.insert(QStringLiteral("width"), size.width());
-                s.insert(QStringLiteral("height"), size.height());
+            if (!size.isValid() || size.width() <= 0 || size.height() <= 0) {
+                if (error) *error = QStringLiteral("Image source is unreadable: %1")
+                                        .arg(info.fileName());
+                return false;
             }
+            s.insert(QStringLiteral("width"), size.width());
+            s.insert(QStringLiteral("height"), size.height());
         } else if (suffix == QLatin1String("pdf")) {
             s.insert(QStringLiteral("kind"), QStringLiteral("pdf"));
             QPdfDocument pdf;
-            if (pdf.load(path) == QPdfDocument::Error::None && pdf.pageCount() > 0) {
-                dir.mkpath(QStringLiteral("sources/pages"));
-                QJsonObject pages;
-                const QSet<int> wanted = usedPages.value(path);
-                for (int page = 0; page < pdf.pageCount(); ++page) {
-                    if (!wanted.contains(page)) continue;
-                    const QSizeF points = pdf.pagePointSize(page);
-                    if (points.width() <= 0 || points.height() <= 0) continue;
-                    qreal scale = 2.0;
-                    const qreal largest = qMax(points.width(), points.height()) * scale;
-                    if (largest > 2400.0) scale *= 2400.0 / largest;
-                    const QSize px(qMax(1, qRound(points.width() * scale)),
-                                   qMax(1, qRound(points.height() * scale)));
-                    QPdfDocumentRenderOptions options;
-                    options.setScaledSize(px);
-                    const QImage rendered = pdf.render(page, px, options);
-                    if (rendered.isNull()) continue;
-                    QString pageName = uniqueExportName(
-                        info.completeBaseName() + QStringLiteral("-p%1.png").arg(page + 1),
-                        usedPageNames);
-                    const QString pageRel = QStringLiteral("sources/pages/") + pageName;
-                    if (!rendered.save(dir.filePath(pageRel), "PNG")) continue;
-                    pages.insert(QString::number(page), QJsonObject{
-                        {QStringLiteral("asset"), pageRel},
-                        {QStringLiteral("width"), points.width()},
-                        {QStringLiteral("height"), points.height()},
-                    });
-                }
-                if (!pages.isEmpty()) s.insert(QStringLiteral("pages"), pages);
+            if (pdf.load(path) != QPdfDocument::Error::None || pdf.pageCount() <= 0) {
+                if (error) *error = QStringLiteral("PDF source could not be opened for export: %1")
+                                        .arg(info.fileName());
+                return false;
             }
+            dir.mkpath(QStringLiteral("sources/pages"));
+            QJsonObject pages;
+            QList<int> wanted(usedPages.value(path).begin(), usedPages.value(path).end());
+            std::sort(wanted.begin(), wanted.end());
+            for (int page : std::as_const(wanted)) {
+                if (page < 0 || page >= pdf.pageCount()) {
+                    if (error) *error = QStringLiteral("PDF source %1 has no page %2 for a live window")
+                                            .arg(info.fileName()).arg(page + 1);
+                    return false;
+                }
+                const QSizeF points = pdf.pagePointSize(page);
+                if (points.width() <= 0 || points.height() <= 0) {
+                    if (error) *error = QStringLiteral("PDF source %1 page %2 has invalid page size")
+                                            .arg(info.fileName()).arg(page + 1);
+                    return false;
+                }
+                qreal scale = 2.0;
+                const qreal largest = qMax(points.width(), points.height()) * scale;
+                if (largest > 2400.0) scale *= 2400.0 / largest;
+                const QSize px(qMax(1, qRound(points.width() * scale)),
+                               qMax(1, qRound(points.height() * scale)));
+                QPdfDocumentRenderOptions options;
+                options.setScaledSize(px);
+                const QImage rendered = pdf.render(page, px, options);
+                if (rendered.isNull()) {
+                    if (error) *error = QStringLiteral("PDF source %1 page %2 could not be rendered")
+                                            .arg(info.fileName()).arg(page + 1);
+                    return false;
+                }
+                QString pageName = uniqueExportName(
+                    info.completeBaseName() + QStringLiteral("-p%1.png").arg(page + 1),
+                    usedPageNames);
+                const QString pageRel = QStringLiteral("sources/pages/") + pageName;
+                if (!rendered.save(dir.filePath(pageRel), "PNG")) {
+                    if (error) *error = QStringLiteral("Could not write rendered page %1 for %2")
+                                            .arg(page + 1).arg(info.fileName());
+                    return false;
+                }
+                pages.insert(QString::number(page), QJsonObject{
+                    {QStringLiteral("asset"), pageRel},
+                    {QStringLiteral("width"), points.width()},
+                    {QStringLiteral("height"), points.height()},
+                });
+            }
+            if (!pages.isEmpty()) s.insert(QStringLiteral("pages"), pages);
         }
         sourceMap.insert(relative, s);
     }
@@ -608,14 +702,14 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     for (StageExport &item : stages) {
         rewriteWorkSources(item.work, pathToRel);
         QJsonObject object = item.meta.toJson();
-        object.insert(QStringLiteral("work"), item.work.toJson());
+        object.insert(QStringLiteral("work"), workExportJson(item.work));
         stageArray.append(object);
     }
     QJsonArray altArray;
     for (AltExport &item : alternatives) {
         rewritePayloadSources(item.payload, pathToRel);
         QJsonArray objects;
-        for (const CanvasObject &object : item.payload.objects) objects.append(object.toJson());
+        for (const CanvasObject &object : item.payload.objects) objects.append(objectExportJson(object));
         QJsonArray links;
         for (const CanvasLink &link : item.payload.links) links.append(link.toJson());
         QJsonObject payload{
@@ -633,7 +727,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     const QJsonObject data{
         {QStringLiteral("format"), 1},
         {QStringLiteral("kind"), QStringLiteral("canvas-work")},
-        {QStringLiteral("work"), current.toJson()},
+        {QStringLiteral("work"), workExportJson(current)},
         {QStringLiteral("stages"), stageArray},
         {QStringLiteral("alternatives"), altArray},
         {QStringLiteral("sources"), sourceMap},

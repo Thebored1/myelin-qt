@@ -1,0 +1,60 @@
+{
+  "timeline": {
+    "id": "fixture-timeline", "kind": "visual", "visual_kind": "timeline",
+    "x": 10, "y": 20, "w": 400, "h": 200,
+    "data": {"events": [
+      {"at": 10, "label": "First"},
+      {"at": 20, "label": "Second"},
+      {"at": 30, "label": "Third"}
+    ]},
+    "recipe": {"axis": "Year", "accent": "#ff0000"}
+  },
+  "timelineUneven": {
+    "id": "fixture-timeline-uneven", "kind": "visual", "visual_kind": "timeline",
+    "x": 10, "y": 20, "w": 400, "h": 200,
+    "data": {"events": [
+      {"at": 1, "label": "A"}, {"at": 2, "label": "B"}, {"at": 4, "label": "C"}
+    ]},
+    "recipe": {}
+  },
+  "radar": {
+    "id": "fixture-radar", "kind": "visual", "visual_kind": "radar",
+    "x": 100, "y": 50, "w": 300, "h": 300,
+    "data": {
+      "axes": ["A", "B", "C", "D"],
+      "series": [{"name": "S", "values": [2, 5, 8, 4]}]
+    },
+    "recipe": {"max": 10, "colors": ["#336699"]}
+  },
+  "matrix": {
+    "id": "fixture-matrix", "kind": "visual", "visual_kind": "matrix",
+    "x": 20, "y": 40, "w": 320, "h": 180,
+    "data": {
+      "rows": ["R1", "R2"], "columns": ["C1", "C2"],
+      "values": [[2, -1], [4, -2]]
+    },
+    "recipe": {"color": "#336699", "show_values": false}
+  },
+  "map": {
+    "id": "fixture-map", "kind": "visual", "visual_kind": "map",
+    "x": 0, "y": 0, "w": 200, "h": 100,
+    "data": {
+      "bounds": [100, 200, 120, 210],
+      "features": [
+        {"name": "A", "value": 1, "polygons": [[[100, 200], [120, 200], [110, 210]]]},
+        {"name": "B", "value": 0, "polygons": [[[100, 200], [100, 205], [105, 200]]]}
+      ]
+    },
+    "recipe": {"color": "#336699", "show_labels": false}
+  },
+  "relations": {
+    "id": "fixture-relations", "kind": "visual", "visual_kind": "relations",
+    "x": 10, "y": 10, "w": 280, "h": 180,
+    "data": {
+      "nodes": [{"id": "a", "x": 0.2, "y": 0.3, "label": "Obs"},
+                {"id": "b", "x": 0.8, "y": 0.7, "label": "Dec"}],
+      "edges": [{"from": "a", "to": "b", "label": "supports"}]
+    },
+    "recipe": {"edge_color": "#ff0000", "node_color": "#00ff00"}
+  }
+}
