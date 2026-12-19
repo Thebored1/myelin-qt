@@ -4,6 +4,7 @@
 #include "activitybar.h"
 #include "documentstore.h"
 #include "canvascuration.h"
+#include "canvasinspector.h"
 #include "canvasvalidation.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
@@ -148,6 +149,7 @@ void MainWindow::switchToCanvas(const QString &id)
     m_loading = false;
     updateCanvasModeChrome();
     updateCanvasActions();
+    if (m_canvasInspector) m_canvasInspector->refresh();
     m_screens->setCurrentWidget(m_canvasScreen);
     m_homeButton->setEnabled(true);
     updateEditorState();
@@ -224,9 +226,8 @@ void MainWindow::updateCanvasActions()
     const bool canLink = editable && m_canvas->selectedCanLink();
     const bool canUnlink = editable && m_canvas->selectedHasLinks();
     const int count = editable ? int(m_canvas->selectionIndices().size()) : 0;
-    // The permanent selection sidebar stays docked; its controls enable only
-    // for states they apply to, with a short state hint.
-    if (m_canvasEditButton) m_canvasEditButton->setEnabled(editable);
+    // The permanent selection sidebar inspects/edits the selection inline;
+    // action buttons enable only for states they apply to.
     if (m_canvasLinkButton) m_canvasLinkButton->setEnabled(canLink);
     if (m_canvasUnlinkButton) m_canvasUnlinkButton->setEnabled(canUnlink);
     if (m_canvasDeleteButton) m_canvasDeleteButton->setEnabled(editable);
@@ -540,324 +541,13 @@ void MainWindow::addCanvasSource()
     }
 }
 
-namespace {
-
-QVector<QPointF> parseNormalizedPoints(const QString &text)
-{
-    QVector<QPointF> points;
-    for (const QString &item : text.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
-        const QStringList parts = item.split(QLatin1Char(','), Qt::SkipEmptyParts);
-        if (parts.size() != 2) continue;
-        bool okX = false, okY = false;
-        const qreal x = parts.at(0).trimmed().toDouble(&okX);
-        const qreal y = parts.at(1).trimmed().toDouble(&okY);
-        if (okX && okY) points.append(QPointF(x, y));
-    }
-    return points;
-}
-
-QString formatNormalizedPoints(const QVector<QPointF> &points)
-{
-    QStringList out;
-    for (const QPointF &p : points) {
-        out.append(QStringLiteral("%1,%2").arg(p.x(), 0, 'f', 4).arg(p.y(), 0, 'f', 4));
-    }
-    return out.join(QStringLiteral("; "));
-}
-
-void addTreatmentRows(QFormLayout *form, CanvasObject &object, QDialog &dialog,
-                      QDoubleSpinBox **opacitySpin, QCheckBox **grayCheck)
-{
-    auto *opacity = new QDoubleSpinBox(&dialog);
-    opacity->setRange(0, 100);
-    opacity->setDecimals(0);
-    opacity->setSuffix(QStringLiteral(" %"));
-    opacity->setValue(qBound<qreal>(0, object.opacity, 1) * 100);
-    auto *gray = new QCheckBox(QObject::tr("Grayscale"), &dialog);
-    gray->setChecked(object.grayscale);
-    form->addRow(QObject::tr("Opacity"), opacity);
-    form->addRow(QString(), gray);
-    *opacitySpin = opacity;
-    *grayCheck = gray;
-}
-
-} // namespace
-
 void MainWindow::editCanvasObject()
 {
     if (!m_canvas || !m_canvas->hasSelection()) return;
-    CanvasObject object = m_canvas->selectedObject();
-    QDialog dialog(this);
-    const QString title = object.isTextLike() ? tr("Edit label / text")
-        : object.kind == QLatin1String("source") ? tr("Edit source window")
-        : object.kind == QLatin1String("visual") ? tr("Edit visual object")
-        : object.kind == QLatin1String("connector") ? tr("Edit connector")
-        : tr("Edit shape");
-    dialog.setWindowTitle(title);
-    auto *root = new QVBoxLayout(&dialog);
-    auto *form = new QFormLayout;
-    root->addLayout(form);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
-    root->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-    QDoubleSpinBox *opacitySpin = nullptr;
-    QCheckBox *grayCheck = nullptr;
-
-    if (object.isTextLike()) {
-        auto *text = new QPlainTextEdit(object.text, &dialog);
-        text->setMinimumHeight(140);
-        text->setMinimumWidth(360);
-        auto *fontSize = new QDoubleSpinBox(&dialog);
-        fontSize->setRange(8, 240);
-        fontSize->setDecimals(1);
-        fontSize->setSuffix(QStringLiteral(" u"));
-        fontSize->setValue(object.fontSize);
-        auto *bold = new QCheckBox(tr("Bold"), &dialog);
-        bold->setChecked(object.bold);
-        auto *italic = new QCheckBox(tr("Italic"), &dialog);
-        italic->setChecked(object.italic);
-        auto *align = new QComboBox(&dialog);
-        align->addItem(tr("Left"), 0);
-        align->addItem(tr("Center"), 1);
-        align->addItem(tr("Right"), 2);
-        align->setCurrentIndex(qBound(0, object.align, 2));
-        auto *callout = new QSpinBox(&dialog);
-        callout->setRange(0, 999);
-        callout->setSpecialValueText(tr("No number"));
-        callout->setValue(object.callout);
-        form->addRow(tr("Text"), text);
-        form->addRow(tr("Font size"), fontSize);
-        form->addRow(QString(), bold);
-        form->addRow(QString(), italic);
-        form->addRow(tr("Alignment"), align);
-        form->addRow(tr("Callout number"), callout);
-        addTreatmentRows(form, object, dialog, &opacitySpin, &grayCheck);
-        grayCheck->setVisible(false);
-        if (dialog.exec() != QDialog::Accepted) return;
-        object.text = text->toPlainText();
-        object.fontSize = fontSize->value();
-        object.bold = bold->isChecked();
-        object.italic = italic->isChecked();
-        object.align = align->currentData().toInt();
-        object.callout = callout->value();
-        object.opacity = opacitySpin->value() / 100.0;
-        m_canvas->updateSelectedObject(object);
-        return;
+    if (m_canvasInspector) {
+        m_canvasInspector->refresh();
+        m_canvasInspector->focusEditor();
     }
-
-    if (object.kind == QLatin1String("shape") || object.kind == QLatin1String("connector")) {
-        auto *shapeLabel = new QLabel(object.shape.isEmpty() ? object.kind : object.shape, &dialog);
-        auto *fill = new QLineEdit(object.fill, &dialog);
-        fill->setPlaceholderText(tr("transparent"));
-        auto *stroke = new QLineEdit(object.stroke, &dialog);
-        stroke->setPlaceholderText(QStringLiteral("#b4c2dc"));
-        auto *width = new QDoubleSpinBox(&dialog);
-        width->setRange(0, 64);
-        width->setSingleStep(0.5);
-        width->setValue(object.strokeWidth);
-        auto *pointsEdit = new QLineEdit(formatNormalizedPoints(object.points), &dialog);
-        pointsEdit->setPlaceholderText(QStringLiteral("0,0.5; 1,0.5  (normalized 0..1)"));
-        form->addRow(tr("Shape"), shapeLabel);
-        form->addRow(tr("Fill colour"), fill);
-        form->addRow(tr("Stroke colour"), stroke);
-        form->addRow(tr("Stroke width"), width);
-        if (object.kind == QLatin1String("shape")) {
-            form->addRow(tr("Points"), pointsEdit);
-        }
-        QComboBox *fromCombo = nullptr;
-        QComboBox *toCombo = nullptr;
-        if (object.kind == QLatin1String("connector")) {
-            fromCombo = new QComboBox(&dialog);
-            toCombo = new QComboBox(&dialog);
-            fromCombo->addItem(tr("Unanchored (use points)"), QString());
-            toCombo->addItem(tr("Unanchored (use points)"), QString());
-            for (const CanvasObject &other : m_canvas->canvas().objects) {
-                if (other.id == object.id || other.kind == QLatin1String("connector")) continue;
-                const QString label = other.isTextLike() ? other.text.simplified().left(30)
-                    : other.kind == QLatin1String("source") ? QFileInfo(other.sourcePath).fileName()
-                    : other.kind == QLatin1String("visual") ? other.visualKind
-                    : other.shape;
-                fromCombo->addItem(label, other.id);
-                toCombo->addItem(label, other.id);
-            }
-            const int fromIndex = fromCombo->findData(object.fromId);
-            const int toIndex = toCombo->findData(object.toId);
-            if (fromIndex >= 0) fromCombo->setCurrentIndex(fromIndex);
-            if (toIndex >= 0) toCombo->setCurrentIndex(toIndex);
-            form->addRow(tr("From object"), fromCombo);
-            form->addRow(tr("To object"), toCombo);
-        }
-        addTreatmentRows(form, object, dialog, &opacitySpin, &grayCheck);
-        grayCheck->setVisible(false);
-        if (dialog.exec() != QDialog::Accepted) return;
-        object.fill = fill->text().trimmed();
-        object.stroke = stroke->text().trimmed();
-        object.strokeWidth = width->value();
-        if (object.kind == QLatin1String("shape")) {
-            const QVector<QPointF> points = parseNormalizedPoints(pointsEdit->text());
-            if (!points.isEmpty()) object.points = points;
-        }
-        if (fromCombo && toCombo) {
-            object.fromId = fromCombo->currentData().toString();
-            object.toId = toCombo->currentData().toString();
-        }
-        object.opacity = opacitySpin->value() / 100.0;
-        m_canvas->updateSelectedObject(object);
-        return;
-    }
-
-    if (object.kind == QLatin1String("visual")) {
-        auto *kind = new QComboBox(&dialog);
-        const QVector<QPair<QString, QString>> kinds{
-            {tr("Timeline"), QStringLiteral("timeline")},
-            {tr("Matrix"), QStringLiteral("matrix")},
-            {tr("Radar chart"), QStringLiteral("radar")},
-            {tr("Map"), QStringLiteral("map")},
-            {tr("Relational diagram"), QStringLiteral("relations")}};
-        for (const auto &[label, value] : kinds) kind->addItem(label, value);
-        const int kindIndex = kind->findData(object.visualKind);
-        if (kindIndex >= 0) kind->setCurrentIndex(kindIndex);
-        auto *data = new QPlainTextEdit(
-            QString::fromUtf8(QJsonDocument(object.data).toJson(QJsonDocument::Indented)), &dialog);
-        data->setMinimumSize(420, 170);
-        auto *recipe = new QPlainTextEdit(
-            QString::fromUtf8(QJsonDocument(object.recipe).toJson(QJsonDocument::Indented)), &dialog);
-        recipe->setMinimumSize(420, 110);
-        auto *hint = new QLabel(
-            tr("Visuals keep their data and recipe as JSON. The canvas paints from them at any "
-               "size; flattening happens only on export."), &dialog);
-        hint->setWordWrap(true);
-        form->addRow(tr("Visual type"), kind);
-        form->addRow(tr("Data (JSON)"), data);
-        form->addRow(tr("Recipe (JSON)"), recipe);
-        form->addRow(QString(), hint);
-        addTreatmentRows(form, object, dialog, &opacitySpin, &grayCheck);
-        grayCheck->setVisible(false);
-        if (dialog.exec() != QDialog::Accepted) return;
-        QJsonParseError error;
-        const QJsonDocument dataDoc = QJsonDocument::fromJson(data->toPlainText().toUtf8(), &error);
-        if (dataDoc.isNull() || !dataDoc.isObject()) {
-            QMessageBox::warning(this, tr("Edit visual object"),
-                                 tr("The visual data is not a valid JSON object: %1")
-                                     .arg(error.errorString()));
-            return;
-        }
-        const QJsonDocument recipeDoc =
-            QJsonDocument::fromJson(recipe->toPlainText().toUtf8(), &error);
-        if (recipeDoc.isNull() || !recipeDoc.isObject()) {
-            QMessageBox::warning(this, tr("Edit visual object"),
-                                 tr("The visual recipe is not a valid JSON object: %1")
-                                     .arg(error.errorString()));
-            return;
-        }
-        object.visualKind = kind->currentData().toString();
-        object.data = dataDoc.object();
-        object.recipe = recipeDoc.object();
-        object.opacity = opacitySpin->value() / 100.0;
-        m_canvas->updateSelectedObject(object);
-        return;
-    }
-
-    // Source window: crop, mask, opacity and grayscale treatment stay live.
-    auto *pathLabel = new QLabel(QFileInfo(object.sourcePath).fileName(), &dialog);
-    auto *page = new QSpinBox(&dialog);
-    const int pageCount = qMax(1, m_canvas->sourcePageCount(object.sourcePath));
-    page->setRange(1, pageCount);
-    page->setValue(qBound(0, object.page, pageCount - 1) + 1);
-    auto *cropX = new QDoubleSpinBox(&dialog);
-    auto *cropY = new QDoubleSpinBox(&dialog);
-    auto *cropW = new QDoubleSpinBox(&dialog);
-    auto *cropH = new QDoubleSpinBox(&dialog);
-    for (QDoubleSpinBox *spin : {cropX, cropY, cropW, cropH}) {
-        spin->setRange(-100000, 100000);
-        spin->setDecimals(2);
-        spin->setSingleStep(8);
-    }
-    if (!object.sourceRect.isEmpty()) {
-        cropX->setValue(object.sourceRect.x());
-        cropY->setValue(object.sourceRect.y());
-        cropW->setValue(object.sourceRect.width());
-        cropH->setValue(object.sourceRect.height());
-    }
-    const QString sourceSuffix = QFileInfo(object.sourcePath).suffix().toLower();
-    const bool renderedSource = sourceSuffix == QLatin1String("pdf")
-        || sourceSuffix == QLatin1String("png") || sourceSuffix == QLatin1String("jpg")
-        || sourceSuffix == QLatin1String("jpeg") || sourceSuffix == QLatin1String("webp")
-        || sourceSuffix == QLatin1String("bmp") || sourceSuffix == QLatin1String("gif");
-    auto *hint = new QLabel(
-        renderedSource
-            ? tr("Crop in source units: PDF points for a PDF, pixels for an image. "
-                 "Leave width and height zero to show the whole source. Masks, opacity and "
-                 "grayscale are non-destructive and apply only on draw/export.")
-            : tr("External source: the original opens in its system application for "
-                 "inspection; the canvas keeps this live card in place."), &dialog);
-    hint->setWordWrap(true);
-    if (!renderedSource) {
-        page->setEnabled(false);
-        cropX->setEnabled(false);
-        cropY->setEnabled(false);
-        cropW->setEnabled(false);
-        cropH->setEnabled(false);
-    }
-    form->addRow(tr("Source"), pathLabel);
-    form->addRow(tr("Page"), page);
-    auto *cropRow = new QHBoxLayout;
-    cropRow->addWidget(new QLabel(QStringLiteral("X"), &dialog));
-    cropRow->addWidget(cropX);
-    cropRow->addWidget(new QLabel(QStringLiteral("Y"), &dialog));
-    cropRow->addWidget(cropY);
-    cropRow->addWidget(new QLabel(QStringLiteral("W"), &dialog));
-    cropRow->addWidget(cropW);
-    cropRow->addWidget(new QLabel(QStringLiteral("H"), &dialog));
-    cropRow->addWidget(cropH);
-    form->addRow(tr("Crop"), cropRow);
-    auto *mask = new QComboBox(&dialog);
-    mask->addItem(tr("None"), QStringLiteral("none"));
-    mask->addItem(tr("Rectangle"), QStringLiteral("rect"));
-    mask->addItem(tr("Ellipse"), QStringLiteral("ellipse"));
-    mask->addItem(tr("Polygon"), QStringLiteral("polygon"));
-    const int maskIndex = mask->findData(object.mask);
-    if (maskIndex >= 0) mask->setCurrentIndex(maskIndex);
-    auto *maskRectRow = new QHBoxLayout;
-    auto makeMaskSpin = [&](qreal value) {
-        auto *spin = new QDoubleSpinBox(&dialog);
-        spin->setRange(0, 1);
-        spin->setDecimals(3);
-        spin->setSingleStep(0.05);
-        spin->setValue(value);
-        return spin;
-    };
-    QDoubleSpinBox *maskX = makeMaskSpin(object.maskRect.x());
-    QDoubleSpinBox *maskY = makeMaskSpin(object.maskRect.y());
-    QDoubleSpinBox *maskW = makeMaskSpin(object.maskRect.width());
-    QDoubleSpinBox *maskH = makeMaskSpin(object.maskRect.height());
-    maskRectRow->addWidget(maskX);
-    maskRectRow->addWidget(maskY);
-    maskRectRow->addWidget(maskW);
-    maskRectRow->addWidget(maskH);
-    auto *maskPolygon = new QLineEdit(formatNormalizedPoints(object.maskPolygon), &dialog);
-    maskPolygon->setPlaceholderText(QStringLiteral("0.5,0.02; 0.98,0.4; 0.8,0.98; 0.2,0.98; 0.02,0.4"));
-    form->addRow(tr("Mask"), mask);
-    form->addRow(tr("Mask rect (x,y,w,h)"), maskRectRow);
-    form->addRow(tr("Mask polygon"), maskPolygon);
-    form->addRow(QString(), hint);
-    addTreatmentRows(form, object, dialog, &opacitySpin, &grayCheck);
-    grayCheck->setEnabled(renderedSource);
-    if (dialog.exec() != QDialog::Accepted) return;
-    object.page = page->value() - 1;
-    if (cropW->value() <= 0 || cropH->value() <= 0) object.sourceRect = QRectF();
-    else object.sourceRect = QRectF(cropX->value(), cropY->value(),
-                                    cropW->value(), cropH->value());
-    object.mask = mask->currentData().toString();
-    object.maskRect = QRectF(maskX->value(), maskY->value(), maskW->value(), maskH->value());
-    if (object.maskRect.isEmpty()) object.maskRect = QRectF(0, 0, 1, 1);
-    const QVector<QPointF> polygon = parseNormalizedPoints(maskPolygon->text());
-    if (!polygon.isEmpty()) object.maskPolygon = polygon;
-    object.grayscale = grayCheck->isChecked();
-    object.opacity = opacitySpin->value() / 100.0;
-    m_canvas->updateSelectedObject(object);
 }
 
 void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF &sourceRect)

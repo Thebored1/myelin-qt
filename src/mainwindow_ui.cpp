@@ -5,6 +5,7 @@
 #include "documentstore.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
+#include "canvasinspector.h"
 #include "canvascuration.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
@@ -343,13 +344,13 @@ void MainWindow::buildUi()
     canvasBody->setContentsMargins(0, 0, 0, 0);
     canvasBody->setSpacing(0);
 
-    // Permanent left rail for selection edits (the header keeps the global
-    // Insert / Compose / Curate / history / reading commands).
+    // Permanent left rail: inline inspector + selection actions. Editing is
+    // always in this sidebar, never in a modal dialog.
     auto *selectionSidebar = new QWidget(canvasPane);
     selectionSidebar->setObjectName(QStringLiteral("Pane"));
     selectionSidebar->setAttribute(Qt::WA_StyledBackground, true);
-    selectionSidebar->setAccessibleName(tr("Selection edits"));
-    selectionSidebar->setFixedWidth(164);
+    selectionSidebar->setAccessibleName(tr("Selection inspector"));
+    selectionSidebar->setFixedWidth(236);
     auto *selectionLayout = new QVBoxLayout(selectionSidebar);
     selectionLayout->setContentsMargins(10, 10, 10, 10);
     selectionLayout->setSpacing(6);
@@ -365,6 +366,14 @@ void MainWindow::buildUi()
         m_canvasSelectionHint->setPalette(hintPal);
     }
     selectionLayout->addWidget(m_canvasSelectionHint);
+    auto *selectionScroll = new QScrollArea(selectionSidebar);
+    selectionScroll->setWidgetResizable(true);
+    selectionScroll->setFrameShape(QFrame::NoFrame);
+    selectionScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    selectionScroll->setMinimumHeight(160);
+    selectionLayout->addWidget(selectionScroll, 1);
+    auto *selectionActions = new QHBoxLayout;
+    selectionActions->setSpacing(4);
     auto selectionButton = [this, selectionSidebar](const QString &text, const QString &tip) {
         QPushButton *button = ghost(text, selectionSidebar, tip);
         button->setFocusPolicy(Qt::NoFocus);
@@ -372,22 +381,22 @@ void MainWindow::buildUi()
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         return button;
     };
-    m_canvasEditButton = selectionButton(tr("Edit"), tr("Edit the selected object (F2 or double-click)"));
     m_canvasLinkButton = selectionButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
     m_canvasUnlinkButton = selectionButton(tr("Unlink"), tr("Remove support links for the selected object"));
     m_canvasDeleteButton = selectionButton(tr("Delete"), tr("Delete the selected object (Del)"));
-    m_canvasEditButton->setEnabled(false);
     m_canvasLinkButton->setEnabled(false);
     m_canvasUnlinkButton->setEnabled(false);
     m_canvasDeleteButton->setEnabled(false);
-    selectionLayout->addWidget(m_canvasEditButton);
-    selectionLayout->addWidget(m_canvasLinkButton);
-    selectionLayout->addWidget(m_canvasUnlinkButton);
-    selectionLayout->addWidget(m_canvasDeleteButton);
-    selectionLayout->addStretch(1);
+    selectionActions->addWidget(m_canvasLinkButton);
+    selectionActions->addWidget(m_canvasUnlinkButton);
+    selectionActions->addWidget(m_canvasDeleteButton);
+    selectionLayout->addLayout(selectionActions);
     canvasBody->addWidget(selectionSidebar);
 
     m_canvas = new CanvasWidget(canvasPane);
+    m_canvasInspector = new CanvasInspector(selectionScroll);
+    m_canvasInspector->setCanvas(m_canvas);
+    selectionScroll->setWidget(m_canvasInspector);
     canvasBody->addWidget(m_canvas, 1);
     auto *viewsPanel = new QWidget(canvasPane);
     viewsPanel->setFixedWidth(220);
@@ -453,7 +462,6 @@ void MainWindow::buildUi()
         redoButton->setEnabled(m_canvas->canRedo());
     });
     connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
-    connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);
     connect(m_canvasLinkButton, &QPushButton::clicked, this, &MainWindow::linkCanvasObject);
     connect(m_canvasUnlinkButton, &QPushButton::clicked, this, &MainWindow::unlinkCanvasObject);
     connect(m_canvasDeleteButton, &QPushButton::clicked, this, [this] {

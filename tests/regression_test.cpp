@@ -6,6 +6,7 @@
 #include "anchor.h"
 #include "canvasstore.h"
 #include "canvascuration.h"
+#include "canvasinspector.h"
 #include "canvasvalidation.h"
 #include "canvaswidget.h"
 #include "canvasvisuals.h"
@@ -39,6 +40,7 @@
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QWheelEvent>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QString>
@@ -461,17 +463,19 @@ int main(int argc, char **argv)
                 QPushButton *insert = button(QStringLiteral("+ Insert"));
                 QPushButton *curate = button(QStringLiteral("Curate"));
                 QPushButton *process = button(QStringLiteral("Process"));
-                QPushButton *edit = button(QStringLiteral("Edit"));
                 QPushButton *mode = button(QStringLiteral("Read"));
-                check(insert && curate && process && edit && mode, "canvas header controls exist");
-                if (insert && curate && process && edit && mode) {
+                CanvasInspector *inspector = window.findChild<CanvasInspector *>();
+                check(insert && curate && process && mode && inspector,
+                      "canvas header controls and permanent inspector exist");
+                if (insert && curate && process && mode && inspector) {
                     check(insert->isVisible() && curate->isVisible() && !process->isVisible(),
                           "Edit mode shows composing tools, not reader controls");
-                    check(edit->isVisible() && edit->isEnabled(),
-                          "permanent selection sidebar enables edits while an object is selected");
+                    check(inspector->isVisible()
+                              && !inspector->findChildren<QPlainTextEdit *>().isEmpty(),
+                          "selected text object is edited inline in the permanent sidebar");
                     canvas->selectObjects({});
-                    check(edit->isVisible() && !edit->isEnabled(),
-                          "selection edits stay permanently docked but disable without a selection");
+                    check(inspector->findChildren<QPlainTextEdit *>().isEmpty(),
+                          "selection inspector clears when nothing is selected");
                     mode->click();
                     settle(10);
                     check(!insert->isVisible() && !curate->isVisible() && process->isVisible(),

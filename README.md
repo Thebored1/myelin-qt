@@ -72,10 +72,13 @@ Ctrl+wheel stream some touchpads send for a pinch are handled. PDF and image sou
 windows render the original bytes live — never a frozen crop, and the PDF is never
 modified; other file types sit as live source cards that open in their own application.
 
-Selection edits live in a permanent left rail (**SELECTION**): **Edit**, **Link**, **Unlink**
-and **Delete**, enabled only for the current selection; the header keeps the global
-Insert / Compose / Curate / source / history / reading controls and the view path stays
-on the right.
+Selection editing lives inline in a permanent left rail (**SELECTION**): selecting an
+object shows its editable properties directly in the sidebar — text/font/alignment,
+shape/connector geometry and colours, structured visual data+recipe JSON, or Source
+page/crop/mask/opacity/grayscale — with **Link**, **Unlink** and **Delete** actions
+below. No modal edit window is opened for object properties. The header keeps the
+global Insert / Compose / Curate / source / history / reading controls and the view
+path stays on the right.
 
 **Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
 full-screen source excursion: images open at native full resolution, PDFs render a

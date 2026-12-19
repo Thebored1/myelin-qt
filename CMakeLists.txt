@@ -80,6 +80,8 @@ qt_add_library(myelin-core STATIC
     src/canvasvalidation.cpp
     src/canvascuration.h
     src/canvascuration.cpp
+    src/canvasinspector.h
+    src/canvasinspector.cpp
     src/canvaswidget.h
     src/canvaswidget_p.h
     src/canvasvisuals.h
