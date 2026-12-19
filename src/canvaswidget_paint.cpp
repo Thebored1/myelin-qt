@@ -376,7 +376,10 @@ void CanvasWidget::paintLinks(QPainter &painter)
                                   (start.y() + finish.y()) / 2.0 + normal.y() * 34.0);
             QPainterPath path(start);
             path.quadTo(control, finish);
-            QPen linkPen(Theme::AccentInk, 1.6, Qt::DashLine);
+            const QString evidence = link.evidenceKind.isEmpty()
+                ? QStringLiteral("association") : link.evidenceKind;
+            QPen linkPen(Theme::AccentInk, 1.6,
+                         evidence == QLatin1String("association") ? Qt::DashLine : Qt::SolidLine);
             painter.setPen(linkPen);
             painter.setBrush(Qt::NoBrush);
             painter.drawPath(path);
@@ -391,7 +394,10 @@ void CanvasWidget::paintLinks(QPainter &painter)
                 painter.setBrush(Theme::AccentInk);
                 painter.drawPolygon(QPolygonF{tip, base + side * 4.0, base - side * 4.0});
             }
-            const QString label = link.label.isEmpty() ? tr("supports") : link.label;
+            const QString status = evidence == QLatin1String("anchor") ? tr("anchor")
+                : evidence == QLatin1String("region") ? tr("region") : tr("association");
+            const QString label = (link.label.isEmpty() ? tr("supports") : link.label)
+                + QStringLiteral(" · ") + status;
             const QSize textSize(fm.horizontalAdvance(label) + 14, fm.height() + 6);
             const QPointF mid((start.x() + 2.0 * control.x() + finish.x()) / 4.0,
                               (start.y() + 2.0 * control.y() + finish.y()) / 4.0);
@@ -516,6 +522,26 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);
+    if (!m_sourceProblems.isEmpty()) {
+        QFont font(Theme::InterfaceMonoFamily);
+        font.setPixelSize(12);
+        font.setBold(true);
+        painter.save();
+        painter.setFont(font);
+        const QFontMetrics fm(font);
+        const QString first = m_sourceProblems.value(0);
+        const QString text = tr("⚠ Source verification failed — export blocked · %1").arg(first);
+        const QString elided = fm.elidedText(text, Qt::ElideRight, qMax(120, width() - 72));
+        const int top = m_mode == Mode::Read ? 52 : 14;
+        const QRectF banner(16, top, width() - 32, fm.height() + 14);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(QPen(Theme::Danger, 1));
+        painter.setBrush(QColor(60, 22, 24, 235));
+        painter.drawRoundedRect(banner, Theme::RadiusCard, Theme::RadiusCard);
+        painter.setPen(QColor(255, 226, 226));
+        painter.drawText(banner.adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, elided);
+        painter.restore();
+    }
 
     if (m_canvas.objects.isEmpty()) {
         QFont font(Theme::NoteFamily);

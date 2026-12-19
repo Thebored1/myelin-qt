@@ -335,7 +335,17 @@ bool verifyWorkSources(const CanvasWork &work, QStringList *errors)
             fail(QStringLiteral("Source file is missing: %1").arg(info.fileName()), path);
             continue;
         }
-        const QByteArray actual = AnchorResolver::cachedFileSha256(path);
+        const QString hex = QString::fromLatin1(recorded.toHex());
+        if (object.sourceRevision.isEmpty() || object.sourceRevision != hex) {
+            fail(QStringLiteral("Source revision does not match recorded revision: %1")
+                     .arg(info.fileName()), path);
+            continue;
+        }
+        if (object.sourceId.isEmpty()) {
+            fail(QStringLiteral("Source has no Source-library identity: %1").arg(info.fileName()), path);
+            continue;
+        }
+        const QByteArray actual = AnchorResolver::fileSha256(path);
         if (actual.size() != 32) {
             fail(QStringLiteral("Source could not be hashed: %1").arg(info.fileName()), path);
         } else if (actual != recorded) {
@@ -358,6 +368,127 @@ bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors
         }
     }
     return verifyWorkSources(temporary, errors);
+}
+
+EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLink &link,
+                                          const AnchorLookup &anchorLookup)
+{
+    EvidenceVerification out;
+    out.kind = link.evidenceKind.isEmpty() ? QStringLiteral("association") : link.evidenceKind;
+    const CanvasObject *from = nullptr;
+    const CanvasObject *to = nullptr;
+    for (const CanvasObject &object : work.objects) {
+        if (object.id == link.fromId) from = &object;
+        if (object.id == link.toId) to = &object;
+    }
+    if (!from || !to) {
+        out.reason = QStringLiteral("link endpoints are missing");
+        return out;
+    }
+    if (!(from->isTextLike() || from->kind == QLatin1String("visual"))
+        || to->kind != QLatin1String("source")) {
+        out.reason = QStringLiteral("link must connect a claim (text/visual) to a Source");
+        return out;
+    }
+    if (out.kind == QLatin1String("association")) {
+        out.ok = true;
+        out.verified = false;
+        out.reason = QStringLiteral("loose whole-object association (not verified evidence)");
+        return out;
+    }
+    if (out.kind != QLatin1String("anchor") && out.kind != QLatin1String("region")) {
+        out.reason = QStringLiteral("unknown evidence kind");
+        return out;
+    }
+    const QString sourceHex = to->sourceSha256.size() == 32
+        ? QString::fromLatin1(to->sourceSha256.toHex()) : QString();
+    if (sourceHex.isEmpty()) {
+        out.reason = QStringLiteral("placed Source has no immutable revision hash");
+        return out;
+    }
+    if (link.evidenceRevision.isEmpty()) {
+        out.reason = QStringLiteral("evidence has no source revision");
+        return out;
+    }
+    if (link.evidenceRevision != sourceHex) {
+        out.reason = QStringLiteral("evidence revision does not match the placed Source revision");
+        return out;
+    }
+    if (!link.evidenceSourceId.isEmpty() && !to->sourceId.isEmpty()
+        && link.evidenceSourceId != to->sourceId) {
+        out.reason = QStringLiteral("evidence Source-library identity does not match the placed Source");
+        return out;
+    }
+    if (out.kind == QLatin1String("anchor")) {
+        if (link.evidenceNoteId.isEmpty() || link.evidenceAnchorId.isEmpty()) {
+            out.reason = QStringLiteral("anchor evidence lacks note/anchor identity");
+            return out;
+        }
+        if (!anchorLookup) {
+            out.reason = QStringLiteral("note anchor %1 cannot be resolved in this context")
+                             .arg(link.evidenceAnchorId);
+            return out;
+        }
+        Anchor anchor;
+        if (!anchorLookup(link.evidenceNoteId, link.evidenceAnchorId, &anchor)) {
+            out.reason = QStringLiteral("note anchor %1 was not found in the referenced note")
+                             .arg(link.evidenceAnchorId);
+            return out;
+        }
+        if (anchor.sourceSha256 != to->sourceSha256) {
+            out.reason = QStringLiteral("note anchor %1 refers to a different source revision")
+                             .arg(link.evidenceAnchorId);
+            return out;
+        }
+        out.ok = true;
+        out.verified = true;
+        out.quote = anchor.text;
+        out.page = int(anchor.page);
+        out.reason = QStringLiteral("verified note anchor");
+        return out;
+    }
+    // Visual-region locator.
+    if (link.evidencePage < 0
+        || (link.evidenceRegion.isEmpty() && link.evidencePolygon.size() < 3)) {
+        out.reason = QStringLiteral("visual-region evidence lacks a page and region geometry");
+        return out;
+    }
+    if (!link.evidenceRegion.isEmpty()
+        && (link.evidenceRegion.width() <= 0 || link.evidenceRegion.height() <= 0)) {
+        out.reason = QStringLiteral("visual-region evidence has invalid dimensions");
+        return out;
+    }
+    out.ok = true;
+    out.verified = true;
+    out.page = link.evidencePage;
+    out.region = link.evidenceRegion;
+    out.reason = QStringLiteral("verified visual region on page %1").arg(link.evidencePage + 1);
+    return out;
+}
+
+bool verifyAllCanvasEvidence(const CanvasWork &work, QStringList *errors,
+                             const AnchorLookup &anchorLookup)
+{
+    bool ok = true;
+    for (const CanvasLink &link : work.links) {
+        const EvidenceVerification evidence = verifyCanvasEvidence(work, link, anchorLookup);
+        if (evidence.ok) continue;
+        ok = false;
+        if (errors) {
+            errors->append(QStringLiteral("Link %1 (%2): %3")
+                               .arg(link.id,
+                                    link.label.isEmpty() ? QStringLiteral("supports") : link.label,
+                                    evidence.reason));
+        }
+    }
+    return ok;
+}
+
+QString evidenceStatusSuffix(const CanvasLink &link)
+{
+    if (link.evidenceKind == QLatin1String("anchor")) return QStringLiteral("anchor");
+    if (link.evidenceKind == QLatin1String("region")) return QStringLiteral("region");
+    return QStringLiteral("association");
 }
 
 QString objectSummary(const CanvasObject &object)

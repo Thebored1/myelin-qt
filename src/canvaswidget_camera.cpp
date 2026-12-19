@@ -9,10 +9,13 @@
 #include <QFontMetricsF>
 #include <QLineF>
 #include <QImageReader>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QSet>
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
 #include <QPdfPageRenderer>
@@ -101,6 +104,12 @@ QRectF CanvasWidget::currentVisibleWorldRect() const
 QString CanvasWidget::computeViewSignature(const CanvasView &view)
 {
     QStringList lines;
+    QSet<QString> scopeIds;
+    auto contentHash = [](const QJsonObject &object) {
+        return QString::fromLatin1(QCryptographicHash::hash(
+            QJsonDocument(object).toJson(QJsonDocument::Compact),
+            QCryptographicHash::Sha256).toHex());
+    };
     if (!view.targetIds.isEmpty()) {
         for (const QString &id : view.targetIds) {
             const int index = objectIndexForId(id);
@@ -108,25 +117,36 @@ QString CanvasWidget::computeViewSignature(const CanvasView &view)
                 lines.append(id + QStringLiteral("=missing"));
                 continue;
             }
-            const QRectF b = objectBounds(index);
-            lines.append(QStringLiteral("%1=%2,%3,%4,%5").arg(id)
-                             .arg(qRound64(b.x() * 100.0))
-                             .arg(qRound64(b.y() * 100.0))
-                             .arg(qRound64(b.width() * 100.0))
-                             .arg(qRound64(b.height() * 100.0)));
+            scopeIds.insert(id);
+            lines.append(id + QLatin1Char('=') + contentHash(m_canvas.objects.at(index).toJson()));
         }
     } else if (!view.frame.isEmpty()) {
         for (int i = 0; i < m_canvas.objects.size(); ++i) {
             const QRectF b = objectBounds(i);
             if (!b.intersects(view.frame)) continue;
-            lines.append(QStringLiteral("%1=%2,%3,%4,%5").arg(m_canvas.objects.at(i).id)
-                             .arg(qRound64(b.x() * 100.0))
-                             .arg(qRound64(b.y() * 100.0))
-                             .arg(qRound64(b.width() * 100.0))
-                             .arg(qRound64(b.height() * 100.0)));
+            const QString id = m_canvas.objects.at(i).id;
+            scopeIds.insert(id);
+            lines.append(id + QLatin1Char('=') + contentHash(m_canvas.objects.at(i).toJson()));
         }
     } else {
         return {};
+    }
+    // Links and groups that join the view's objects also affect what the view
+    // means (evidence, relationships, grouping).
+    for (const CanvasLink &link : m_canvas.links) {
+        if (!scopeIds.contains(link.fromId) || !scopeIds.contains(link.toId)) continue;
+        lines.append(QStringLiteral("link:") + link.id + QLatin1Char('=')
+                     + contentHash(link.toJson()));
+    }
+    for (const CanvasGroup &group : m_canvas.groups) {
+        bool touches = false;
+        for (const QString &id : group.objectIds) {
+            if (scopeIds.contains(id)) { touches = true; break; }
+        }
+        if (touches) {
+            lines.append(QStringLiteral("group:") + group.id + QLatin1Char('=')
+                         + contentHash(group.toJson()));
+        }
     }
     std::sort(lines.begin(), lines.end());
     return QString::fromLatin1(

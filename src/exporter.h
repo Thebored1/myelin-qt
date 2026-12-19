@@ -2,8 +2,11 @@
 
 #include <QString>
 
+#include <functional>
+
 struct Note;
 struct CanvasWork;
+struct Anchor;
 
 // Publishes a note as a self-contained folder:
 //   note.html     the note, its anchors (same struct as the app) and a viewer
@@ -30,4 +33,5 @@ bool exportNote(const Note &note, const QString &directory, const QString &block
 // Undo history and unpinned revisions are never exported.
 bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
                   const QString &curatedDirectory, const QString &directory,
-                  QString *error = nullptr);
+                  QString *error = nullptr,
+                  std::function<bool(const QString &, const QString &, Anchor *)> anchorLookup = {});

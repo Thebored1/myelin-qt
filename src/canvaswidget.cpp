@@ -64,6 +64,23 @@ CanvasWidget::~CanvasWidget()
     clearSourceCaches();
 }
 
+void CanvasWidget::refreshSourceVerification()
+{
+    QStringList problems;
+    if (m_canvasStore) {
+        m_canvasStore->ensureSourceHashes(m_canvas);
+        m_canvasStore->verifySourceManifest(m_canvas, &problems);
+    }
+    const bool changed = problems != m_sourceProblems;
+    m_sourceProblems = problems;
+    if (changed) emit sourceVerificationChanged(problems.isEmpty(), problems);
+    if (!problems.isEmpty()) {
+        emit statusMessage(tr("Source verification failed — export blocked: %1")
+                               .arg(problems.value(0)));
+    }
+    update();
+}
+
 void CanvasWidget::clampObjectToSheet(CanvasObject &object) const
 {
     object.w = qBound<qreal>(20, object.w, CanvasWork::kWidth);
@@ -95,7 +112,19 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
-    if (m_canvasStore) m_canvasStore->ensureSourceHashes(m_canvas);
+    m_sourceProblems.clear();
+    if (m_canvasStore) {
+        m_canvasStore->ensureSourceHashes(m_canvas);
+        if (!m_canvasStore->verifySourceManifest(m_canvas, &m_sourceProblems)) {
+            emit sourceVerificationChanged(false, m_sourceProblems);
+            emit statusMessage(tr("Source verification failed — export blocked: %1")
+                                   .arg(m_sourceProblems.value(0)));
+        } else {
+            emit sourceVerificationChanged(true, {});
+        }
+    } else {
+        emit sourceVerificationChanged(true, {});
+    }
     m_undoHistory.clear();
     m_redoHistory.clear();
     m_dragChanged = false;

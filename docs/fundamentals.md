@@ -76,8 +76,9 @@ instant and regressions fail the build.
   page text remains the offset authority. Never get geometry through
   `QPdfDocument::getSelection*` on a hot path (it re-parses the page).
 - Route views record intended framing (world frame, reference aspect,
-  target object IDs and a geometry signature). Viewport aspect changes fit the
-  intended frame; edits that move/resize/remove intended objects mark the view
+  target object IDs and a content+geometry signature including text, crop,
+  Source revision, visual data/recipe, links and groups). Viewport aspect
+  changes fit the intended frame; any content-affecting edit marks the view
   stale. Never silently reroute a stale view: the author reframes it, and
   stale views block export.
 
@@ -127,11 +128,19 @@ objects stay native.
   through the verification ladder.
 - Licence/bundling decisions are per file/location; a CC BY preprint never
   makes a publisher PDF bundleable.
-- Canvas source objects and the canvas source manifest record the immutable
-  SHA-256 identity of each private copy. Loading, comparison/process preview
-  and export verify those hashes; replaced or missing bytes block export
-  loudly, and old curated stages cannot silently resolve against changed
-  bytes.
+- Canvas source objects and the canvas source manifest record three distinct
+  things: the private-copy bytes hash (`source_sha256`), a stable
+  Source-library document identity (`source_id`), and its immutable revision
+  (`source_revision`). Export comparison/process verification recalculates the
+  actual bytes (never the size/mtime metadata cache); replaced or missing bytes
+  block export loudly, old curated stages cannot silently resolve against
+  changed bytes, and verification failure is surfaced inside the Canvas
+  (persistent warning banner) rather than only logs/export errors.
+- Evidence identity is separate from presentation. `CanvasLink` may carry an
+  existing note anchor ID or a visual-region locator bound to the Source
+  revision; whole-object links are explicitly loose associations and are never
+  presented or exported as verified support. Camera framing lives in
+  `CanvasView`, not in the evidence claim.
 - Canvas export fails loudly if a source file/page is missing, unreadable or
   cannot be rendered; it never degrades to a placeholder and returns success.
 

@@ -672,8 +672,18 @@ void MainWindow::exportWorkspace()
             this, tr("Export Canvas work"));
         if (directory.isEmpty()) return;
         QString error;
+        auto anchorLookup = [this](const QString &noteId, const QString &anchorId,
+                                   Anchor *out) -> bool {
+            const Note *note = m_store->note(noteId);
+            if (!note) return false;
+            const QVector<int> pieces = Note::anchorIndices(note->anchors, anchorId);
+            if (pieces.isEmpty()) return false;
+            if (out) *out = note->anchors.at(pieces.first());
+            return true;
+        };
         if (!exportCanvas(*canvas, m_canvases->canvasDirectory(canvas->id),
-                          m_canvases->curatedDirectory(canvas->id), directory, &error)) {
+                          m_canvases->curatedDirectory(canvas->id), directory, &error,
+                          anchorLookup)) {
             QMessageBox::warning(this, tr("Export"), error);
             return;
         }

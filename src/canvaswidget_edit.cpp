@@ -258,11 +258,14 @@ bool CanvasWidget::addSourceObject(const QString &path)
     object.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     object.kind = QStringLiteral("source");
     object.sourcePath = path;
-    object.sourceSha256 = AnchorResolver::cachedFileSha256(path);
+    object.sourceSha256 = AnchorResolver::fileSha256(path);
     if (object.sourceSha256.size() != 32) {
         emit statusMessage(tr("Could not compute the source identity."));
         return false;
     }
+    object.sourceRevision = QString::fromLatin1(object.sourceSha256.toHex());
+    object.sourceId = m_canvasStore ? m_canvasStore->sourceLibraryId(object.sourceSha256)
+                                    : QStringLiteral("source:") + object.sourceRevision;
     object.page = 0;
     const QSizeF extent = sourceExtent(path, 0);
     const qreal aspect = extent.height() > 0 ? extent.width() / extent.height() : 1.0;
@@ -606,27 +609,85 @@ int CanvasWidget::nextCalloutNumber() const
 
 bool CanvasWidget::addSupportLink(const QString &fromId, const QString &toId, const QString &label)
 {
-    if (fromId.isEmpty() || toId.isEmpty() || fromId == toId) return false;
-    const int fromIndex = objectIndexForId(fromId);
-    const int toIndex = objectIndexForId(toId);
+    CanvasLink association;
+    association.fromId = fromId;
+    association.toId = toId;
+    association.label = label;
+    association.evidenceKind = QStringLiteral("association");
+    return addCanvasLink(association);
+}
+
+bool CanvasWidget::addCanvasLink(const CanvasLink &input)
+{
+    if (input.fromId.isEmpty() || input.toId.isEmpty() || input.fromId == input.toId) return false;
+    const int fromIndex = objectIndexForId(input.fromId);
+    const int toIndex = objectIndexForId(input.toId);
     if (fromIndex < 0 || toIndex < 0) return false;
     const CanvasObject &decision = m_canvas.objects.at(fromIndex);
+    const CanvasObject &source = m_canvas.objects.at(toIndex);
     if ((!decision.isTextLike() && decision.kind != QLatin1String("visual"))
-        || m_canvas.objects.at(toIndex).kind != QLatin1String("source")) {
+        || source.kind != QLatin1String("source")) {
         return false;
     }
     for (const CanvasLink &existing : std::as_const(m_canvas.links)) {
-        if (existing.fromId == fromId && existing.toId == toId) return false;
+        if (existing.fromId != input.fromId || existing.toId != input.toId) continue;
+        const QString existingKind = existing.evidenceKind.isEmpty()
+            ? QStringLiteral("association") : existing.evidenceKind;
+        const QString inputKind = input.evidenceKind.isEmpty()
+            ? QStringLiteral("association") : input.evidenceKind;
+        if (existingKind != inputKind) continue;
+        if (existingKind == QLatin1String("association")) return false;
+        if (existingKind == QLatin1String("anchor")
+            && existing.evidenceNoteId == input.evidenceNoteId
+            && existing.evidenceAnchorId == input.evidenceAnchorId) {
+            return false;
+        }
+        if (existingKind == QLatin1String("region")
+            && existing.evidencePage == input.evidencePage
+            && existing.evidenceRegion == input.evidenceRegion
+            && existing.evidencePolygon == input.evidencePolygon) {
+            return false;
+        }
     }
-    CanvasLink link;
+    CanvasLink link = input;
     link.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    link.fromId = fromId;
-    link.toId = toId;
-    link.label = label.trimmed().isEmpty() ? QStringLiteral("supports") : label.trimmed();
+    link.label = input.label.trimmed().isEmpty() ? QStringLiteral("supports") : input.label.trimmed();
+    if (link.evidenceKind.isEmpty()) link.evidenceKind = QStringLiteral("association");
+    if (link.evidenceKind != QLatin1String("association")
+        && link.evidenceKind != QLatin1String("anchor")
+        && link.evidenceKind != QLatin1String("region")) {
+        return false;
+    }
+    if (link.evidenceKind == QLatin1String("association")) {
+        link.evidenceNoteId.clear();
+        link.evidenceAnchorId.clear();
+        link.evidenceSourceId.clear();
+        link.evidenceRevision.clear();
+        link.evidencePage = -1;
+        link.evidenceRegion = QRectF();
+        link.evidencePolygon.clear();
+    } else {
+        if (source.sourceSha256.size() != 32) return false;
+        const QString revision = QString::fromLatin1(source.sourceSha256.toHex());
+        if (link.evidenceRevision.isEmpty()) link.evidenceRevision = revision;
+        if (link.evidenceRevision != revision) return false;
+        if (link.evidenceSourceId.isEmpty()) link.evidenceSourceId = source.sourceId;
+        if (!link.evidenceSourceId.isEmpty() && !source.sourceId.isEmpty()
+            && link.evidenceSourceId != source.sourceId) {
+            return false;
+        }
+        if (link.evidenceKind == QLatin1String("anchor")) {
+            if (link.evidenceNoteId.isEmpty() || link.evidenceAnchorId.isEmpty()) return false;
+            if (link.evidencePage < 0) link.evidencePage = source.page;
+        } else {
+            if (link.evidencePage < 0) link.evidencePage = source.page;
+            if (link.evidenceRegion.isEmpty() && link.evidencePolygon.size() < 3) return false;
+        }
+    }
     pushUndoSnapshot(QStringLiteral("Link objects"));
     m_canvas.links.append(link);
-    const QString fromGroup = groupIdForObject(fromId);
-    if (!fromGroup.isEmpty() && fromGroup == groupIdForObject(toId)) {
+    const QString fromGroup = groupIdForObject(link.fromId);
+    if (!fromGroup.isEmpty() && fromGroup == groupIdForObject(link.toId)) {
         for (CanvasGroup &group : m_canvas.groups) {
             if (group.id == fromGroup && !group.linkIds.contains(link.id)) {
                 group.linkIds.append(link.id);
@@ -718,6 +779,23 @@ bool CanvasWidget::activateLinkInRead(int index)
     }
     if (!hasLink) return false;
     m_focusedLinkObject = object.id;
+    bool association = false;
+    bool anchor = false;
+    bool region = false;
+    for (const CanvasLink &link : m_canvas.links) {
+        if (link.fromId != object.id && link.toId != object.id) continue;
+        association = association || link.evidenceKind == QLatin1String("association")
+            || link.evidenceKind.isEmpty();
+        anchor = anchor || link.evidenceKind == QLatin1String("anchor");
+        region = region || link.evidenceKind == QLatin1String("region");
+    }
+    if (association && !anchor && !region) {
+        emit statusMessage(tr("Loose association (whole objects — not verified evidence); showing pair"));
+    } else if (anchor) {
+        emit statusMessage(tr("Verified note-anchor evidence; showing pair"));
+    } else if (region) {
+        emit statusMessage(tr("Verified visual-region evidence; showing pair"));
+    }
     setExploring(true);
     if (width() > 0 && height() > 0 && reveal.width() > 0 && reveal.height() > 0) {
         const qreal pad = 64.0;

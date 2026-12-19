@@ -42,9 +42,15 @@ public:
     // The "+ Source" menu, so it can also be opened from outside the pane.
     QMenu *addMenu() const { return m_addMenu; }
     void loadNoteDocuments(const QVector<QString> &paths, bool hasNote);
+    // Full Source surface inside a Canvas excursion: keep every viewing /
+    // evidence capability, hide note-attachment controls and the source dock.
+    void setExcursionMode(bool excursion);
     QVector<QString> documents() const;
     int currentIndex() const;
     void jumpToPage(int page);
+    // Full Source surface excursion helper: jump to a page and frame the
+    // authored source region while keeping every Source capability available.
+    void focusRegion(int page, const QRectF &sourceRect);
     void setSourcesExpanded(bool expanded);
     // Seed the per-document version counters from the note's anchors.
     void setKnownAnchors(const QVector<Anchor> &anchors);
@@ -212,6 +218,7 @@ private:
     class QMenu *m_addMenu = nullptr;
     class QHBoxLayout *m_tabs = nullptr;
     bool m_hasNote = false;
+    bool m_excursionMode = false;
     bool m_paragraphHighlightActive = false;
     LiquidView *m_liquidView = nullptr;
     SourceBlockIndex *m_blockIndex = nullptr;

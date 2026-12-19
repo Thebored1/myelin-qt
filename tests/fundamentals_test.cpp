@@ -188,23 +188,40 @@ int main(int argc, char **argv)
             readFile(root + QStringLiteral("/resources/canvas_reader.js")));
         const QString readerHtml = QString::fromUtf8(
             readFile(root + QStringLiteral("/resources/canvas_reader.html")));
+        const QString excursionSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/sourceexcursion.cpp")));
+        const QString paintSrc = QString::fromUtf8(
+            readFile(root + QStringLiteral("/src/canvaswidget_paint.cpp")));
         const bool reviewGuards = storeSrc.contains(QStringLiteral("verifySourceManifest"))
             && storeSrc.contains(QStringLiteral("source_sha256"))
             && storeSrc.contains(QStringLiteral("source_hashes"))
+            && storeSrc.contains(QStringLiteral("source_id"))
+            && storeSrc.contains(QStringLiteral("sourceRevision"))
+            && storeSrc.contains(QStringLiteral("AnchorResolver::fileSha256"))
+            && storeSrc.contains(QStringLiteral("sourceLibraryId"))
+            && !storeSrc.contains(QStringLiteral("cachedFileSha256"))
+            && paintSrc.contains(QStringLiteral("sourceProblems"))
             && exporter.contains(QStringLiteral("verifyWorkSources"))
+            && exporter.contains(QStringLiteral("verifyAllCanvasEvidence"))
+            && exporter.contains(QStringLiteral("evidence_verified"))
             && exporter.contains(QStringLiteral("export blocked"))
             && exporter.contains(QStringLiteral("CanvasVisuals::display"))
             && visualSrc.contains(QStringLiteral("paintDisplay"))
             && cameraSrc.contains(QStringLiteral("effectiveViewZoom"))
             && cameraSrc.contains(QStringLiteral("refreshViewStaleness"))
             && cameraSrc.contains(QStringLiteral("sceneSignature"))
+            && cameraSrc.contains(QStringLiteral("link.toJson"))
             && historySrc.contains(QStringLiteral("coalesce"))
             && inputSrc.contains(QStringLiteral("CanvasWork::kWidth"))
+            && excursionSrc.contains(QStringLiteral("SourcePane"))
             && readerJs.contains(QStringLiteral("visual_display"))
             && readerJs.contains(QStringLiteral("openSourceExcursion"))
             && readerJs.contains(QStringLiteral("activateLinkForObject"))
             && readerJs.contains(QStringLiteral("prevRouteView"))
+            && readerJs.contains(QStringLiteral("reportProblem"))
+            && readerJs.contains(QStringLiteral("evidence_verified"))
             && readerHtml.contains(QStringLiteral("sourceExcursion"))
+            && readerHtml.contains(QStringLiteral("readerProblem"))
             && readerHtml.contains(QStringLiteral("prevBtn"));
         check(reviewGuards,
               "visual display list, source identity, route intent, history gesture split and web interaction are guarded");

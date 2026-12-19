@@ -1,8 +1,11 @@
 #include "sourceexcursion.h"
 
+#include "findbar.h"
 #include "pinchzoom.h"
+#include "sourcepane.h"
 #include "theme.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -16,6 +19,7 @@
 #include <QMouseEvent>
 #include <QPushButton>
 #include <QScreen>
+#include <QKeySequence>
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -124,6 +128,7 @@ QPushButton *toolButton(const QString &text, const QString &tip, QWidget *parent
 
 SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &image,
                                              const QSizeF &extent, const QRectF &sourceCrop,
+                                             int page, HistoryStore *history,
                                              QWidget *parent)
     : QDialog(parent)
     , m_path(path)
@@ -153,6 +158,59 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
         }
     });
     connect(back, &QPushButton::clicked, this, &QDialog::accept);
+
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const bool nativeSource = suffix == QLatin1String("pdf") || suffix == QLatin1String("epub")
+        || suffix == QLatin1String("html") || suffix == QLatin1String("htm")
+        || suffix == QLatin1String("txt") || suffix == QLatin1String("md");
+    if (nativeSource) {
+        // Source continuity: a Canvas Source window opens the real Source
+        // surface (selection, marks, search, Liquid, page navigation and
+        // history) at the same identity and page/region, not a dead image.
+        auto *pane = new SourcePane(this);
+        pane->setHistoryStore(history);
+        pane->setExcursionMode(true);
+        pane->loadNoteDocuments({path}, false);
+        pane->setSourcesExpanded(false);
+        pane->select(0);
+        if (history) {
+            // Marks history is content-addressed by source bytes inside the
+            // pane; passing the shared store keeps undo/redo consistent.
+        }
+        layout->addWidget(pane, 1);
+        auto *findBar = new FindBar(pane);
+        connect(pane, &SourcePane::findCount, findBar, &FindBar::setCount);
+        connect(pane, &SourcePane::findRequested, this, [pane, findBar] {
+            findBar->open(pane->selectedTextForFind());
+        });
+        connect(findBar, &FindBar::queryChanged, this, [pane](const QString &query) {
+            pane->find(query, 0);
+        });
+        connect(findBar, &FindBar::next, this, [pane, findBar] {
+            pane->find(findBar->query(), 1);
+        });
+        connect(findBar, &FindBar::previous, this, [pane, findBar] {
+            pane->find(findBar->query(), -1);
+        });
+        connect(findBar, &FindBar::closed, pane, &SourcePane::clearFind);
+        auto *findAction = new QAction(this);
+        findAction->setShortcut(QKeySequence::Find);
+        findAction->setShortcutContext(Qt::WindowShortcut);
+        connect(findAction, &QAction::triggered, this, [pane, findBar] {
+            findBar->open(pane->selectedTextForFind());
+        });
+        addAction(findAction);
+        if (suffix == QLatin1String("pdf")) {
+            QTimer::singleShot(0, pane, [pane, page, sourceCrop] {
+                pane->focusRegion(page, sourceCrop);
+            });
+        }
+        const QRect screen = QApplication::primaryScreen()
+            ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
+        resize(qMin(qBound(760, int(screen.width() * 0.86), 1500), screen.width() - 40),
+               qMin(qBound(560, int(screen.height() * 0.86), 1000), screen.height() - 60));
+        return;
+    }
 
     if (image.isNull() || extent.isEmpty()) {
         top->addWidget(openOriginal);

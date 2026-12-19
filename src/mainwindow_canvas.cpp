@@ -121,12 +121,6 @@ void MainWindow::switchToCanvas(const QString &id)
     m_currentId.clear();
     m_currentDocumentId.clear();
     m_currentCanvasId = id;
-    QStringList sourceProblems;
-    if (!m_canvases->verifySourceManifest(*stored, &sourceProblems)) {
-        QMessageBox::warning(this, tr("Source verification"),
-            tr("This Canvas has source identity problems; evidence may not match the recorded bytes:\n\n%1")
-                .arg(sourceProblems.join(QStringLiteral("\n"))));
-    }
     m_canvas->setCanvas(*stored);
     m_canvas->setMode(CanvasWidget::Mode::Edit);
     {
@@ -290,12 +284,13 @@ void MainWindow::linkCanvasObject()
         }
     }
     if (candidates.isEmpty()) {
-        QMessageBox::information(this, tr("Support link"),
+        QMessageBox::information(this, tr("Link evidence"),
             tr("Add a text decision or a source object to the canvas first, then link them."));
         return;
     }
+    const Note *note = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Link observation to decision"));
+    dialog.setWindowTitle(tr("Link evidence to claim"));
     auto *root = new QVBoxLayout(&dialog);
     auto *form = new QFormLayout;
     root->addLayout(form);
@@ -309,34 +304,150 @@ void MainWindow::linkCanvasObject()
         } else {
             const QString title = object->isTextLike() ? object->text.simplified()
                                                        : object->visualKind;
-            label = tr("Decision · %1").arg(title.left(56));
+            label = tr("Claim · %1").arg(title.left(56));
         }
         counterpart->addItem(label, object->id);
     }
     auto *labelEdit = new QLineEdit(QStringLiteral("supports"), &dialog);
+    auto *evidenceBox = new QComboBox(&dialog);
+    evidenceBox->addItem(tr("Loose association (whole objects — not verified evidence)"),
+                         QStringLiteral("association"));
+    evidenceBox->addItem(tr("Note anchor (verified locator)"), QStringLiteral("anchor"));
+    evidenceBox->addItem(tr("Visual region on the Source (verified locator)"),
+                         QStringLiteral("region"));
+    auto *anchorCombo = new QComboBox(&dialog);
+    auto *regionLabel = new QLabel(&dialog);
+    regionLabel->setWordWrap(true);
     auto *hint = new QLabel(
-        tr("The arrow points from the observation toward the decision it supports. "
-           "In Read mode, clicking a linked object frames the exact pair."), &dialog);
+        tr("Evidence says what supports the claim; the camera route says how to reveal it. "
+           "A whole-object association is never presented as verified support."), &dialog);
     hint->setWordWrap(true);
-    form->addRow(selectedIsDecision ? tr("Supported by") : tr("Supports decision"), counterpart);
+    form->addRow(selectedIsDecision ? tr("Supported by") : tr("Supports claim"), counterpart);
     form->addRow(tr("Relation label"), labelEdit);
+    form->addRow(tr("Evidence"), evidenceBox);
+    form->addRow(tr("Note anchor"), anchorCombo);
+    form->addRow(QString(), regionLabel);
     form->addRow(QString(), hint);
+
+    auto sourceObject = [&]() -> const CanvasObject * {
+        const QString sourceId = selectedIsDecision
+            ? counterpart->currentData().toString() : selected.id;
+        for (const CanvasObject &object : m_canvas->canvas().objects) {
+            if (object.id == sourceId) return &object;
+        }
+        return nullptr;
+    };
+    auto refreshEvidenceUi = [&]() {
+        const CanvasObject *source = sourceObject();
+        const QString kind = evidenceBox->currentData().toString();
+        anchorCombo->setEnabled(kind == QLatin1String("anchor"));
+        anchorCombo->clear();
+        if (kind == QLatin1String("anchor")) {
+            if (note && source && source->sourceSha256.size() == 32) {
+                for (const Anchor &anchor : note->anchors) {
+                    if (anchor.sourceSha256 != source->sourceSha256) continue;
+                    anchorCombo->addItem(
+                        tr("“%1” · p.%2 · %3")
+                            .arg(anchor.text.simplified().left(42))
+                            .arg(anchor.page + 1)
+                            .arg(anchor.id), anchor.id);
+                }
+            }
+            if (anchorCombo->count() == 0) {
+                anchorCombo->addItem(tr("No matching anchor in the current note"), QString());
+            }
+        }
+        if (kind == QLatin1String("region")) {
+            if (!source || source->kind != QLatin1String("source")) {
+                regionLabel->setText(tr("Select a placed Source object."));
+            } else {
+                QRectF region = source->sourceRect;
+                if (region.isEmpty()) {
+                    const QSizeF extent = m_canvas->sourceExtent(source->sourcePath, source->page);
+                    if (extent.width() > 0 && extent.height() > 0) {
+                        region = QRectF(0, 0, extent.width(), extent.height());
+                    }
+                }
+                if (region.isEmpty()) {
+                    regionLabel->setText(tr("This Source has no valid page/region to cite."));
+                } else {
+                    regionLabel->setText(tr("Page %1 · region (%2, %3, %4 × %5) %6")
+                                             .arg(source->page + 1)
+                                             .arg(region.x(), 0, 'f', 1)
+                                             .arg(region.y(), 0, 'f', 1)
+                                             .arg(region.width(), 0, 'f', 1)
+                                             .arg(region.height(), 0, 'f', 1)
+                                             .arg(QFileInfo(source->sourcePath).suffix().toLower()
+                                                      == QLatin1String("pdf")
+                                                      ? tr("PDF points") : tr("pixels")));
+                }
+            }
+        } else {
+            regionLabel->clear();
+        }
+    };
+    connect(counterpart, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [refreshEvidenceUi](int) { refreshEvidenceUi(); });
+    connect(evidenceBox, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [refreshEvidenceUi](int) { refreshEvidenceUi(); });
+    refreshEvidenceUi();
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     if (dialog.exec() != QDialog::Accepted) return;
+
     const QString chosen = counterpart->currentData().toString();
-    const bool ok = selectedIsDecision
-        ? m_canvas->addSupportLink(selected.id, chosen, labelEdit->text())
-        : m_canvas->addSupportLink(chosen, selected.id, labelEdit->text());
-    if (!ok) {
-        QMessageBox::information(this, tr("Support link"),
-                                 tr("That link already exists or could not be created."));
+    const CanvasObject *source = sourceObject();
+    if (!source || source->kind != QLatin1String("source")) {
+        QMessageBox::warning(this, tr("Link evidence"), tr("The placed Source is missing."));
+        return;
+    }
+    CanvasLink link;
+    link.fromId = selectedIsDecision ? selected.id : chosen;
+    link.toId = selectedIsDecision ? chosen : selected.id;
+    link.label = labelEdit->text().trimmed().isEmpty() ? QStringLiteral("supports")
+                                                       : labelEdit->text().trimmed();
+    link.evidenceKind = evidenceBox->currentData().toString();
+    link.evidenceSourceId = source->sourceId;
+    link.evidenceRevision = source->sourceSha256.size() == 32
+        ? QString::fromLatin1(source->sourceSha256.toHex()) : QString();
+    if (link.evidenceKind == QLatin1String("anchor")) {
+        const QString anchorId = anchorCombo->currentData().toString();
+        if (anchorId.isEmpty() || !note) {
+            QMessageBox::information(this, tr("Link evidence"),
+                tr("Choose an existing note anchor that points at this Source revision."));
+            return;
+        }
+        link.evidenceNoteId = note->id;
+        link.evidenceAnchorId = anchorId;
+        const QVector<int> pieces = Note::anchorIndices(note->anchors, anchorId);
+        if (!pieces.isEmpty()) link.evidencePage = note->anchors.at(pieces.first()).page;
+        link.evidenceSourceId = source->sourceId;
+    } else if (link.evidenceKind == QLatin1String("region")) {
+        link.evidencePage = source->page;
+        link.evidenceRegion = source->sourceRect;
+        if (link.evidenceRegion.isEmpty()) {
+            const QSizeF extent = m_canvas->sourceExtent(source->sourcePath, source->page);
+            link.evidenceRegion = QSizeF(extent).isEmpty()
+                ? QRectF() : QRectF(QPointF(0, 0), extent);
+        }
+        if (link.evidenceRegion.isEmpty()) {
+            QMessageBox::information(this, tr("Link evidence"),
+                tr("This Source has no page/region geometry to cite."));
+            return;
+        }
+    }
+    if (!m_canvas->addCanvasLink(link)) {
+        QMessageBox::information(this, tr("Link evidence"),
+            tr("That link already exists or its evidence identity could not be stored."));
         return;
     }
     updateCanvasActions();
-    m_canvasStatus->setText(tr("Linked observation to decision"));
+    m_canvasStatus->setText(link.isVerifiedEvidence()
+        ? tr("Linked verified evidence (%1)").arg(link.evidenceKind)
+        : tr("Linked loose association — not verified evidence"));
     m_canvas->setFocus();
 }
 
@@ -724,7 +835,8 @@ void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF
         }
     }
     SourceExcursionDialog dialog(path, image, extent,
-                                 extent.isEmpty() ? QRectF() : sourceRect, this);
+                                 extent.isEmpty() ? QRectF() : sourceRect,
+                                 page, m_history, this);
     dialog.exec();
 }
 

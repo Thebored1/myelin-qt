@@ -264,9 +264,17 @@ content-addressed by document bytes instead, so they follow the file.
 
 ## Source identity, route intent and exported reader interactions
 
-- Canvas source windows and the canvas source manifest record the SHA-256 of each private copy.
-  Replaced or missing bytes fail verification and block export; export also fails if a PDF page
-  cannot be rendered or an image is unreadable.
+- Canvas source windows and the canvas source manifest record the private-copy SHA-256, a stable
+  Source-library identity and the immutable source revision. Verification recalculates actual bytes
+  (never a size/mtime cache); replaced or missing bytes fail verification, show a persistent warning
+  banner inside the Canvas, and block export. Export also fails if a PDF page cannot be rendered or
+  an image is unreadable; the exported reader shows an explicit **Incomplete publication** banner
+  if a bundled asset is missing or fails to load.
+- Whole-object links are explicitly **associations** (loose, not verified evidence). The Link dialog
+  can bind a claim to an existing note anchor or a visual-region locator on the placed Source; the
+  link carries the Source-library identity and source revision, while the route/view stays separate
+  and controls only how the evidence is revealed. Export blocks unresolved anchor evidence and
+  marks verified evidence and loose associations distinctly.
 - Each authored view records its intended frame, reference aspect, target objects and a geometry
   signature. Moving, resizing or removing intended objects marks the view **⚠ stale**; reframe it
   (right-click → Update to current camera) before publishing. Stale views are never silently
@@ -276,7 +284,9 @@ content-addressed by document bytes instead, so they follow the file.
   proportions and colours do not drift between platforms.
 - The exported Canvas reader supports desktop and touch interaction: previous/next view controls,
   source-window taps/double-clicks opening a full-screen Source with pan/zoom/crop highlight and
-  exact camera return, support-link reveal framing, Process, and Construction inspection.
+  exact camera return, support-link reveal framing, Process, and Construction inspection. On the
+  desktop, a Canvas Source window opens the real Source surface (selection, search, marks, Liquid,
+  history) at the same path, page and region rather than a separate image-only viewer.
 
 ## Publishing
 

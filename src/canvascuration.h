@@ -2,6 +2,8 @@
 
 #include "canvasstore.h"
 
+#include "anchor.h"
+
 #include <QByteArray>
 #include <QDialog>
 #include <QRectF>
@@ -46,6 +48,29 @@ CanvasWork groupPreviewWork(const CanvasWork &live, const CanvasAlternative &alt
 // bytes). Used by comparison/process previews and Canvas export.
 bool verifyWorkSources(const CanvasWork &work, QStringList *errors = nullptr);
 bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors = nullptr);
+
+struct EvidenceVerification
+{
+    bool ok = false;        // structurally valid and verifiable
+    bool verified = false;  // exact anchor/region evidence (associations are loose)
+    QString kind;           // association | anchor | region
+    QString reason;
+    QString quote;          // resolved anchor quote, if any
+    int page = -1;
+    QRectF region;
+};
+
+using AnchorLookup = std::function<bool(const QString &noteId, const QString &anchorId, Anchor *out)>;
+
+// Evidence identity is separate from the camera that reveals it. Associations
+// are valid loose links but never reported as verified evidence. Anchors are
+// verified through the referenced note; visual regions are bound to the
+// source's immutable revision.
+EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLink &link,
+                                          const AnchorLookup &anchorLookup = {});
+bool verifyAllCanvasEvidence(const CanvasWork &work, QStringList *errors = nullptr,
+                             const AnchorLookup &anchorLookup = {});
+QString evidenceStatusSuffix(const CanvasLink &link);
 
 QString objectSummary(const CanvasObject &object);
 QString alternativeStatusName(const QString &status);

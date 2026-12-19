@@ -33,7 +33,9 @@ struct CanvasObject
     int align = 0;           // 0 left, 1 center, 2 right
     int callout = 0;         // >0: numbered callout badge for text/label
     QString sourcePath;      // imported private copy inside the canvas folder
-    QByteArray sourceSha256; // 32-byte identity of the source bytes (never path/filename)
+    QByteArray sourceSha256; // 32-byte hash of this private copy's bytes
+    QString sourceId;        // stable Source-library document identity
+    QString sourceRevision;  // immutable revision identifier (sha256 hex of the bytes)
     int page = 0;            // PDF page (0-based); images have one surface
     QRectF sourceRect;       // PDF points / image pixels; empty = whole source
     qreal opacity = 1.0;     // 0..1
@@ -108,9 +110,25 @@ struct CanvasView
 struct CanvasLink
 {
     QString id;
-    QString fromId; // text object (decision)
+    QString fromId; // text/visual object (claim/decision)
     QString toId;   // source object (observation)
     QString label;  // short relation label, default "supports"
+    // Evidence identity. Whole-object links are explicit *associations*, not
+    // verified support. Exact evidence carries an existing note anchor ID or
+    // a visual-region locator bound to the source's immutable revision; the
+    // presentation camera stays separate (CanvasView).
+    QString evidenceKind = QStringLiteral("association"); // association | anchor | region
+    QString evidenceNoteId;    // note containing the referenced anchor
+    QString evidenceAnchorId;  // stable anchor ID in that note
+    QString evidenceSourceId;  // Source-library identity of the observation
+    QString evidenceRevision;  // sha256 hex of the observation revision
+    int evidencePage = -1;     // visual-region locator page (0-based)
+    QRectF evidenceRegion;     // PDF points or image pixels
+    QVector<QPointF> evidencePolygon; // optional source-unit polygon
+    bool isVerifiedEvidence() const
+    {
+        return evidenceKind == QLatin1String("anchor") || evidenceKind == QLatin1String("region");
+    }
     QJsonObject toJson() const;
     static CanvasLink fromJson(const QJsonObject &json);
 };
@@ -214,8 +232,13 @@ public:
     // Source identity: fill missing hashes from the existing bytes (legacy
     // canvases) and verify recorded hashes against the actual bytes. Never
     // silently accepts replaced bytes or inconsistent manifest/object hashes.
-    void ensureSourceHashes(CanvasWork &canvas) const;
+    void ensureSourceHashes(CanvasWork &canvas);
     bool verifySourceManifest(const CanvasWork &canvas, QStringList *errors = nullptr) const;
+    // Stable Source-library identity for a content hash (persisted in the
+    // source-library registry; revisions share library identity only when
+    // explicitly linked through the registry).
+    QString sourceLibraryId(const QByteArray &sha);
+    QString sourceLibraryRegistryPath() const { return m_sourceLibraryPath; }
 
 signals:
     void canvasesChanged();
@@ -223,9 +246,13 @@ signals:
 
 private:
     void load();
+    void loadSourceLibrary();
+    void saveSourceLibrary() const;
     QString filePath(const QString &id) const;
     int indexOf(const QString &id) const;
 
     QString m_directory;
+    QString m_sourceLibraryPath;
+    QHash<QByteArray, QString> m_sourceLibraryIds;
     QVector<CanvasWork> m_canvases;
 };

@@ -461,12 +461,33 @@ QJsonObject objectExportJson(const CanvasObject &object)
     return json;
 }
 
-QJsonObject workExportJson(const CanvasWork &work)
+QJsonObject linkExportJson(const CanvasWork &work, const CanvasLink &link,
+                           const CanvasCuration::AnchorLookup &anchorLookup)
+{
+    QJsonObject json = link.toJson();
+    const CanvasCuration::EvidenceVerification evidence =
+        CanvasCuration::verifyCanvasEvidence(work, link, anchorLookup);
+    json.insert(QStringLiteral("evidence_verified"), evidence.verified);
+    json.insert(QStringLiteral("evidence_status"),
+                evidence.ok ? (evidence.verified ? QStringLiteral("verified")
+                                                 : QStringLiteral("association"))
+                            : QStringLiteral("invalid"));
+    if (!evidence.quote.isEmpty()) json.insert(QStringLiteral("evidence_quote"), evidence.quote);
+    if (evidence.page >= 0) json.insert(QStringLiteral("evidence_page"), evidence.page);
+    if (!evidence.region.isEmpty()) json.insert(QStringLiteral("evidence_region"), rectJson(evidence.region));
+    return json;
+}
+
+QJsonObject workExportJson(const CanvasWork &work,
+                           const CanvasCuration::AnchorLookup &anchorLookup = {})
 {
     QJsonObject json = work.toJson();
     QJsonArray objects;
     for (const CanvasObject &object : work.objects) objects.append(objectExportJson(object));
     json.insert(QStringLiteral("objects"), objects);
+    QJsonArray links;
+    for (const CanvasLink &link : work.links) links.append(linkExportJson(work, link, anchorLookup));
+    json.insert(QStringLiteral("links"), links);
     return json;
 }
 
@@ -474,9 +495,11 @@ QJsonObject workExportJson(const CanvasWork &work)
 
 bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
                   const QString &curatedDirectory, const QString &directory,
-                  QString *error)
+                  QString *error,
+                  std::function<bool(const QString &, const QString &, Anchor *)> anchorLookup)
 {
     Q_UNUSED(canvasDirectory);
+    const CanvasCuration::AnchorLookup lookup = anchorLookup;
     QDir dir(directory);
     if (!dir.mkpath(QStringLiteral("."))) {
         if (error) *error = QStringLiteral("Could not create the export folder.");
@@ -503,6 +526,16 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
             if (object.kind != QLatin1String("source") || object.sourcePath.isEmpty()) continue;
             sourcePaths.insert(object.sourcePath);
             usedPages[object.sourcePath].insert(object.page);
+        }
+        for (const CanvasLink &link : work.links) {
+            if (link.evidenceKind != QLatin1String("region") || link.evidencePage < 0) continue;
+            for (const CanvasObject &object : work.objects) {
+                if (object.id != link.toId || object.kind != QLatin1String("source")
+                    || object.sourcePath.isEmpty()) continue;
+                sourcePaths.insert(object.sourcePath);
+                usedPages[object.sourcePath].insert(link.evidencePage);
+                break;
+            }
         }
     };
     collectWork(canvas);
@@ -573,9 +606,22 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
                                     .arg(problems.join(QStringLiteral("; ")));
             return false;
         }
+        problems.clear();
+        if (!CanvasCuration::verifyAllCanvasEvidence(canvas, &problems, lookup)) {
+            if (error) *error = QStringLiteral("Canvas export blocked: %1")
+                                    .arg(problems.join(QStringLiteral("; ")));
+            return false;
+        }
         for (const StageExport &item : stages) {
             problems.clear();
             if (!CanvasCuration::verifyWorkSources(item.work, &problems)) {
+                if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
+                                        .arg(item.meta.displayName(),
+                                             problems.join(QStringLiteral("; ")));
+                return false;
+            }
+            problems.clear();
+            if (!CanvasCuration::verifyAllCanvasEvidence(item.work, &problems, lookup)) {
                 if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
                                         .arg(item.meta.displayName(),
                                              problems.join(QStringLiteral("; ")));
@@ -585,6 +631,16 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
         for (const AltExport &item : alternatives) {
             problems.clear();
             if (!CanvasCuration::verifyPayloadSources(item.payload, &problems)) {
+                if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
+                                        .arg(item.meta.displayName(),
+                                             problems.join(QStringLiteral("; ")));
+                return false;
+            }
+            CanvasWork altWork;
+            altWork.objects = item.payload.objects;
+            altWork.links = item.payload.links;
+            problems.clear();
+            if (!CanvasCuration::verifyAllCanvasEvidence(altWork, &problems, lookup)) {
                 if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
                                         .arg(item.meta.displayName(),
                                              problems.join(QStringLiteral("; ")));
@@ -702,7 +758,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     for (StageExport &item : stages) {
         rewriteWorkSources(item.work, pathToRel);
         QJsonObject object = item.meta.toJson();
-        object.insert(QStringLiteral("work"), workExportJson(item.work));
+        object.insert(QStringLiteral("work"), workExportJson(item.work, lookup));
         stageArray.append(object);
     }
     QJsonArray altArray;
@@ -711,7 +767,12 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
         QJsonArray objects;
         for (const CanvasObject &object : item.payload.objects) objects.append(objectExportJson(object));
         QJsonArray links;
-        for (const CanvasLink &link : item.payload.links) links.append(link.toJson());
+        CanvasWork payloadWork;
+        payloadWork.objects = item.payload.objects;
+        payloadWork.links = item.payload.links;
+        for (const CanvasLink &link : item.payload.links) {
+            links.append(linkExportJson(payloadWork, link, lookup));
+        }
         QJsonObject payload{
             {QStringLiteral("format"), 1},
             {QStringLiteral("kind"), QStringLiteral("alternative")},
@@ -727,7 +788,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     const QJsonObject data{
         {QStringLiteral("format"), 1},
         {QStringLiteral("kind"), QStringLiteral("canvas-work")},
-        {QStringLiteral("work"), workExportJson(current)},
+        {QStringLiteral("work"), workExportJson(current, lookup)},
         {QStringLiteral("stages"), stageArray},
         {QStringLiteral("alternatives"), altArray},
         {QStringLiteral("sources"), sourceMap},

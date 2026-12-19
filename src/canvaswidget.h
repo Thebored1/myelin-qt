@@ -67,6 +67,8 @@ public:
     void setHistoryStore(HistoryStore *store);
     void setCanvasStore(CanvasStore *store);
     CanvasStore *canvasStore() const { return m_canvasStore; }
+    QStringList sourceProblems() const { return m_sourceProblems; }
+    void refreshSourceVerification();
     void flushHistory();
     bool restoreHistoryRevision(qint64 revisionId);
 
@@ -96,6 +98,10 @@ public:
 
     // Explicit observation -> decision support links.
     bool addSupportLink(const QString &fromId, const QString &toId, const QString &label);
+    // Generic link accept: validates endpoints and evidence locator, fills the
+    // source-library/revision identity from the placed Source, then records
+    // one undoable link. Associations stay loose; anchor/region are evidence.
+    bool addCanvasLink(const CanvasLink &input);
     int removeLinksForSelected();
     bool selectedHasLinks() const;
     bool selectedCanLink() const;
@@ -142,6 +148,7 @@ signals:
     void statusMessage(const QString &message);
     void historyChanged();
     void historyRestored();
+    void sourceVerificationChanged(bool ok, const QStringList &problems);
 
 protected:
     bool event(QEvent *event) override; // touchpad pinch (native zoom gesture)
@@ -277,6 +284,7 @@ private:
         QImage image;
     };
     QHash<QString, VisualCacheEntry> m_visualCache;
+    QStringList m_sourceProblems;
 
     // Sources rendered live.
     QHash<QString, SourceDoc> m_docs;

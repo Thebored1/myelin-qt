@@ -270,6 +270,16 @@ void SourcePane::clearView()
     }
 }
 
+void SourcePane::setExcursionMode(bool excursion)
+{
+    m_excursionMode = excursion;
+    if (m_dock) m_dock->setVisible(!excursion);
+    if (m_addButton) m_addButton->setVisible(!excursion);
+    if (m_removeButton) m_removeButton->setVisible(!excursion && m_hasNote
+                                                   && m_index >= 0 && m_index < m_paths.size());
+    m_statusLabel->setVisible(!excursion && m_statusLabel->isVisible());
+}
+
 void SourcePane::loadNoteDocuments(const QVector<QString> &paths, bool hasNote)
 {
     persistCurrentView();
@@ -302,12 +312,13 @@ void SourcePane::setDocuments(const QVector<QString> &paths)
         setVisible(hasDocuments);
     }
     emit hasDocumentsChanged(hasDocuments);
-    m_addButton->setVisible(true);
+    m_addButton->setVisible(!m_excursionMode);
+    if (m_dock) m_dock->setVisible(!m_excursionMode);
     // A standalone document is deleted from Home; there is no note whose
     // source list could be edited here.
-    m_removeButton->setVisible(hasDocuments && m_hasNote);
+    m_removeButton->setVisible(!m_excursionMode && hasDocuments && m_hasNote);
     m_pinButton->hide(); // pinning lives in the PDF's right-click menu
-    m_statusLabel->setVisible(hasDocuments && !m_statusLabel->text().isEmpty());
+    m_statusLabel->setVisible(!m_excursionMode && hasDocuments && !m_statusLabel->text().isEmpty());
     if (!hasDocuments) {
         m_statusLabel->clear();
     }
@@ -618,6 +629,19 @@ void SourcePane::jumpToPage(int page)
         m_liquidView->scrollToPosition({page, 0});
         m_liquidView->setFocus();
     }
+}
+
+void SourcePane::focusRegion(int page, const QRectF &sourceRect)
+{
+    if (m_index < 0 || m_index >= m_paths.size()
+        || QFileInfo(m_paths.at(m_index)).suffix().toLower() != QStringLiteral("pdf")) {
+        return;
+    }
+    if (!m_pdfDocument || page < 0 || page >= m_pdfDocument->pageCount()) return;
+    if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+        navigator->jump(page, QPointF());
+    }
+    if (!sourceRect.isEmpty()) m_pdfView->zoomToRect(page, sourceRect);
 }
 
 void SourcePane::setSourcesExpanded(bool expanded)

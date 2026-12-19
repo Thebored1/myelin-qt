@@ -19,6 +19,8 @@
 #include "sourcemark.h"
 #include "sourceblock.h"
 #include "sourcelibrary.h"
+#include "sourceexcursion.h"
+#include "sourcepane.h"
 
 #include <QApplication>
 #include <QDir>
@@ -1677,8 +1679,12 @@ int main(int argc, char **argv)
         check(widget.addSourceObject(copy), "source object added with identity");
         const CanvasObject sourceObject = widget.selectedObject();
         check(sourceObject.sourceSha256.size() == 32
-                  && widget.canvas().sourceHashes.value(copy) == sourceObject.sourceSha256,
-              "source object and manifest record the same SHA-256");
+                  && widget.canvas().sourceHashes.value(copy) == sourceObject.sourceSha256
+                  && sourceObject.sourceId == store.sourceLibraryId(sourceObject.sourceSha256)
+                  && !sourceObject.sourceRevision.isEmpty()
+                  && sourceObject.sourceRevision
+                         == QString::fromLatin1(sourceObject.sourceSha256.toHex()),
+              "source object carries private-copy hash, library identity and revision");
         check(store.save(widget.canvas()), "identity canvas persists");
         const QString persistedPath = QDir(store.canvasesDirectory())
             .filePath(work.id + QStringLiteral(".json"));
@@ -1698,20 +1704,52 @@ int main(int argc, char **argv)
                            store.curatedDirectory(work.id), out, &exportError),
               "verified source canvas exports");
 
+        const QByteArray originalBytes = AnchorResolver::fileSha256(copy);
+        const QDateTime originalMtime = QFileInfo(copy).lastModified();
         QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
         QFile changed(copy);
-        changed.open(QIODevice::WriteOnly | QIODevice::Truncate);
-        changed.write("replaced bytes");
+        changed.open(QIODevice::ReadOnly);
+        const QByteArray sameSizePayload = changed.readAll();
         changed.close();
+        QByteArray replacement = sameSizePayload;
+        replacement[0] = replacement[0] == '\x01' ? '\x02' : '\x01';
+        changed.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        changed.write(replacement);
+        changed.close();
+        QFile timeSetter(copy);
+        timeSetter.open(QIODevice::ReadWrite);
+        timeSetter.setFileTime(originalMtime, QFileDevice::FileModificationTime);
+        timeSetter.close();
+        QFileInfo afterSpoof(copy);
+        check(afterSpoof.size() == sameSizePayload.size()
+                  && afterSpoof.lastModified().toMSecsSinceEpoch()
+                         == originalMtime.toMSecsSinceEpoch(),
+              "spoofed source keeps size and mtime metadata");
         problems.clear();
         check(!store.verifySourceManifest(widget.canvas(), &problems)
                   && problems.join(QStringLiteral(" ")).contains(QStringLiteral("changed")),
-              "replaced source bytes fail identity verification");
+              "replaced source bytes fail verification even with unchanged size+mtime cache key");
+        widget.refreshSourceVerification();
+        check(!widget.sourceProblems().isEmpty()
+                  && widget.sourceProblems().join(QStringLiteral(" ")).contains(QStringLiteral("changed")),
+              "failed source verification surfaces inside the Canvas widget");
         exportError.clear();
         check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
                             store.curatedDirectory(work.id), out, &exportError)
                   && exportError.contains(QStringLiteral("changed")),
               "export fails loudly naming changed source bytes");
+        // Restore the genuine bytes for later tests.
+        changed.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        changed.write(sameSizePayload);
+        changed.close();
+        timeSetter.open(QIODevice::ReadWrite);
+        timeSetter.setFileTime(originalMtime, QFileDevice::FileModificationTime);
+        timeSetter.close();
+        widget.refreshSourceVerification();
+        problems.clear();
+        check(store.verifySourceManifest(widget.canvas(), &problems) && problems.isEmpty()
+                  && widget.sourceProblems().isEmpty(),
+              "restoring genuine bytes clears source verification failure");
         QFile::remove(copy);
         problems.clear();
         check(!store.verifySourceManifest(widget.canvas(), &problems)
@@ -1740,6 +1778,7 @@ int main(int argc, char **argv)
         badWork.links.clear();
         badWork.sources = {badCopy};
         badWork.sourceHashes = {{badCopy, badObject.sourceSha256}};
+        store.ensureSourceHashes(badWork);
         exportError.clear();
         check(!exportCanvas(badWork, store.canvasDirectory(work.id),
                             store.curatedDirectory(work.id), out, &exportError)
@@ -1793,6 +1832,12 @@ int main(int argc, char **argv)
               "stale route view blocks export instead of silently rerouting");
         check(widget.reframeView(0) && !widget.views().first().stale,
               "reframing clears stale state with a new intent signature");
+        CanvasObject recolored = widget.canvas().objects.first();
+        recolored.fill = QStringLiteral("#ff5500");
+        widget.updateSelectedObject(recolored);
+        check(widget.views().first().stale,
+              "content change on a targeted object also marks the view stale");
+        widget.reframeView(0);
 
         CanvasWidget portrait;
         portrait.resize(600, 900); portrait.show(); settle(20);
@@ -1840,6 +1885,159 @@ int main(int argc, char **argv)
                   && js.contains(QStringLiteral("prevRouteView"))
                   && js.contains(QStringLiteral("visual_display")),
               "web reader wires Source excursion, link reveal, touch route and display list");
+    }
+
+    // Evidence identity: associations stay loose; region and note-anchor
+    // locators are bound to the Source-library identity + immutable revision,
+    // verified independently from the camera reveal, and block export when
+    // unresolvable.
+    {
+        CanvasStore store;
+        CanvasWork work = store.createCanvas();
+        const QString imgPath = sandbox.filePath(QStringLiteral("evidence-source.png"));
+        QImage img(80, 60, QImage::Format_RGB32);
+        img.fill(QColor(30, 90, 160));
+        check(img.save(imgPath), "evidence source image writes");
+        const QString copy = store.importSource(work.id, imgPath);
+        CanvasObject claim;
+        claim.id = QStringLiteral("claim"); claim.kind = QStringLiteral("text");
+        claim.x = 80; claim.y = 80; claim.w = 260; claim.h = 80;
+        claim.text = QStringLiteral("The figure establishes the effect.");
+        CanvasObject source;
+        source.id = QStringLiteral("observation"); source.kind = QStringLiteral("source");
+        source.sourcePath = copy; source.x = 500; source.y = 80; source.w = 200; source.h = 150;
+        work.objects = {claim, source};
+        check(store.save(work), "evidence canvas saves");
+        CanvasWidget widget;
+        widget.resize(1000, 700); widget.show(); settle(20);
+        widget.setCanvasStore(&store); widget.setCanvas(work);
+        const CanvasObject sourceNow = widget.canvas().objects.at(1);
+        check(sourceNow.sourceId == store.sourceLibraryId(sourceNow.sourceSha256)
+                  && sourceNow.sourceRevision
+                         == QString::fromLatin1(sourceNow.sourceSha256.toHex()),
+              "evidence canvas source carries library identity and revision");
+
+        CanvasLink association;
+        association.fromId = claim.id; association.toId = source.id;
+        association.label = QStringLiteral("relates");
+        association.evidenceKind = QStringLiteral("association");
+        check(widget.addCanvasLink(association), "association link added");
+        CanvasLink regionLink;
+        regionLink.fromId = claim.id; regionLink.toId = source.id;
+        regionLink.label = QStringLiteral("visible region");
+        regionLink.evidenceKind = QStringLiteral("region");
+        regionLink.evidenceSourceId = sourceNow.sourceId;
+        regionLink.evidenceRevision = sourceNow.sourceRevision;
+        regionLink.evidencePage = 0;
+        regionLink.evidenceRegion = QRectF(5, 6, 40, 30);
+        check(widget.addCanvasLink(regionLink), "visual-region evidence link added");
+        CanvasLink anchorLink;
+        anchorLink.fromId = claim.id; anchorLink.toId = source.id;
+        anchorLink.label = QStringLiteral("quote");
+        anchorLink.evidenceKind = QStringLiteral("anchor");
+        anchorLink.evidenceNoteId = QStringLiteral("note-evidence");
+        anchorLink.evidenceAnchorId = QStringLiteral("anchor-evidence");
+        anchorLink.evidenceSourceId = sourceNow.sourceId;
+        anchorLink.evidenceRevision = sourceNow.sourceRevision;
+        anchorLink.evidencePage = 0;
+        check(widget.addCanvasLink(anchorLink), "note-anchor evidence link added");
+        const CanvasWork linked = widget.canvas();
+        check(linked.links.size() == 3, "three links recorded");
+
+        const CanvasCuration::EvidenceVerification loose =
+            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(0));
+        const CanvasCuration::EvidenceVerification region =
+            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(1));
+        const CanvasCuration::EvidenceVerification anchorUnexplained =
+            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2));
+        check(loose.ok && !loose.verified
+                  && region.ok && region.verified && region.page == 0
+                  && !anchorUnexplained.ok,
+              "association is loose; region verifies; anchor needs a resolver");
+
+        Anchor resolvedAnchor;
+        resolvedAnchor.id = QStringLiteral("anchor-evidence");
+        resolvedAnchor.text = QStringLiteral("establish");
+        resolvedAnchor.sourceSha256 = sourceNow.sourceSha256;
+        resolvedAnchor.page = 0;
+        resolvedAnchor.start = 4; resolvedAnchor.end = 13;
+        const CanvasCuration::AnchorLookup lookup =
+            [&resolvedAnchor](const QString &noteId, const QString &anchorId, Anchor *out) {
+                if (noteId != QLatin1String("note-evidence")
+                    || anchorId != QLatin1String("anchor-evidence")) return false;
+                if (out) *out = resolvedAnchor;
+                return true;
+            };
+        const CanvasCuration::EvidenceVerification anchorVerified =
+            CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2), lookup);
+        check(anchorVerified.ok && anchorVerified.verified
+                  && anchorVerified.quote == QStringLiteral("establish"),
+              "note anchor resolves and verifies against the source revision");
+
+        // Round-trip preserves evidence locators; incomplete anchor degrades
+        // to association rather than masquerading as verified support.
+        const CanvasLink regionBack = CanvasLink::fromJson(linked.links.at(1).toJson());
+        check(regionBack.evidenceKind == QStringLiteral("region")
+                  && regionBack.evidencePage == 0
+                  && regionBack.evidenceRegion == QRectF(5, 6, 40, 30)
+                  && regionBack.evidenceSourceId == sourceNow.sourceId
+                  && regionBack.evidenceRevision == sourceNow.sourceRevision,
+              "evidence locator round-trips");
+        QJsonObject brokenAnchor = linked.links.at(2).toJson();
+        brokenAnchor.remove(QStringLiteral("evidence_note_id"));
+        check(CanvasLink::fromJson(brokenAnchor).evidenceKind == QStringLiteral("association"),
+              "incomplete anchor identity never remains verified evidence");
+
+        check(store.save(widget.canvas()), "evidence canvas persists");
+        const QString out = sandbox.filePath(QStringLiteral("evidence-export"));
+        QDir().mkpath(out);
+        QString error;
+        check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), out, &error)
+                  && error.contains(QStringLiteral("anchor-evidence")),
+              "export blocks unresolved note-anchor evidence");
+        check(exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                           store.curatedDirectory(work.id), out, &error, lookup),
+              "export accepts verified anchor/region evidence");
+        QFile workFile(out + QStringLiteral("/work.json"));
+        workFile.open(QIODevice::ReadOnly);
+        const QJsonObject exported = QJsonDocument::fromJson(workFile.readAll()).object();
+        const QJsonArray exportedLinks = exported.value(QStringLiteral("work")).toObject()
+            .value(QStringLiteral("links")).toArray();
+        bool foundAnchorVerified = false, foundAssociationLoose = false;
+        for (const QJsonValue &v : exportedLinks) {
+            const QJsonObject l = v.toObject();
+            if (l.value(QStringLiteral("evidence")).toString() == QLatin1String("anchor")
+                && l.value(QStringLiteral("evidence_verified")).toBool()
+                && l.value(QStringLiteral("evidence_quote")).toString() == QStringLiteral("establish")) {
+                foundAnchorVerified = true;
+            }
+            if (l.value(QStringLiteral("evidence")).isUndefined()
+                && !l.value(QStringLiteral("evidence_verified")).toBool()
+                && l.value(QStringLiteral("evidence_status")).toString()
+                       == QLatin1String("association")) {
+                foundAssociationLoose = true;
+            }
+        }
+        check(foundAnchorVerified && foundAssociationLoose,
+              "export marks verified anchor evidence and loose associations distinctly");
+    }
+
+    // Source continuity: a placed non-image Source opens the real Source
+    // surface (selection, search, marks, Liquid, history) at the same path,
+    // rather than a dead image viewer.
+    {
+        const QString txt = sandbox.filePath(QStringLiteral("excursion-source.txt"));
+        QFile file(txt);
+        file.open(QIODevice::WriteOnly);
+        file.write("Alpha evidence sentence.\n\nBeta continuation.\n");
+        file.close();
+        SourceExcursionDialog dialog(txt, QImage(), QSizeF(), QRectF(), 0, nullptr);
+        dialog.show();
+        settle(20);
+        check(dialog.findChild<SourcePane *>() != nullptr,
+              "Source excursion reuses the real SourcePane for native readings");
+        dialog.close();
     }
 
     std::printf("%s (%d failures)\n",

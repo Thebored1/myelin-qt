@@ -18,6 +18,14 @@
   const prevBtn = document.getElementById('prevBtn');
   const nextBtn = document.getElementById('nextBtn');
   const toastEl = document.getElementById('toast');
+  const readerProblemEl = document.getElementById('readerProblem');
+  const readerProblems = new Set();
+  function reportProblem(message) {
+    if (!message || readerProblems.has(message)) return;
+    readerProblems.add(message);
+    readerProblemEl.textContent = '⚠ Incomplete publication — ' + [...readerProblems].join(' · ');
+    readerProblemEl.classList.remove('hidden');
+  }
   const sourceEl = document.getElementById('sourceExcursion');
   const sourceCanvas = document.getElementById('sourceCanvas');
   const sourceCtx = sourceCanvas.getContext('2d');
@@ -37,7 +45,11 @@
       }
       scheduleDraw();
     };
-    img.onerror = () => { img.failed = true; scheduleDraw(); };
+    img.onerror = () => {
+      img.failed = true;
+      reportProblem(`asset could not be loaded (${url})`);
+      scheduleDraw();
+    };
     img.src = url;
     images[url] = img;
   }
@@ -412,11 +424,17 @@
     ctx.save();
     if (!display || !Array.isArray(display.items)) {
       const b = objectBox(o);
-      ctx.fillStyle = '#a3a3a3';
+      reportProblem(`visual display missing for ${o.id || o.visual_kind || 'visual'}`);
+      ctx.fillStyle = '#4a1d20';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = '#e5b53e';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#ffe2e2';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = '12px Inter, system-ui, sans-serif';
-      ctx.fillText('Visual data unavailable', b.x + b.w / 2, b.y + b.h / 2);
+      ctx.fillText('Incomplete publication — visual display missing', b.x + b.w / 2, b.y + b.h / 2);
       ctx.restore();
       return;
     }
@@ -480,17 +498,26 @@
   function drawSourceObject(o) {
     const b = objectBox(o);
     const source = sources[o.source_path];
-    let url = null, nativeW = 0, nativeH = 0;
-    if (source) {
-      if (source.kind === 'pdf') {
-        const pageInfo = source.pages && source.pages[String(o.page || 0)];
-        if (pageInfo) { url = pageInfo.asset; nativeW = pageInfo.width; nativeH = pageInfo.height; }
-      } else if (source.kind === 'image') {
-        url = source.asset; nativeW = source.width; nativeH = source.height;
-      }
+    let url = null, nativeW = 0, nativeH = 0, missing = null;
+    if (!source) {
+      missing = `missing source metadata (${o.source_path || o.id || 'source'})`;
+    } else if (source.kind === 'pdf') {
+      const pageInfo = source.pages && source.pages[String(o.page || 0)];
+      if (pageInfo) { url = pageInfo.asset; nativeW = pageInfo.width; nativeH = pageInfo.height; }
+      else missing = `missing rendered page ${(o.page || 0) + 1} for ${source.name || o.source_path}`;
+    } else if (source.kind === 'image') {
+      url = source.asset; nativeW = source.width; nativeH = source.height;
+      if (!url) missing = `missing image asset for ${source.name || o.source_path}`;
+    } else {
+      missing = `external source has no renderable asset (${source.name || o.source_path})`;
     }
+    if (missing) reportProblem(missing);
     const img = url ? images[url] : null;
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (!missing && img && img.failed) {
+      reportProblem(`source asset could not be loaded (${source.name || url})`);
+      missing = `source asset failed to load: ${source.name || url}`;
+    }
+    if (!missing && img && img.complete && img.naturalWidth > 0) {
       if (!nativeW || !nativeH) { nativeW = img.naturalWidth; nativeH = img.naturalHeight; }
       const r = o.source_rect && o.source_rect[2] > 0 && o.source_rect[3] > 0
         ? o.source_rect : [0, 0, nativeW, nativeH];
@@ -502,13 +529,20 @@
       if (o.grayscale) ctx.filter = 'grayscale(1)';
       ctx.drawImage(img, sx, sy, sw, sh, b.x, b.y, b.w, b.h);
       ctx.restore();
+    } else if (missing) {
+      ctx.fillStyle = '#4a1d20'; ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = '#e5b53e'; ctx.lineWidth = 1; ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#ffe2e2'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = `12px Inter, system-ui, sans-serif`;
+      ctx.fillText('Incomplete publication — source unavailable', b.x + b.w / 2, b.y + b.h / 2 - 9);
+      ctx.font = `11px ui-monospace, monospace`;
+      ctx.fillText(String(missing).slice(0, 56), b.x + b.w / 2, b.y + b.h / 2 + 10);
     } else {
       ctx.fillStyle = '#2c2c2c'; ctx.fillRect(b.x, b.y, b.w, b.h);
       ctx.strokeStyle = '#424242'; ctx.strokeRect(b.x, b.y, b.w, b.h);
       ctx.fillStyle = '#a3a3a3'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.font = `13px Inter, system-ui, sans-serif`;
-      const name = source && source.name ? source.name : (o.source_path || 'source');
-      ctx.fillText(name + (source && source.kind === 'pdf' ? ' · p.' + ((o.page || 0) + 1) : ''), b.x + b.w / 2, b.y + b.h / 2);
+      ctx.fillText('Loading source…', b.x + b.w / 2, b.y + b.h / 2);
     }
   }
   function drawConnectorObject(o, boxes) {
@@ -581,7 +615,9 @@
       if (len < 0.01) continue;
       const nx = dy / len, ny = -dx / len;
       const control = [(start[0] + finish[0]) / 2 + nx * 34, (start[1] + finish[1]) / 2 + ny * 34];
-      context.strokeStyle = '#93a9d2'; context.lineWidth = 1.6; context.setLineDash([6, 5]);
+      const evidence = link.evidence || 'association';
+      context.strokeStyle = '#93a9d2'; context.lineWidth = 1.6;
+      context.setLineDash(evidence === 'association' ? [6, 5] : []);
       context.beginPath(); context.moveTo(start[0], start[1]);
       context.quadraticCurveTo(control[0], control[1], finish[0], finish[1]);
       context.stroke(); context.setLineDash([]);
@@ -589,7 +625,9 @@
       drawArrowHead(context, control, finish, 10);
       const mid = [(start[0] + 2 * control[0] + finish[0]) / 4, (start[1] + 2 * control[1] + finish[1]) / 4];
       context.font = `11px Inter, system-ui, sans-serif`;
-      const label = link.label || 'supports';
+      const suffix = evidence === 'anchor' ? ' · anchor'
+        : evidence === 'region' ? ' · region' : ' · association';
+      const label = (link.label || 'supports') + suffix;
       const tw = context.measureText(label).width + 14;
       context.fillStyle = 'rgba(20,20,20,0.9)';
       context.fillRect(mid[0] - tw / 2, mid[1] - 10, tw, 20);
@@ -685,8 +723,13 @@
     selectedObjectId = null;
     updateHud();
     scheduleDraw();
-    const labels = [...new Set(links.map(l => l.label || 'supports'))].join(', ');
-    toast(`Support link: ${labels}. Evidence pair framed — Return to route restores your place.`);
+    const kinds = [...new Set(links.map(l => l.evidence_verified
+      ? (l.evidence === 'anchor' ? 'verified note anchor'
+        : l.evidence === 'region' ? 'verified visual region' : 'evidence')
+      : 'loose association (not verified evidence)'))].join(', ');
+    const quote = links.map(l => l.evidence_quote).find(q => q);
+    toast(`Evidence pair framed — ${kinds}${quote ? ` · “${String(quote).slice(0, 80)}”` : ''}. `
+          + 'Return to route restores your place.');
     return true;
   }
 
@@ -791,9 +834,18 @@
     drawSource();
   }
 
-  function openSourceExcursion(o) {
-    const asset = sourceAssetFor(o);
+  function openSourceExcursion(o, evidenceLink) {
+    let effective = o;
+    if (evidenceLink && evidenceLink.evidence === 'region') {
+      const page = Number.isInteger(evidenceLink.evidence_page) && evidenceLink.evidence_page >= 0
+        ? evidenceLink.evidence_page : (o.page || 0);
+      const region = Array.isArray(evidenceLink.evidence_region)
+        && evidenceLink.evidence_region[2] > 0 ? evidenceLink.evidence_region : null;
+      effective = { ...o, page, source_rect: region };
+    }
+    const asset = sourceAssetFor(effective);
     if (!asset) {
+      reportProblem(`no inspectable page asset for source (${o.source_path || o.id})`);
       toast('This source has no inspectable page asset in the export.');
       return false;
     }
@@ -802,13 +854,13 @@
       highlightedIds: [...highlightedIds], selectedObjectId, focusedLinkId,
     };
     sourceState = {
-      o, source: asset.source, asset: asset.asset,
+      o: effective, source: asset.source, asset: asset.asset,
       nativeW: asset.nativeW, nativeH: asset.nativeH,
-      crop: o.source_rect && o.source_rect[2] > 0 ? o.source_rect : null,
+      crop: effective.source_rect && effective.source_rect[2] > 0 ? effective.source_rect : null,
       scale: 1, cx: 1, cy: 1,
     };
-    sourceName.textContent = (asset.source.name || o.source_path)
-      + (asset.source.kind === 'pdf' ? ` · page ${(o.page || 0) + 1}` : '');
+    sourceName.textContent = (asset.source.name || effective.source_path)
+      + (asset.source.kind === 'pdf' ? ` · page ${(effective.page || 0) + 1}` : '');
     sourceOriginal.href = asset.asset;
     sourceEl.classList.remove('hidden');
     loadImage(asset.asset);
@@ -940,7 +992,8 @@
       const previous = (work.objects || []).find(o => o.id === lastTap.id);
       if (previous && previous.kind === 'source') {
         lastTap = { time: 0, id: '', x: 0, y: 0 };
-        if (openSourceExcursion(previous)) return;
+        const linked = (work.links || []).find(l => l.to === previous.id && l.evidence_verified);
+        if (openSourceExcursion(previous, linked)) return;
       }
     }
     const [wx, wy] = screenToWorld(e.clientX, e.clientY);
