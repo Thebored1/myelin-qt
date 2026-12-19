@@ -29,14 +29,14 @@ public:
         }
     }
 
-    void request(const QString &path, const QByteArray &docSha)
+    void request(const QString &path, const QByteArray &docSha, bool force = false)
     {
         if (m_stop) return;
         if (!m_openError.isEmpty()) {
             fail(path, m_openError);
             return;
         }
-        if (m_store.isCurrent(docSha)) {
+        if (!force && m_store.isCurrent(docSha)) {
             emitReady(path, docSha, m_store.activeAll(docSha));
             return;
         }
@@ -190,10 +190,10 @@ SourceBlockIndex::~SourceBlockIndex()
     m_thread->wait();
 }
 
-void SourceBlockIndex::request(const QString &path, const QByteArray &docSha)
+void SourceBlockIndex::request(const QString &path, const QByteArray &docSha, bool force)
 {
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, path, docSha] {
-        worker->request(path, docSha);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, path, docSha, force] {
+        worker->request(path, docSha, force);
     }, Qt::QueuedConnection);
 }
 

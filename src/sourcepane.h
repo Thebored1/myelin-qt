@@ -162,11 +162,13 @@ private:
         QPdfDocument *document = nullptr;
         quint64 used = 0;
         QHash<int, QString> pageTexts;
+        QHash<int, QString> nativePageTexts;
     };
     QHash<QString, PdfEntry> m_pdfCache;
     quint64 m_pdfUseCounter = 0;
     QPdfDocument *pdfDocumentFor(const QString &path, const QString &stamp);
     QString pageTextFor(const QString &path, int page);
+    QString nativePageTextFor(const QString &path, int page);
     PdfSelectionView *m_pdfView = nullptr;
     QString m_pdfQuote;
     int m_pdfQuoteStart = 0;

@@ -2,7 +2,9 @@
 
 #include "anchor.h"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QHash>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QJsonArray>
@@ -117,7 +119,13 @@ QString classifyOcrParagraph(const QString &text)
 
 bool OcrPage::valid() const
 {
-    return !text.trimmed().isEmpty() || !visuals.isEmpty();
+    return status == OcrStatus::Recognized
+        && (!text.trimmed().isEmpty() || !visuals.isEmpty());
+}
+
+bool OcrPage::completed() const
+{
+    return status == OcrStatus::Recognized || status == OcrStatus::CompletedEmpty;
 }
 
 QVector<QRectF> OcrPage::boxesForRange(int start, int end) const
@@ -134,6 +142,7 @@ QJsonObject OcrPage::toJson() const
 {
     QJsonObject object;
     object.insert(QStringLiteral("page"), page);
+    object.insert(QStringLiteral("status"), int(status));
     object.insert(QStringLiteral("page_w"), pageSize.width());
     object.insert(QStringLiteral("page_h"), pageSize.height());
     object.insert(QStringLiteral("text"), text);
@@ -172,6 +181,8 @@ OcrPage OcrPage::fromJson(const QJsonObject &object)
 {
     OcrPage result;
     result.page = object.value(QStringLiteral("page")).toInt();
+    result.status = static_cast<OcrStatus>(object.value(QStringLiteral("status"))
+                                               .toInt(int(OcrStatus::Recognized)));
     result.pageSize = QSizeF(object.value(QStringLiteral("page_w")).toDouble(),
                              object.value(QStringLiteral("page_h")).toDouble());
     result.text = object.value(QStringLiteral("text")).toString();
@@ -206,46 +217,6 @@ OcrPage OcrPage::fromJson(const QJsonObject &object)
 
 namespace Ocr {
 
-bool looksLikeDocument(const QImage &image)
-{
-    // Cheap pre-flight before the expensive LSTM: scanned prose is light
-    // paper with dark ink. Noise blocks, dark photographs and blank pages
-    // would make Tesseract churn for seconds and steal CPU from the reader;
-    // they stay visual crops instead.
-    if (image.isNull()) return false;
-    QImage rgbImage = image;
-    if (rgbImage.hasAlphaChannel()) {
-        QImage white(rgbImage.size(), QImage::Format_RGB32);
-        white.fill(Qt::white);
-        QPainter painter(&white);
-        painter.drawImage(0, 0, rgbImage);
-        painter.end();
-        rgbImage = white;
-    }
-    const QSize small = rgbImage.size().scaled(64, 64, Qt::KeepAspectRatio);
-    if (small.isEmpty()) return false;
-    const QImage sample = rgbImage.scaled(small, Qt::IgnoreAspectRatio,
-                                          Qt::FastTransformation).convertToFormat(QImage::Format_RGB32);
-    qint64 light = 0;
-    qint64 dark = 0;
-    const qint64 total = qint64(sample.width()) * sample.height();
-    if (total <= 0) return false;
-    for (int y = 0; y < sample.height(); ++y) {
-        const QRgb *line = reinterpret_cast<const QRgb *>(sample.constScanLine(y));
-        for (int x = 0; x < sample.width(); ++x) {
-            const int r = qRed(line[x]);
-            const int g = qGreen(line[x]);
-            const int b = qBlue(line[x]);
-            const int lum = (r * 299 + g * 587 + b * 114) / 1000;
-            if (lum > 175) ++light;
-            else if (lum < 110) ++dark;
-        }
-    }
-    const double lightFraction = double(light) / double(total);
-    const double darkFraction = double(dark) / double(total);
-    return lightFraction >= 0.45 && darkFraction >= 0.0005 && darkFraction <= 0.55;
-}
-
 QString engineVersion()
 {
     const char *version = tesseract::TessBaseAPI::Version();
@@ -267,13 +238,78 @@ bool available(QString *error)
     return true;
 }
 
+QString trainedDataDigest(const QString &dataDir, const QString &lang)
+{
+    // Identify the exact language bytes. Replacing a system/AppData
+    // eng.traineddata must invalidate cached OCR even if the engine version,
+    // language, DPI and PSM are unchanged. The digest is memoised by file
+    // path/size/mtime and reads actual bytes whenever that cheap identity
+    // changes.
+    struct Entry
+    {
+        qint64 size = -1;
+        qint64 mtime = 0;
+        QByteArray digest;
+    };
+    static QMutex cacheMutex;
+    static QHash<QString, Entry> cache;
+    QCryptographicHash combined(QCryptographicHash::Sha256);
+    const QStringList languages = lang.split(QLatin1Char('+'), Qt::SkipEmptyParts);
+    for (const QString &component : languages) {
+        const QString filePath = dataDir + QLatin1Char('/') + component
+            + QStringLiteral(".traineddata");
+        const QFileInfo info(filePath);
+        QByteArray digest;
+        if (!info.isFile()) {
+            digest = QByteArrayLiteral("missing");
+        } else {
+            const qint64 size = info.size();
+            const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
+            bool found = false;
+            {
+                QMutexLocker lock(&cacheMutex);
+                const auto it = cache.constFind(filePath);
+                if (it != cache.cend() && it->size == size && it->mtime == mtime) {
+                    digest = it->digest;
+                    found = true;
+                }
+            }
+            if (!found) {
+                QFile file(filePath);
+                QCryptographicHash hash(QCryptographicHash::Sha256);
+                if (file.open(QIODevice::ReadOnly) && hash.addData(&file)) {
+                    digest = hash.result();
+                } else {
+                    digest = QByteArrayLiteral("unreadable");
+                }
+                QMutexLocker lock(&cacheMutex);
+                cache.insert(filePath, {size, mtime, digest});
+            }
+        }
+        const QByteArray nameBytes = component.toUtf8();
+        combined.addData(QByteArrayLiteral("lang:"));
+        combined.addData(QByteArray::number(nameBytes.size()));
+        combined.addData(QByteArrayLiteral(":"));
+        combined.addData(nameBytes);
+        combined.addData(QByteArrayLiteral("|digest:"));
+        combined.addData(digest);
+    }
+    return QString::fromLatin1(combined.result().toHex());
+}
+
 QString recipe()
 {
     QString lang = QStringLiteral("eng");
     const QByteArray env = qgetenv("MYELIN_OCR_LANG");
     if (!env.isEmpty()) lang = QString::fromLocal8Bit(env);
-    return QStringLiteral("tesseract|%1|%2|dpi=%3|psm=3|v=%4")
-        .arg(engineVersion(), lang).arg(kRenderDpi).arg(kRecipeVersion);
+    const QString dataDir = tessdataPath();
+    const QString dataHash = trainedDataDigest(dataDir, lang);
+    // Bump kPreprocessVersion when flattening/grayscale/rotation handling
+    // changes; orientation is recorded explicitly (EXIF auto-transform for
+    // images, native page rotation for PDFs).
+    return QStringLiteral("tesseract|engine=%1|lang=%2|data=%3|dpi=%4|psm=auto|pre=gray8-alpha-white-autoinvert|pre_v=%5|orient=exif-auto+pdf-page-rotation|v=%6")
+        .arg(engineVersion(), lang, dataHash).arg(kRenderDpi)
+        .arg(kPreprocessVersion).arg(kRecipeVersion);
 }
 
 bool isImagePath(const QString &path)
@@ -289,10 +325,14 @@ bool isImagePath(const QString &path)
 
 bool needsOcr(const QString &nativeText)
 {
-    int meaningful = 0;
+    // Text-only fallback: anything under a few header/footer words is not a
+    // usable native page. Geometry-aware OcrIndex additionally OCRs pages
+    // with a large raster image even if a long native header/watermark crosses
+    // this threshold.
+    int alnum = 0;
     for (const QChar c : nativeText) {
-        if (c.isLetterOrNumber()) ++meaningful;
-        if (meaningful >= 24) return false;
+        if (c.isLetterOrNumber()) ++alnum;
+        if (alnum >= 64) return false;
     }
     return true;
 }
@@ -337,12 +377,12 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
                   std::function<bool()> cancelled)
 {
     OcrPage result;
+    result.status = OcrStatus::Failed;
     result.page = pageIndex;
     result.pageSize = pageSize;
     result.engine = engineVersion();
     result.recipe = recipe();
     if (image.isNull() || image.width() <= 0 || image.height() <= 0) return result;
-    if (!looksLikeDocument(image)) return result;
 
     const QString dataDir = tessdataPath();
     if (dataDir.isEmpty()) return result;
@@ -362,6 +402,23 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         flattened = flattened.convertToFormat(QImage::Format_Grayscale8);
     }
     if (flattened.isNull()) return result;
+    {
+        // Dark-mode chats/code editors are first-class screenshots: invert
+        // light-on-dark content before Tesseract's recognition pass while
+        // keeping the source image and word boxes in their original space.
+        const int stepX = qMax(1, flattened.width() / 64);
+        const int stepY = qMax(1, flattened.height() / 64);
+        quint64 sum = 0;
+        quint64 count = 0;
+        for (int y = 0; y < flattened.height(); y += stepY) {
+            const uchar *line = flattened.constScanLine(y);
+            for (int x = 0; x < flattened.width(); x += stepX) {
+                sum += line[x];
+                ++count;
+            }
+        }
+        if (count > 0 && sum / count < 128) flattened.invertPixels();
+    }
 
     QString lang = QStringLiteral("eng");
     const QByteArray env = qgetenv("MYELIN_OCR_LANG");
@@ -404,17 +461,31 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
     struct CancelContext
     {
         std::function<bool()> cancelled;
-    } cancelContext{std::move(cancelled)};
+        bool fired = false;
+    } cancelContext{std::move(cancelled), false};
     auto cancelCallback = [](void *ctx, int) -> bool {
         auto *context = static_cast<CancelContext *>(ctx);
-        return context && context->cancelled && context->cancelled();
+        if (context && context->cancelled && context->cancelled()) {
+            context->fired = true;
+            return true;
+        }
+        return false;
     };
     tesseract::ETEXT_DESC monitor;
     if (cancelContext.cancelled) {
         monitor.cancel = cancelCallback;
         monitor.cancel_this = &cancelContext;
     }
-    if (api->Recognize(&monitor) != 0) return result;
+    if (cancelContext.fired || (cancelContext.cancelled && cancelContext.cancelled())) {
+        result.status = OcrStatus::Cancelled;
+        return result;
+    }
+    const int recognizeResult = api->Recognize(&monitor);
+    if (cancelContext.fired || (cancelContext.cancelled && cancelContext.cancelled())) {
+        result.status = OcrStatus::Cancelled;
+        return result;
+    }
+    if (recognizeResult != 0) return result;
 
     const qreal scaleX = pageSize.width() > 0 ? pageSize.width() / image.width() : 1.0;
     const qreal scaleY = pageSize.height() > 0 ? pageSize.height() / image.height() : 1.0;
@@ -595,7 +666,9 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         if (!mergedInto) merged.append(r);
     }
     result.visuals = merged;
-
+    result.status = (!result.text.trimmed().isEmpty() || !result.paragraphs.isEmpty()
+                     || !result.visuals.isEmpty())
+        ? OcrStatus::Recognized : OcrStatus::CompletedEmpty;
     return result;
 }
 
@@ -808,29 +881,25 @@ OcrPage OcrCache::ensurePdfPage(QPdfDocument &document, const QString &path,
     QMutexLocker recognizeLock(m_recognizeMutex);
     if (page(docSha, pageNumber, &cached)) return cached;
     if (!Ocr::available(error)) return {};
-    // Quick low-resolution pre-flight: do not render a full 300-dpi page for
-    // a noise/photo page that is not document-like. This also keeps the
-    // background worker from holding the QtPdf lock longer than necessary.
-    const QImage preview = Ocr::renderPdfPage(document, pageNumber, 48);
-    if (preview.isNull() || !Ocr::looksLikeDocument(preview)) {
-        storeSkipped(docSha, pageNumber);
-        if (error) *error = QStringLiteral("Page is not a text-like scan.");
-        return {};
-    }
     const QImage image = Ocr::renderPdfPage(document, pageNumber);
     if (image.isNull()) {
         if (error) *error = QStringLiteral("Could not render the page for OCR.");
         return {};
     }
     OcrPage result = Ocr::recognize(image, pageSize, pageNumber);
-    if (!result.valid()) {
+    result.page = pageNumber;
+    result.pageSize = pageSize;
+    if (result.status == OcrStatus::Recognized) {
+        QString storeError;
+        if (!storePage(docSha, result, &storeError)) {
+            if (error) *error = storeError;
+        }
+    } else if (result.status == OcrStatus::CompletedEmpty) {
         storeSkipped(docSha, pageNumber);
-        if (error) *error = QStringLiteral("OCR found no text on the page.");
-        return {};
-    }
-    QString storeError;
-    if (!storePage(docSha, result, &storeError)) {
-        if (error) *error = storeError;
+    } else {
+        // Cancelled / failed: write nothing; the page must be retried.
+        if (error) *error = result.status == OcrStatus::Cancelled
+            ? QStringLiteral("OCR was cancelled.") : QStringLiteral("OCR failed.");
     }
     return result;
 }
@@ -853,14 +922,16 @@ OcrPage OcrCache::ensureImagePage(const QString &path, const QByteArray &docSha,
         return {};
     }
     OcrPage result = Ocr::recognize(image, QSizeF(image.width(), image.height()), 0);
-    if (!result.valid()) {
+    if (result.status == OcrStatus::Recognized) {
+        QString storeError;
+        if (!storePage(docSha, result, &storeError)) {
+            if (error) *error = storeError;
+        }
+    } else if (result.status == OcrStatus::CompletedEmpty) {
         storeSkipped(docSha, 0);
-        if (error) *error = QStringLiteral("OCR found no text in the image.");
-        return {};
-    }
-    QString storeError;
-    if (!storePage(docSha, result, &storeError)) {
-        if (error) *error = storeError;
+    } else {
+        if (error) *error = result.status == OcrStatus::Cancelled
+            ? QStringLiteral("OCR was cancelled.") : QStringLiteral("OCR failed.");
     }
     return result;
 }

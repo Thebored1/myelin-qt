@@ -124,9 +124,11 @@ behavioral round-trips.
   schema versions with pure migrations and golden old-version fixtures.
 - OCR text is derived data, never source identity: it is cached in
   `AppDataLocation/ocr.sqlite` keyed by source SHA-256 + page + OCR recipe
-  (engine/lang/DPI) and is used for search, annotation and Liquid on pages
-  without a usable native text layer. Figures/tables/equations remain visual
-  crops, and OCR runs on a low-priority background worker off the GUI path.
+  (engine/lang/DPI/traineddata hash/preprocessing) and is used for search,
+  annotation and Liquid on pages without a usable native text layer. Figures/
+  tables/equations remain visual crops, OCR runs on a low-priority background
+  worker off the GUI path, and OCR text is never an ordinary verified anchor
+  or evidence locator.
 
 
 ---

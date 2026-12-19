@@ -69,8 +69,7 @@ public:
                     if (m_stop.load()) break;
                     emitProgress(path, page, pages);
                     if (OcrCache::instance().checked(sha, page)) continue;
-                    bool skip = false;
-                    QImage preview;
+                    bool nativePage = false;
                     QImage full;
                     QSizeF pageSize;
                     {
@@ -88,62 +87,88 @@ public:
                                 qBound(0, written - 1, count));
                         }
                         if (textPage) pdf->TextClosePage(textPage);
-                        if (!Ocr::needsOcr(native)) {
-                            pdf->ClosePage(pdfPage);
-                            skip = true; // native text: mark checked, never OCR
-                        } else {
                         const qreal widthPt = pdf->GetPageWidthF(pdfPage);
                         const qreal heightPt = pdf->GetPageHeightF(pdfPage);
-                        pageSize = QSizeF(widthPt, heightPt);
-                        auto render = [&](int dpi) -> QImage {
-                            if (widthPt <= 0 || heightPt <= 0) return {};
-                            const qreal scale = qreal(dpi) / 72.0;
-                            int w = qMax(1, qRound(widthPt * scale));
-                            int h = qMax(1, qRound(heightPt * scale));
-                            const int largest = qMax(w, h);
-                            if (largest > 4800) {
-                                const qreal shrink = 4800.0 / largest;
-                                w = qMax(1, qRound(w * shrink));
-                                h = qMax(1, qRound(h * shrink));
+                        const qreal pageArea = widthPt * heightPt;
+                        // Mixed scans: a native header/footer/watermark alone
+                        // does not make the page searchable. A page with a
+                        // large raster image and no body-sized native text
+                        // goes through OCR regardless of the header glyphs.
+                        double imageArea = 0;
+                        const int objects = pdf->PageCountObjects(pdfPage);
+                        for (int i = 0; i < objects; ++i) {
+                            FPDF_PAGEOBJECT object = pdf->PageGetObject(pdfPage, i);
+                            if (!object || pdf->PageObjGetType(object) != FPDF_PAGEOBJ_IMAGE) {
+                                continue;
                             }
-                            FPDF_BITMAP bitmap = pdf->BitmapCreate(w, h, 0);
-                            if (!bitmap) return {};
-                            pdf->BitmapFillRect(bitmap, 0, 0, w, h, 0xFFFFFFFFu);
-                            pdf->RenderPageBitmap(bitmap, pdfPage, 0, 0, w, h, 0, 0);
-                            const int stride = pdf->BitmapGetStride(bitmap);
-                            const uchar *src = static_cast<const uchar *>(pdf->BitmapGetBuffer(bitmap));
-                            QImage image(w, h, QImage::Format_RGB32);
-                            if (src && stride >= w * 4) {
-                                for (int y = 0; y < h; ++y) {
-                                    std::memcpy(image.scanLine(y), src + qsizetype(y) * stride,
-                                                size_t(w) * 4);
+                            float l = 0, b = 0, r = 0, t = 0;
+                            if (!pdf->PageObjGetBounds(object, &l, &b, &r, &t)) continue;
+                            const QRectF bounds(qMin(l, r), qMin(b, t), qAbs(r - l), qAbs(t - b));
+                            const QRectF clipped = bounds.intersected(QRectF(0, 0, widthPt, heightPt));
+                            imageArea += clipped.width() * clipped.height();
+                        }
+                        const qreal imageCoverage = pageArea > 0
+                            ? qMin<qreal>(1.0, imageArea / pageArea) : 0;
+                        int alnum = 0;
+                        for (const QChar c : native) {
+                            if (c.isLetterOrNumber()) ++alnum;
+                        }
+                        // Only truly empty/near-empty native text or an
+                        // image-dominated page (mixed scan) needs OCR. A
+                        // sparse but native vector page stays native.
+                        const bool need = alnum < 24
+                            || (imageCoverage >= 0.30 && alnum < 2500);
+                        if (!need) {
+                            nativePage = true;
+                        } else {
+                            pageSize = QSizeF(widthPt, heightPt);
+                            if (widthPt > 0 && heightPt > 0) {
+                                const qreal scale = qreal(Ocr::kRenderDpi) / 72.0;
+                                int w = qMax(1, qRound(widthPt * scale));
+                                int h = qMax(1, qRound(heightPt * scale));
+                                const int largest = qMax(w, h);
+                                if (largest > 4800) {
+                                    const qreal shrink = 4800.0 / largest;
+                                    w = qMax(1, qRound(w * shrink));
+                                    h = qMax(1, qRound(h * shrink));
+                                }
+                                FPDF_BITMAP bitmap = pdf->BitmapCreate(w, h, 0);
+                                if (bitmap) {
+                                    pdf->BitmapFillRect(bitmap, 0, 0, w, h, 0xFFFFFFFFu);
+                                    pdf->RenderPageBitmap(bitmap, pdfPage, 0, 0, w, h, 0, 0);
+                                    const int stride = pdf->BitmapGetStride(bitmap);
+                                    const uchar *src = static_cast<const uchar *>(
+                                        pdf->BitmapGetBuffer(bitmap));
+                                    full = QImage(w, h, QImage::Format_RGB32);
+                                    if (src && stride >= w * 4) {
+                                        for (int y = 0; y < h; ++y) {
+                                            std::memcpy(full.scanLine(y),
+                                                        src + qsizetype(y) * stride,
+                                                        size_t(w) * 4);
+                                        }
+                                    }
+                                    pdf->BitmapDestroy(bitmap);
                                 }
                             }
-                            pdf->BitmapDestroy(bitmap);
-                            return image;
-                        };
-                        preview = render(48);
-                        if (preview.isNull() || !Ocr::looksLikeDocument(preview)) {
-                            skip = true;
-                        } else {
-                            full = render(Ocr::kRenderDpi);
                         }
                         pdf->ClosePage(pdfPage);
-                        }
                     }
-                    if (skip) {
+                    if (nativePage) {
                         OcrCache::instance().storeSkipped(sha, page);
                         continue;
                     }
-                    if (full.isNull()) continue;
+                    if (full.isNull()) continue; // render failed; retry later
                     const OcrPage result = Ocr::recognize(full, pageSize, page,
                         [this] { return m_stop.load(); });
-                    if (result.valid()) {
+                    if (result.status == OcrStatus::Recognized) {
                         OcrCache::instance().storePage(sha, result);
                         emitPageReady(path, sha, page);
-                    } else {
+                    } else if (result.status == OcrStatus::CompletedEmpty) {
                         OcrCache::instance().storeSkipped(sha, page);
+                    } else if (result.status == OcrStatus::Cancelled) {
+                        break; // never cache cancelled work
                     }
+                    // Failed recognition writes nothing so a later run retries.
                 }
                 {
                     QMutexLocker lock(&Pdfium::mutex());
@@ -154,8 +179,21 @@ public:
         } else if (Ocr::isImagePath(path)) {
             emitProgress(path, 0, 1);
             if (!OcrCache::instance().checked(sha, 0)) {
-                const OcrPage result = OcrCache::instance().ensureImagePage(path, sha);
-                if (result.valid()) emitPageReady(path, sha, 0);
+                QImage image;
+                QString imageError;
+                image = Ocr::loadImage(path, nullptr, &imageError);
+                if (!image.isNull()) {
+                    const OcrPage result = Ocr::recognize(
+                        image, QSizeF(image.width(), image.height()), 0,
+                        [this] { return m_stop.load(); });
+                    if (result.status == OcrStatus::Recognized) {
+                        OcrCache::instance().storePage(sha, result);
+                        emitPageReady(path, sha, 0);
+                    } else if (result.status == OcrStatus::CompletedEmpty) {
+                        OcrCache::instance().storeSkipped(sha, 0);
+                    }
+                    // Cancelled/Failed images write nothing and retry later.
+                }
             }
             emitFinished(path, sha);
         } else {

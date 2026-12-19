@@ -229,7 +229,7 @@ void SourcePane::applyLiquidTarget(bool scroll)
         const SourceBlock &block = m_currentBlocks.at(m_blockIndexById.value(t.blockId));
         const int start = qBound(0, t.blockStart, int(block.text.size()));
         const int end = qBound(start, t.blockEnd, int(block.text.size()));
-        if (SourceBlockRules::isTextRecipe(block.recipe) && end > start
+        if (block.recipe == QLatin1String("text") && end > start
             && QStringView(block.text).mid(start, end - start) == t.quote) {
             marks.append({block.id, start, end, t.color});
         }
@@ -326,6 +326,7 @@ QVector<Anchor> SourcePane::anchorsForSpan(const QString &pageText, int page, in
     if (sha == m_blockDocSha) {
         for (int index : m_blocksByPage.value(page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
+            if (block.recipe != QLatin1String("text")) continue;
             int s = qMax(start, block.textStart);
             int e = qMin(end, block.textEnd);
             while (s < e && pageText.at(s).isSpace()) ++s;
@@ -386,7 +387,7 @@ void SourcePane::refreshLiquidMarks()
             const int start = qBound(0, int(anchor.blockStart), int(block.text.size()));
             const int end = qBound(start, int(anchor.blockEnd), int(block.text.size()));
             // The block span counts only if it still holds the quote.
-            if (SourceBlockRules::isTextRecipe(block.recipe) && end > start
+            if (block.recipe == QLatin1String("text") && end > start
                 && QStringView(block.text).mid(start, end - start) == anchor.text) {
                 marks.append({block.id, start, end, color});
                 continue;
@@ -397,7 +398,7 @@ void SourcePane::refreshLiquidMarks()
         bool placed = false;
         for (int index : m_blocksByPage.value(anchor.page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
-            if (!SourceBlockRules::isTextRecipe(block.recipe) || int(anchor.start) < block.textStart
+            if (block.recipe != QLatin1String("text") || int(anchor.start) < block.textStart
                 || int(anchor.end) > block.textEnd) {
                 continue;
             }
@@ -440,11 +441,15 @@ void SourcePane::pinLiquidSelection()
     const bool isPdf = QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0;
     QVector<Anchor> anchors;
     for (const LiquidView::SelectionSpan &span : spans) {
+        // OCR text is derived, never an ordinary verified anchor.
+        const SourceBlock *spanBlock = nullptr;
+        const auto own = m_blockIndexById.constFind(span.blockId);
+        if (own != m_blockIndexById.cend()) spanBlock = &m_currentBlocks.at(own.value());
+        if (!spanBlock || spanBlock->recipe != QLatin1String("text")) continue;
         QString pageText;
         if (isPdf) {
             if (!m_pdfDocument || span.page < 0 || span.page >= m_pdfDocument->pageCount()) continue;
-            pageText = span.page < m_pageTexts.size() ? m_pageTexts.at(span.page)
-                                                      : pageTextFor(path, span.page);
+            pageText = nativePageTextFor(path, span.page);
         } else {
             pageText = loadedText();
         }
@@ -480,7 +485,7 @@ void SourcePane::refreshOcrSource(const QString &path)
     m_pageTexts.clear();
     if (m_blockPath == path && !m_blockDocSha.isEmpty()) {
         m_blockRequestedPath.clear();
-        m_blockIndex->request(path, m_blockDocSha);
+        m_blockIndex->request(path, m_blockDocSha, true);
         if (m_liquidMode) m_liquidView->setPlaceholder(tr("Reflowing OCR text…"));
     } else {
         prefetchBlocksForCurrent();
@@ -517,14 +522,37 @@ bool SourcePane::showSearchHit(const QString &path, int page, const QString &que
         qsizetype at = text.indexOf(trimmed, 0, Qt::CaseInsensitive);
         qsizetype matchLength = trimmed.size();
         if (at < 0) {
-            const QStringList words = trimmed.split(QRegularExpression(QStringLiteral("\\s+")),
-                                                    Qt::SkipEmptyParts);
-            for (const QString &word : words) {
-                if (word.size() < 2) continue;
-                at = text.indexOf(word, 0, Qt::CaseInsensitive);
+            // FTS tokens split identifiers/punctuation differently from the
+            // literal query (JAVA_HOME vs JAVA HOME, multi-word terms broken
+            // by a line wrap). Highlight the longest query token that is
+            // actually present on the page; never highlight an unrelated
+            // first word.
+            static const QRegularExpression tokenPattern(QStringLiteral("[\\p{L}\\p{N}]+"));
+            QStringList tokens;
+            for (const QRegularExpressionMatch &m : tokenPattern.globalMatch(trimmed)) {
+                const QString token = m.captured(0);
+                if (token.size() >= 2 && !tokens.contains(token)) tokens.append(token);
+            }
+            std::stable_sort(tokens.begin(), tokens.end(), [](const QString &a, const QString &b) {
+                return a.size() > b.size();
+            });
+            for (const QString &token : std::as_const(tokens)) {
+                at = text.indexOf(token, 0, Qt::CaseInsensitive);
                 if (at >= 0) {
-                    matchLength = word.size();
+                    matchLength = token.size();
                     break;
+                }
+            }
+            if (at < 0) {
+                const QStringList words = trimmed.split(QRegularExpression(QStringLiteral("\\s+")),
+                                                        Qt::SkipEmptyParts);
+                for (const QString &word : words) {
+                    if (word.size() < 2) continue;
+                    at = text.indexOf(word, 0, Qt::CaseInsensitive);
+                    if (at >= 0) {
+                        matchLength = word.size();
+                        break;
+                    }
                 }
             }
         }
@@ -658,12 +686,15 @@ Anchor SourcePane::anchorForSpan(const QString &path, int page, int start, int e
         select(index);
     }
     const QByteArray sha = shaFor(path);
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (Ocr::isImagePath(path)) return {}; // images have no native character offsets
     QString pageText;
-    if (QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
+    if (suffix == QStringLiteral("pdf")) {
         if (!m_pdfDocument || page < 0 || page >= m_pdfDocument->pageCount()) {
             return {};
         }
-        pageText = pageTextFor(path, page);
+        // Ordinary anchors use the native text layer; OCR text is derived.
+        pageText = nativePageTextFor(path, page);
     } else {
         pageText = loadedText();
         page = 0;
@@ -672,8 +703,12 @@ Anchor SourcePane::anchorForSpan(const QString &path, int page, int start, int e
         return {};
     }
     Anchor anchor = AnchorResolver::make(pageText, page, start, end, sha, path);
+    if (anchor.text.trimmed().isEmpty()) {
+        return {};
+    }
     if (sha == m_blockDocSha) {
-        if (const SourceBlock *block = blockForSpan(page, start, end)) {
+        if (const SourceBlock *block = blockForSpan(page, start, end);
+            block && block->recipe == QLatin1String("text")) {
             anchor.blockId = block->id;
             anchor.blockStart = quint32(start - block->textStart);
             anchor.blockEnd = quint32(end - block->textStart);

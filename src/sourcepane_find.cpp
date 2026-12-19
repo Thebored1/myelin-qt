@@ -98,16 +98,15 @@ public:
             if (text.isNull()) {
                 QString fresh = m_document->getAllText(page).text();
                 bool cacheable = true;
-                if (Ocr::needsOcr(fresh)) {
-                    OcrPage ocr;
-                    if (OcrCache::instance().page(m_sha, page, &ocr) && ocr.valid()) {
-                        fresh = ocr.text;
-                    } else if (!OcrCache::instance().checked(m_sha, page)) {
-                        // OCR is still running: do not cache an empty page so
-                        // a later scan sees the OCR result.
-                        cacheable = false;
-                        fresh.clear();
-                    }
+                OcrPage ocr;
+                if (OcrCache::instance().page(m_sha, page, &ocr) && ocr.valid()) {
+                    fresh = ocr.text;
+                } else if (Ocr::needsOcr(fresh)
+                           && !OcrCache::instance().checked(m_sha, page)) {
+                    // OCR is still running: do not cache an empty page so a
+                    // later scan sees the OCR result.
+                    cacheable = false;
+                    fresh.clear();
                 }
                 if (fresh.isNull()) fresh = QStringLiteral("");
                 if (cacheable) {

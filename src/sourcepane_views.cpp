@@ -459,6 +459,21 @@ QPdfDocument *SourcePane::pdfDocumentFor(const QString &path, const QString &sta
     return document;
 }
 
+QString SourcePane::nativePageTextFor(const QString &path, int page)
+{
+    auto entry = m_pdfCache.find(path);
+    if (entry == m_pdfCache.end() || !entry->document || page < 0) return {};
+    const auto cached = entry->nativePageTexts.constFind(page);
+    if (cached != entry->nativePageTexts.cend()) return cached.value();
+    if (entry->document->status() != QPdfDocument::Status::Ready
+        || page >= entry->document->pageCount()) {
+        return {};
+    }
+    const QString text = entry->document->getAllText(page).text();
+    entry->nativePageTexts.insert(page, text);
+    return text;
+}
+
 QString SourcePane::pageTextFor(const QString &path, int page)
 {
     auto entry = m_pdfCache.find(path);
@@ -469,18 +484,21 @@ QString SourcePane::pageTextFor(const QString &path, int page)
         || page >= entry->document->pageCount()) {
         return {};
     }
-    const QString text = entry->document->getAllText(page).text();
-    if (Ocr::needsOcr(text)) {
-        OcrPage ocr = ocrPageFor(path, page);
-        if (ocr.valid() && !ocr.text.isEmpty()) {
-            entry->pageTexts.insert(page, ocr.text);
-            return ocr.text;
-        }
-        // A scanned page before OCR has finished: do not cache the empty
-        // native text so the OCR result can appear later.
+    OcrPage ocr = ocrPageFor(path, page);
+    if (ocr.valid() && !ocr.text.isEmpty()) {
+        entry->pageTexts.insert(page, ocr.text);
+        return ocr.text;
+    }
+    const QString text = nativePageTextFor(path, page);
+    if (!Ocr::needsOcr(text)) {
+        entry->pageTexts.insert(page, text);
         return text;
     }
-    entry->pageTexts.insert(page, text);
+    // Sparse/native-before-OCR text is not cached: the OCR result may replace
+    // it later (and a completed empty OCR classification falls back here).
+    if (OcrCache::instance().checked(AnchorResolver::cachedFileSha256(path), page)) {
+        entry->pageTexts.insert(page, text);
+    }
     return text;
 }
 
@@ -568,6 +586,8 @@ void SourcePane::select(int index)
         m_pdfView->setSourcePath(path);
         if (path != m_pageTextsPath || stamp != m_pageTextsStamp) {
             m_pageTexts.clear();
+            auto entry = m_pdfCache.find(path);
+            if (entry != m_pdfCache.end()) entry->nativePageTexts.clear();
             m_pageTextsPath = path;
             m_pageTextsStamp = stamp;
         }
@@ -760,7 +780,7 @@ const QVector<QString> &SourcePane::pageTexts()
     if (m_pageTexts.isEmpty() && hasPath && m_pdfDocument
         && m_pdfDocument->status() == QPdfDocument::Status::Ready) {
         for (int page = 0; page < m_pdfDocument->pageCount(); ++page) {
-            m_pageTexts.append(pageTextFor(path, page));
+            m_pageTexts.append(nativePageTextFor(path, page));
         }
     }
     return m_pageTexts;
@@ -780,8 +800,8 @@ ResolveResult SourcePane::resolveLoaded(const Anchor &anchor, const QByteArray &
         const QString path = m_index >= 0 && m_index < m_paths.size()
             ? m_paths.at(m_index) : QString();
         QString text = !m_pageTexts.isEmpty() && anchor.page < m_pageTexts.size()
-            ? m_pageTexts.at(anchor.page) : pageTextFor(path, anchor.page);
-        if (text.isEmpty()) text = pageTextFor(path, anchor.page);
+            ? m_pageTexts.at(anchor.page) : nativePageTextFor(path, anchor.page);
+        if (text.isEmpty()) text = nativePageTextFor(path, anchor.page);
         if (text.mid(anchor.start, anchor.end - anchor.start) == anchor.text) {
             ResolveResult result;
             result.anchor = anchor;

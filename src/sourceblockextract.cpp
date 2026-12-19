@@ -1058,13 +1058,13 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
             const QString text = document.getAllText(page).text();
             const QSizeF pageSize = document.pagePointSize(page);
             QVector<SourceBlock> blocks;
-            if (Ocr::needsOcr(text)) {
-                OcrPage ocr;
-                if (OcrCache::instance().page(docSha, page, &ocr) && ocr.valid()) {
-                    blocks = blocksFromOcrPage(ocr, docSha);
-                } else if (OcrCache::instance().checked(docSha, page)) {
-                    // OCR finished and found no text (diagram/noise/blank):
-                    // keep the page as its visual scan.
+            OcrPage ocr;
+            if (OcrCache::instance().page(docSha, page, &ocr) && ocr.valid()) {
+                blocks = blocksFromOcrPage(ocr, docSha);
+            } else if (Ocr::needsOcr(text)) {
+                if (OcrCache::instance().checked(docSha, page)) {
+                    // OCR finished and found no text (diagram/blank): keep the
+                    // native fallback/visual scan.
                     blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
                 } else {
                     if (ocrPending) *ocrPending = true;

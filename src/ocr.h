@@ -35,8 +35,17 @@ struct OcrParagraph
     int confidence = 0;
 };
 
+enum class OcrStatus
+{
+    Failed,          // init/recognition error: never cache
+    Cancelled,       // interrupted: never cache
+    CompletedEmpty,  // finished and found no text/visuals: cache a checked marker
+    Recognized,      // finished with usable text and/or visual regions
+};
+
 struct OcrPage
 {
+    OcrStatus status = OcrStatus::Failed;
     int page = 0;
     QSizeF pageSize;
     QString text;
@@ -47,6 +56,7 @@ struct OcrPage
     QString engine;
 
     bool valid() const;
+    bool completed() const;
     // Boxes of OCR words intersecting [start, end) in this page's text.
     QVector<QRectF> boxesForRange(int start, int end) const;
     QJsonObject toJson() const;
@@ -56,6 +66,7 @@ struct OcrPage
 namespace Ocr {
 
 inline constexpr quint32 kRecipeVersion = 1;
+inline constexpr quint32 kPreprocessVersion = 2;
 inline constexpr int kRenderDpi = 300;
 
 QString recipe();
@@ -67,7 +78,6 @@ bool isImagePath(const QString &path);
 bool needsOcr(const QString &nativeText);
 QImage loadImage(const QString &path, QSize *pixelSize = nullptr, QString *error = nullptr);
 QImage renderPdfPage(QPdfDocument &document, int page, int dpi = kRenderDpi);
-bool looksLikeDocument(const QImage &image);
 OcrPage recognize(const QImage &image, const QSizeF &pageSize, int page,
                   std::function<bool()> cancelled = {});
 

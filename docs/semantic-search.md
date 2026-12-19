@@ -19,10 +19,16 @@ the loop: query in, up to ten source paragraphs out.
 Scanned PDF pages and standalone images are OCR'd natively with Tesseract
 (direct C++ link, no Python) by the low-priority `OcrIndex` worker; results are
 cached in `ocr.sqlite` keyed by source SHA-256 + page + OCR recipe (engine
-version, language, DPI). Pages with a usable native text layer are never
-OCR'd; diagrams/tables/equations are kept as visual crops rather than forced
-through prose recognition. OCR blocks use their own content-addressed recipe
-and feed the same Liquid, FTS and paragraph-embedding paths as native text.
+version, language-data hash, language, DPI, preprocessing/orientation).
+Standalone images are always eligible (no dark/light appearance gate); dark
+screenshots are auto-inverted for recognition. Mixed native/scanned PDF pages
+are classified with image-coverage + native-text checks, not a 24-character
+header threshold. Pages with substantial native text stay native;
+diagrams/tables/equations remain visual crops. OCR blocks use their own
+content-addressed recipe and feed Liquid, FTS and paragraph embeddings, but
+they are derived text: ordinary anchors and verified evidence always resolve
+against native page text, never OCR text. See `docs/ocr-evaluation.md` for
+real screenshot retrieval/indexing measurements.
 
 The Home search field searches all imported/created media (notes, canvases,
 standalone documents, attached sources, scanned PDF pages and images). FTS5

@@ -9,11 +9,21 @@
 #include "canvasvalidation.h"
 #include "canvaswidget.h"
 #include "exporter.h"
+#include "ocr.h"
+#include "ocrindex.h"
+#include "sourceblock.h"
 #include "historystore.h"
 #include "sourceidentitybinder.h"
 
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFont>
+#include <QImage>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QPageSize>
+#include <QPdfWriter>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -261,6 +271,129 @@ int main(int argc, char **argv)
                   && resolved.value(QStringLiteral("end")).toInt() == 15
                   && resolved.value(QStringLiteral("text")).toString() == QStringLiteral("establish"),
               "export carries resolved exact anchor locator");
+    }
+
+    // 3b. Mixed native/scanned PDF: OCR body text is searchable/Liquid data,
+    // but it must never silently become an ordinary verified anchor/evidence
+    // locator against the native page text.
+    {
+        const QString mixedPath = sandbox.filePath(QStringLiteral("mixed-source.pdf"));
+        QString nativeHeader;
+        for (int i = 0; i < 60; ++i) nativeHeader += QStringLiteral("Native Header Text ");
+        QImage body(1600, 1400, QImage::Format_RGB32);
+        body.fill(Qt::white);
+        {
+            QPainter p(&body);
+            p.setPen(Qt::black);
+            QFont f(QStringLiteral("DejaVu Sans"));
+            f.setPixelSize(64);
+            p.setFont(f);
+            p.drawText(QRect(80, 180, 1440, 1000),
+                       Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
+                       QStringLiteral("Mixed scanned body with unique mixedbodyword "
+                                      "phrase for OCR, plus enough prose to form paragraphs "
+                                      "in the Liquid view of this placed Source page."));
+        }
+        {
+            QPdfWriter writer(mixedPath);
+            writer.setResolution(72);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&writer);
+            QFont nf(QStringLiteral("DejaVu Sans"));
+            nf.setPointSizeF(4.5);
+            p.setFont(nf);
+            p.setPen(Qt::black);
+            p.drawText(QRectF(20, 5, 555, 70), Qt::TextWordWrap, nativeHeader);
+            p.drawImage(QRectF(25, 130, 545, 480), body);
+            p.end();
+        }
+        QPdfDocument nativeDoc;
+        check(nativeDoc.load(mixedPath) == QPdfDocument::Error::None,
+              "mixed contract PDF loads");
+        const QString nativeText = nativeDoc.getAllText(0).text();
+        check(!Ocr::needsOcr(nativeText) && !nativeText.contains(QStringLiteral("mixedbodyword")),
+              "mixed contract PDF has native header text but no native body text");
+        const QByteArray mixedSha = AnchorResolver::fileSha256(mixedPath);
+        const QString mixedHex = QString::fromLatin1(mixedSha.toHex());
+        OcrCache::instance().setDatabasePath(sandbox.filePath(QStringLiteral("ocr-contract.sqlite")));
+        {
+            OcrIndex ocr;
+            bool done = false;
+            QObject::connect(&ocr, &OcrIndex::finished,
+                             [&](const QString &path, const QByteArray &) {
+                if (path == mixedPath) done = true;
+            });
+            ocr.request(mixedPath);
+            QElapsedTimer timer;
+            timer.start();
+            while (!done && timer.elapsed() < 20000) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(5);
+            }
+            check(done, "mixed contract PDF OCR finishes");
+        }
+        OcrPage ocrPage;
+        check(OcrCache::instance().page(mixedSha, 0, &ocrPage)
+                  && ocrPage.text.contains(QStringLiteral("mixedbodyword")),
+              "mixed contract PDF OCR produces derived body text");
+        const QVector<SourceBlock> mixedBlocks = SourceBlockExtractor::extract(mixedPath, mixedSha, {}, nullptr);
+        bool hasOcrBlock = false;
+        for (const SourceBlock &block : mixedBlocks) {
+            if (block.recipe == QLatin1String("ocr")
+                && block.text.contains(QStringLiteral("mixedbodyword"))) {
+                hasOcrBlock = true;
+            }
+        }
+        check(hasOcrBlock, "mixed contract PDF blocks carry the explicit ocr recipe");
+        if (ocrPage.valid()) {
+            const int at = int(ocrPage.text.indexOf(QStringLiteral("mixedbodyword")));
+            check(at >= 0, "mixed OCR text contains the body marker");
+            if (at >= 0) {
+                const Anchor ocrAnchor = AnchorResolver::make(
+                    ocrPage.text, 0, at, at + 13, mixedSha, mixedPath);
+                check(AnchorResolver::resolvePdf(ocrAnchor, &nativeDoc, mixedSha).status
+                          != AnchorStatus::Exact,
+                      "OCR text does not resolve as an ordinary native anchor");
+                CanvasObject claim;
+                claim.id = QStringLiteral("ocr-claim");
+                claim.kind = QStringLiteral("text");
+                claim.text = QStringLiteral("Claim citing OCR body");
+                claim.x = 20; claim.y = 20; claim.w = 240; claim.h = 60;
+                CanvasObject source;
+                source.id = QStringLiteral("ocr-source");
+                source.kind = QStringLiteral("source");
+                source.sourcePath = mixedPath;
+                source.sourceSha256 = mixedSha;
+                source.sourceRevision = mixedHex;
+                source.sourceId = QStringLiteral("sha256:") + mixedHex;
+                source.x = 500; source.y = 20; source.w = 180; source.h = 120;
+                CanvasWork work;
+                work.id = QStringLiteral("ocr-evidence-contract");
+                work.objects = {claim, source};
+                work.sources = {mixedPath};
+                work.sourceHashes.insert(mixedPath, mixedSha);
+                CanvasLink link;
+                link.id = QStringLiteral("ocr-link");
+                link.fromId = claim.id;
+                link.toId = source.id;
+                link.evidenceKind = QStringLiteral("anchor");
+                link.evidenceNoteId = QStringLiteral("note");
+                link.evidenceAnchorId = QStringLiteral("ocr-anchor");
+                link.evidenceSourceId = source.sourceId;
+                link.evidenceRevision = mixedHex;
+                link.evidencePage = 0;
+                work.links = {link};
+                const CanvasValidation::AnchorLookup lookup =
+                    [&ocrAnchor](const QString &, const QString &, Anchor *out) {
+                        if (out) *out = ocrAnchor;
+                        return true;
+                    };
+                const CanvasValidation::EvidenceResult evidence =
+                    CanvasValidation::verifyEvidence(work, link, lookup);
+                check(!evidence.ok && !evidence.verified,
+                      "OCR body text cannot silently become verified anchor evidence");
+            }
+        }
     }
 
     // 4. Source identity binding and revision dedup.

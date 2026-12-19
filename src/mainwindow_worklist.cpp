@@ -680,8 +680,8 @@ void MainWindow::indexCanvasWork(const CanvasWork &canvas)
     }
     m_index->indexNote(canvas.id, canvas.displayTitle(), parts.join(QLatin1Char('\n')));
     for (const QString &path : std::as_const(sourcePaths)) {
-        m_index->indexSource(canvas.id, path);
-        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path);
+        m_index->indexSource(canvas.id, path, true);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path, true);
         requestOcrForPath(path);
     }
 }
@@ -701,14 +701,14 @@ void MainWindow::reindexPathOwners(const QString &path)
     for (const Note &note : m_store->notes()) {
         if (!note.documents.contains(path)) continue;
         indexed = true;
-        m_index->indexSource(note.id, path);
-        if (m_paragraphs) m_paragraphs->indexSource(note.id, path);
+        m_index->indexSource(note.id, path, true);
+        if (m_paragraphs) m_paragraphs->indexSource(note.id, path, true);
     }
     for (const SourceDocument &document : m_documents->documents()) {
         if (document.path != path) continue;
         indexed = true;
-        m_index->indexSource(document.id, path);
-        if (m_paragraphs) m_paragraphs->indexSource(document.id, path);
+        m_index->indexSource(document.id, path, true);
+        if (m_paragraphs) m_paragraphs->indexSource(document.id, path, true);
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
         bool uses = false;
@@ -720,8 +720,8 @@ void MainWindow::reindexPathOwners(const QString &path)
         }
         if (!uses) continue;
         indexed = true;
-        m_index->indexSource(canvas.id, path);
-        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path);
+        m_index->indexSource(canvas.id, path, true);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path, true);
     }
     if (m_sources) m_sources->refreshOcrSource(path);
     if (indexed && m_screens && m_screens->currentWidget() == m_homeScreen) {

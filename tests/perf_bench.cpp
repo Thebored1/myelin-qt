@@ -116,6 +116,7 @@ int main(int argc, char **argv)
 {
     QTemporaryDir data;
     qputenv("MYELIN_DISABLE_PARAGRAPH_INDEX", "1");
+    qputenv("MYELIN_DISABLE_OCR", "1");
     qputenv("XDG_DATA_HOME", data.path().toUtf8());
     qputenv("XDG_CACHE_HOME", data.filePath(QStringLiteral("cache")).toUtf8());
     qputenv("HOME", data.path().toUtf8());

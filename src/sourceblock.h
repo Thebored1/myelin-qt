@@ -168,7 +168,7 @@ public:
     explicit SourceBlockIndex(const QString &databasePath, QObject *parent = nullptr);
     ~SourceBlockIndex() override;
 
-    void request(const QString &path, const QByteArray &docSha);
+    void request(const QString &path, const QByteArray &docSha, bool force = false);
     // Queue SourceBlockStore::pruneSuperseded + compact on the worker.
     void prune(const QSet<QByteArray> &referencedBlockIds);
     // Background GC: delete blocks and marks for documents no longer reachable

@@ -39,6 +39,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <cstdio>
+#include <memory>
 
 static int failures = 0;
 
@@ -60,6 +61,45 @@ static QImage textImage(const QString &text)
     f.setPixelSize(58);
     p.setFont(f);
     p.drawText(QRect(70, 100, 1460, 220), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap, text);
+    p.end();
+    return image;
+}
+
+static QImage darkScreenshotImage(const QString &text)
+{
+    QImage image(1500, 560, QImage::Format_RGB32);
+    image.fill(QColor(28, 31, 36));
+    QPainter p(&image);
+    p.setRenderHint(QPainter::Antialiasing);
+    // A dark-mode chat/code style bubble and cursor.
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(48, 55, 66));
+    p.drawRoundedRect(QRect(45, 40, 1410, 300), 22, 22);
+    p.setBrush(QColor(71, 121, 186));
+    p.drawRoundedRect(QRect(45, 390, 780, 120), 22, 22);
+    p.setPen(QColor(226, 230, 238));
+    QFont f(QStringLiteral("DejaVu Sans"));
+    f.setPixelSize(52);
+    p.setFont(f);
+    p.drawText(QRect(90, 85, 1310, 210), Qt::AlignLeft | Qt::AlignVCenter | Qt::TextWordWrap,
+               text);
+    p.setPen(QColor(240, 244, 250));
+    p.drawText(QRect(85, 415, 700, 70), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("darkmode screenshot"));
+    p.end();
+    return image;
+}
+
+static QImage tallTextImage(const QString &text)
+{
+    QImage image(1600, 1400, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter p(&image);
+    p.setPen(Qt::black);
+    QFont f(QStringLiteral("DejaVu Sans"));
+    f.setPixelSize(64);
+    p.setFont(f);
+    p.drawText(QRect(80, 180, 1440, 1000), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, text);
     p.end();
     return image;
 }
@@ -395,6 +435,251 @@ int main(int argc, char **argv)
                     SourcePane *pane = window.findChild<SourcePane *>();
                     check(pane != nullptr && pane->documents().contains(created.path),
                           "activating a Home search hit opens the image document");
+                }
+            }
+        }
+    }
+
+
+    if (available) {
+        // Dark-mode screenshots / code windows are primary media: OCR must
+        // not reject them by appearance before recognition.
+        {
+            const QImage dark = darkScreenshotImage(
+                QStringLiteral("Dark mode chat mentions zephyrquill and a colour palette."));
+            const OcrPage darkPage = Ocr::recognize(
+                dark, QSizeF(dark.width(), dark.height()), 0);
+            check(darkPage.status == OcrStatus::Recognized && darkPage.valid(),
+                  "dark-mode screenshot is not gated out before OCR");
+            check(darkPage.text.contains(QStringLiteral("zephyrquill"), Qt::CaseInsensitive),
+                  "OCR reads text from a dark screenshot");
+            const QString darkPath = sandbox.filePath(QStringLiteral("dark-chat.png"));
+            check(dark.save(darkPath), "dark screenshot fixture is writable");
+            const QByteArray darkSha = AnchorResolver::fileSha256(darkPath);
+            OcrIndex darkOcr;
+            bool darkDone = false;
+            QObject::connect(&darkOcr, &OcrIndex::finished,
+                             [&](const QString &path, const QByteArray &) {
+                if (path == darkPath) darkDone = true;
+            });
+            darkOcr.request(darkPath);
+            QElapsedTimer darkTimer;
+            darkTimer.start();
+            while (!darkDone && darkTimer.elapsed() < 15000) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(5);
+            }
+            OcrPage cachedDark;
+            check(darkDone && OcrCache::instance().page(darkSha, 0, &cachedDark)
+                      && cachedDark.text.contains(QStringLiteral("zephyrquill"),
+                                                  Qt::CaseInsensitive),
+                  "dark screenshot is OCR-indexed in the background");
+            SearchIndex darkIndex(sandbox.filePath(QStringLiteral("dark-search.sqlite")));
+            darkIndex.indexSource(QStringLiteral("dark-doc"), darkPath);
+            darkIndex.flush();
+            bool darkHit = false;
+            for (const SearchIndex::Hit &hit : darkIndex.search(QStringLiteral("zephyrquill"), 5)) {
+                if (hit.kind == SearchIndex::Hit::Page && hit.path == darkPath) darkHit = true;
+            }
+            check(darkHit, "global search finds dark screenshot text");
+        }
+
+        // Cancellation and failure are not completed empty classifications;
+        // never cache a poisoned skip marker for them.
+        {
+            const QImage dark = darkScreenshotImage(QStringLiteral("Cancellation probe text."));
+            const OcrPage cancelled = Ocr::recognize(
+                dark, QSizeF(dark.width(), dark.height()), 0, [] { return true; });
+            check(cancelled.status == OcrStatus::Cancelled && !cancelled.completed()
+                      && !cancelled.valid(),
+                  "cancelled recognition is not a completed empty classification");
+            const QString corruptPath = sandbox.filePath(QStringLiteral("corrupt-image.png"));
+            QFile corrupt(corruptPath);
+            check(corrupt.open(QIODevice::WriteOnly), "corrupt image fixture is writable");
+            corrupt.write("not an image");
+            corrupt.close();
+            const QByteArray corruptSha = AnchorResolver::fileSha256(corruptPath);
+            QString corruptError;
+            const OcrPage failed = OcrCache::instance().ensureImagePage(
+                corruptPath, corruptSha, &corruptError);
+            check(failed.status == OcrStatus::Failed
+                      && !OcrCache::instance().checked(corruptSha, 0),
+                  "failed OCR writes no skip marker into the cache");
+
+            // Cancel a real background OCR job between progress and completion:
+            // the worker must leave no checked/skip marker for a later retry.
+            QImage dense(2400, 2400, QImage::Format_RGB32);
+            dense.fill(Qt::white);
+            {
+                QPainter p(&dense);
+                p.setPen(Qt::black);
+                QFont f(QStringLiteral("DejaVu Sans"));
+                f.setPixelSize(32);
+                p.setFont(f);
+                for (int line = 0; line < 55; ++line) {
+                    p.drawText(QRect(40, 30 + line * 42, 2320, 40),
+                               Qt::AlignLeft | Qt::AlignVCenter,
+                               QStringLiteral("Cancellation dense page line %1 with prose words "
+                                              "for recognition timing.").arg(line));
+                }
+            }
+            const QString cancelPath = sandbox.filePath(QStringLiteral("cancel-dense.png"));
+            check(dense.save(cancelPath), "dense cancellation fixture is writable");
+            const QByteArray cancelSha = AnchorResolver::fileSha256(cancelPath);
+            bool progressSeen = false;
+            {
+                std::unique_ptr<OcrIndex> ocr(new OcrIndex);
+                QObject::connect(ocr.get(), &OcrIndex::progress,
+                                 [&](const QString &path, int, int) {
+                    if (path == cancelPath) progressSeen = true;
+                });
+                ocr->request(cancelPath);
+                QElapsedTimer cancelTimer;
+                cancelTimer.start();
+                while (!progressSeen && cancelTimer.elapsed() < 5000) {
+                    QApplication::processEvents(QEventLoop::AllEvents, 5);
+                    QThread::msleep(1);
+                }
+                ocr.reset(); // stop + cancel recognition, wait cooperatively
+            }
+            OcrPage cancelPage;
+            check(progressSeen && !OcrCache::instance().checked(cancelSha, 0)
+                      && !OcrCache::instance().page(cancelSha, 0, &cancelPage),
+                  "cancelled OCR job writes no checked/skip marker into the cache");
+        }
+
+        // Recipe identity includes the traineddata bytes and preprocessing /
+        // orientation identity; changing them invalidates cached pages.
+        {
+            const QString baseRecipe = Ocr::recipe();
+            check(baseRecipe.contains(QStringLiteral("data="))
+                      && baseRecipe.contains(QStringLiteral("pre="))
+                      && baseRecipe.contains(QStringLiteral("orient=")),
+                  "OCR recipe records traineddata hash and preprocessing/orientation");
+            const QString sourceData = Ocr::tessdataPath() + QStringLiteral("/eng.traineddata");
+            QTemporaryDir tessDir;
+            const QString copyData = tessDir.filePath(QStringLiteral("eng.traineddata"));
+            check(QFile::copy(sourceData, copyData), "traineddata copy is writable");
+            const QByteArray savedPrefix = qgetenv("MYELIN_TESSDATA_PREFIX");
+            qputenv("MYELIN_TESSDATA_PREFIX", tessDir.path().toUtf8());
+            check(Ocr::recipe() == baseRecipe,
+                  "identical traineddata bytes keep the same OCR recipe");
+            const QByteArray recipeSha(32, 'R');
+            OcrPage recipePage = Ocr::recognize(
+                darkScreenshotImage(QStringLiteral("Recipe cache probe text.")),
+                QSizeF(1500, 560), 0);
+            recipePage.page = 0;
+            check(OcrCache::instance().storePage(recipeSha, recipePage),
+                  "recipe test page is cached");
+            {
+                QFile append(copyData);
+                check(append.open(QIODevice::Append), "traineddata copy can change");
+                append.write("x");
+            }
+            const QString changedRecipe = Ocr::recipe();
+            check(changedRecipe != baseRecipe,
+                  "changed traineddata bytes change the OCR recipe");
+            OcrPage afterChange;
+            check(!OcrCache::instance().page(recipeSha, 0, &afterChange),
+                  "traineddata change invalidates cached OCR lookup");
+            QFile::remove(copyData);
+            check(QFile::copy(sourceData, copyData), "traineddata copy restores");
+            check(Ocr::recipe() == baseRecipe,
+                  "restoring traineddata restores the recipe identity");
+            check(OcrCache::instance().page(recipeSha, 0, &afterChange),
+                  "old cached page is readable again for identical bytes");
+            qputenv("MYELIN_OCR_LANG", "osd");
+            check(Ocr::recipe() != baseRecipe, "language changes invalidate the OCR recipe");
+            qunsetenv("MYELIN_OCR_LANG");
+            if (savedPrefix.isNull()) qunsetenv("MYELIN_TESSDATA_PREFIX");
+            else qputenv("MYELIN_TESSDATA_PREFIX", savedPrefix);
+        }
+
+        // Mixed PDF: native header/footer text over the old 24-char threshold
+        // but a large scanned image body. Geometry-aware classification must
+        // OCR it, index the body, and never treat OCR text as an ordinary
+        // native verified anchor.
+        {
+            const QString mixedPdf = sandbox.filePath(QStringLiteral("mixed-scan.pdf"));
+            QString nativeHeader;
+            for (int i = 0; i < 60; ++i) {
+                nativeHeader += QStringLiteral("Native Header Text ");
+            }
+            {
+                QPdfWriter writer(mixedPdf);
+                writer.setResolution(72);
+                writer.setPageSize(QPageSize(QPageSize::A4));
+                QPainter p(&writer);
+                QFont nf(QStringLiteral("DejaVu Sans"));
+                nf.setPointSizeF(4.5);
+                p.setFont(nf);
+                p.setPen(Qt::black);
+                p.drawText(QRectF(20, 5, 555, 70), Qt::TextWordWrap, nativeHeader);
+                const QImage body = tallTextImage(QStringLiteral(
+                    "Mixed scanned body with unique mixedbodyword phrase for OCR. "
+                    "This page has a native header and a raster body, so the page "
+                    "classifier must decide from image coverage rather than trusting "
+                    "the native header glyphs alone."));
+                p.drawImage(QRectF(25, 130, 545, 480), body);
+                p.end();
+            }
+            QPdfDocument nativeDoc;
+            check(nativeDoc.load(mixedPdf) == QPdfDocument::Error::None,
+                  "mixed PDF fixture loads");
+            const QString nativeText = nativeDoc.getAllText(0).text();
+            check(!Ocr::needsOcr(nativeText),
+                  "mixed fixture native header crosses the text-only threshold");
+            check(!nativeText.contains(QStringLiteral("mixedbodyword")),
+                  "mixed fixture native layer does not contain the body text");
+            const QByteArray mixedSha = AnchorResolver::fileSha256(mixedPdf);
+            {
+                OcrIndex mixedOcr;
+                bool mixedDone = false;
+                QObject::connect(&mixedOcr, &OcrIndex::finished,
+                                 [&](const QString &path, const QByteArray &) {
+                    if (path == mixedPdf) mixedDone = true;
+                });
+                mixedOcr.request(mixedPdf);
+                QElapsedTimer mixedTimer;
+                mixedTimer.start();
+                while (!mixedDone && mixedTimer.elapsed() < 20000) {
+                    QApplication::processEvents(QEventLoop::AllEvents, 10);
+                    QThread::msleep(5);
+                }
+                check(mixedDone, "mixed PDF background OCR finishes");
+            }
+            OcrPage mixedPage;
+            check(OcrCache::instance().page(mixedSha, 0, &mixedPage)
+                      && mixedPage.text.contains(QStringLiteral("mixedbodyword"),
+                                                 Qt::CaseInsensitive),
+                  "mixed PDF geometry classification OCRs the scanned body");
+            SearchIndex mixedIndex(sandbox.filePath(QStringLiteral("mixed-search.sqlite")));
+            mixedIndex.indexSource(QStringLiteral("mixed-doc"), mixedPdf);
+            mixedIndex.flush();
+            bool mixedHit = false;
+            for (const SearchIndex::Hit &hit : mixedIndex.search(QStringLiteral("mixedbodyword"), 5)) {
+                if (hit.kind == SearchIndex::Hit::Page && hit.path == mixedPdf) mixedHit = true;
+            }
+            check(mixedHit, "mixed PDF body is searchable");
+            const QVector<SourceBlock> mixedBlocks = SourceBlockExtractor::extract(
+                mixedPdf, mixedSha, {}, nullptr);
+            bool mixedOcrBlock = false;
+            for (const SourceBlock &block : mixedBlocks) {
+                if (block.recipe == QLatin1String("ocr")
+                    && block.text.contains(QStringLiteral("mixedbodyword"), Qt::CaseInsensitive)) {
+                    mixedOcrBlock = true;
+                }
+            }
+            check(mixedOcrBlock, "mixed PDF extraction uses OCR blocks for the scanned page");
+            if (mixedPage.valid()) {
+                const int at = int(mixedPage.text.indexOf(QStringLiteral("mixedbodyword")));
+                if (at >= 0) {
+                    const Anchor ocrAnchor = AnchorResolver::make(
+                        mixedPage.text, 0, at, at + 13, mixedSha, mixedPdf);
+                    const ResolveResult resolved = AnchorResolver::resolvePdf(
+                        ocrAnchor, &nativeDoc, mixedSha);
+                    check(resolved.status != AnchorStatus::Exact,
+                          "OCR body text does not resolve as an ordinary native anchor");
                 }
             }
         }

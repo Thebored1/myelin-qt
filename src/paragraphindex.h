@@ -57,7 +57,7 @@ public:
 
     // Queue a source for indexing. No-op when size, mtime and model hash are
     // unchanged and the paragraph rows are already present.
-    void indexSource(const QString &noteId, const QString &path);
+    void indexSource(const QString &noteId, const QString &path, bool force = false);
     void removeSource(const QString &noteId, const QString &path);
     void removeNote(const QString &noteId);
 

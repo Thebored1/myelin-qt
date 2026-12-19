@@ -208,7 +208,7 @@ public:
                 rows, rows);
     }
 
-    void indexSource(const QString &noteId, const QString &path)
+    void indexSource(const QString &noteId, const QString &path, bool force)
     {
         if (m_stop) return;
         m_cancelled.remove(noteId + QLatin1Char('\n') + path);
@@ -216,6 +216,7 @@ public:
         Job job;
         job.noteId = noteId;
         job.path = path;
+        job.force = force;
         m_jobs.enqueue(job);
         schedule();
     }
@@ -329,6 +330,7 @@ private:
         int total = 0;
         bool extracted = false;
         bool ocrPending = false;
+        bool force = false;
     };
 
     struct Cached
@@ -478,7 +480,7 @@ private:
             }
             const qint64 size = info.size();
             const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-            if (unchanged(job.noteId, job.path, size, mtime)) {
+            if (!job.force && unchanged(job.noteId, job.path, size, mtime)) {
                 finishCurrent();
                 continueProcessing();
                 return;
@@ -613,7 +615,7 @@ private:
             if (error) *error = tr("The block store is unavailable.");
             return {};
         }
-        if (m_blocks->isCurrent(job.docSha)) {
+        if (!job.force && m_blocks->isCurrent(job.docSha)) {
             job.ocrPending = false;
             return m_blocks->activeAll(job.docSha);
         }
@@ -1096,10 +1098,10 @@ void ParagraphIndex::publishStatus(ParagraphStatus status, const QString &messag
     emit statusChanged(status, message, done, total);
 }
 
-void ParagraphIndex::indexSource(const QString &noteId, const QString &path)
+void ParagraphIndex::indexSource(const QString &noteId, const QString &path, bool force)
 {
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, noteId, path] {
-        worker->indexSource(noteId, path);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, noteId, path, force] {
+        worker->indexSource(noteId, path, force);
     }, Qt::QueuedConnection);
 }
 

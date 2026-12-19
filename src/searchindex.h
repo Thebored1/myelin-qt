@@ -42,7 +42,7 @@ public:
     // Queue writes to the worker (non-blocking).
     void indexNote(const QString &noteId, const QString &title, const QString &body);
     void removeNote(const QString &noteId);
-    void indexSource(const QString &noteId, const QString &path);
+    void indexSource(const QString &noteId, const QString &path, bool force = false);
     // Write one OCR page as soon as it is ready (progressive search while a
     // long scan is still being recognized). The final full indexSource pass
     // reindexes and marks the source complete.

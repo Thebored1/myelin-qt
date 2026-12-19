@@ -100,7 +100,7 @@ AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const QVector<Source
     }
     QVector<const SourceBlock *> blocks;
     for (const SourceBlock &block : activeBlocks) {
-        if (SourceBlockRules::isTextRecipe(block.recipe) && block.page == anchor.page
+        if (block.recipe == QLatin1String("text") && block.page == anchor.page
             && block.textStart < end && block.textEnd > start) {
             blocks.append(&block);
         }

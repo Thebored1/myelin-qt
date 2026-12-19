@@ -191,7 +191,7 @@ public:
 
     void requestStop() { m_stop.store(true); }
 
-    void indexSource(const QString &noteId, const QString &path)
+    void indexSource(const QString &noteId, const QString &path, bool force)
     {
         if (!m_db || m_stop.load()) return;
         const QFileInfo info(path);
@@ -208,7 +208,7 @@ public:
             && sqlite3_column_int64(m_fileState, 1) == mtime;
         sqlite3_reset(m_fileState);
         sqlite3_clear_bindings(m_fileState);
-        if (unchanged) {
+        if (unchanged && !force) {
             return; // the common case at startup: no extraction at all
         }
 
@@ -228,14 +228,13 @@ public:
                 if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
                 reportProgress(path, p, doc.pageCount());
                 QString text = doc.getAllText(p).text();
-                if (Ocr::needsOcr(text)) {
-                    OcrPage ocr;
-                    if (OcrCache::instance().page(docSha, p, &ocr) && ocr.valid()) {
-                        text = ocr.text;
-                    } else if (!OcrCache::instance().checked(docSha, p)) {
-                        ocrPending = true;
-                        text.clear();
-                    }
+                OcrPage ocr;
+                if (OcrCache::instance().page(docSha, p, &ocr) && ocr.valid()) {
+                    text = ocr.text;
+                } else if (Ocr::needsOcr(text)
+                           && !OcrCache::instance().checked(docSha, p)) {
+                    ocrPending = true;
+                    text.clear();
                 }
                 // Rejoin words hyphenated at line breaks: pdfium emits U+FFFE
                 // there, which the tokenizer would treat as a word boundary,
@@ -408,10 +407,11 @@ void SearchIndex::removeNote(const QString &noteId)
                               Qt::QueuedConnection);
 }
 
-void SearchIndex::indexSource(const QString &noteId, const QString &path)
+void SearchIndex::indexSource(const QString &noteId, const QString &path, bool force)
 {
-    QMetaObject::invokeMethod(m_worker, [w = m_worker, noteId, path] { w->indexSource(noteId, path); },
-                              Qt::QueuedConnection);
+    QMetaObject::invokeMethod(m_worker, [w = m_worker, noteId, path, force] {
+        w->indexSource(noteId, path, force);
+    }, Qt::QueuedConnection);
 }
 
 void SearchIndex::indexPage(const QString &noteId, const QString &path, int page,
