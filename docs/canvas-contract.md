@@ -118,5 +118,8 @@ headless modules that enforce it.
 `tests/canvas_contract_test.cpp` (ctest `canvas-contract`) covers schema
 migration/golden fixtures, actual-byte source verification, exact anchor
 resolution and export blocking, consistent source binding, frame/scene route
-policy, curated survival and reader incompleteness. UI interaction smoke tests
-stay separate in `tests/regression_test.cpp`.
+policy, curated survival, reader incompleteness, and a publication-check test
+that violates one independent condition per phase (structure, source,
+evidence, route, asset) and verifies `allErrors()` preserves all five concrete
+phase-labelled failures. UI interaction smoke tests stay separate in
+`tests/regression_test.cpp`.

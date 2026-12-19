@@ -387,6 +387,92 @@ int main(int argc, char **argv)
               "publication check reports scene changes requiring acknowledgement");
     }
 
+    // 5b. Publication entry point: violate one independent condition per
+    // phase and confirm every phase bucket and allErrors() preserves all five
+    // concrete failures (no early exit / phase swallowing).
+    {
+        const QString pubSource = sandbox.filePath(QStringLiteral("publication-source.txt"));
+        QFile pf(pubSource);
+        pf.open(QIODevice::WriteOnly | QIODevice::Truncate);
+        pf.write("Alpha establish Beta.\n");
+        pf.close();
+        const QByteArray bogusSha(32, 'a');
+        const QString bogusHex = QString::fromLatin1(bogusSha.toHex());
+
+        CanvasObject claim;
+        claim.id = QStringLiteral("pub-claim");
+        claim.kind = QStringLiteral("text");
+        claim.x = 20; claim.y = 20; claim.w = 220; claim.h = 60;
+        claim.text = QStringLiteral("Claim");
+        CanvasObject source;
+        source.id = QStringLiteral("pub-source");
+        source.kind = QStringLiteral("source");
+        source.sourcePath = pubSource;
+        source.sourceSha256 = bogusSha; // actual bytes deliberately differ
+        source.sourceRevision = bogusHex;
+        source.sourceId = QStringLiteral("sha256:") + bogusHex;
+        source.x = 500; source.y = 20; source.w = 160; source.h = 120;
+
+        CanvasWork work;
+        work.id = QStringLiteral("publication-all-phases");
+        work.objects = {claim, source};
+        work.sources = {pubSource};
+        work.sourceHashes.insert(pubSource, bogusSha);
+
+        CanvasLink anchorLink;
+        anchorLink.id = QStringLiteral("pub-evidence");
+        anchorLink.fromId = claim.id;
+        anchorLink.toId = source.id;
+        anchorLink.label = QStringLiteral("quote");
+        anchorLink.evidenceKind = QStringLiteral("anchor");
+        anchorLink.evidenceNoteId = QStringLiteral("missing-note");
+        anchorLink.evidenceAnchorId = QStringLiteral("missing-anchor");
+        anchorLink.evidenceSourceId = source.sourceId;
+        anchorLink.evidenceRevision = bogusHex;
+        anchorLink.evidencePage = 0;
+        work.links = {anchorLink};
+
+        CanvasView view;
+        view.id = QStringLiteral("pub-view");
+        view.name = QStringLiteral("Intended frame");
+        view.frame = QRectF(0, 0, 1080, 600);
+        view.fit = QStringLiteral("frame");
+        view.centerX = 540; view.centerY = 300; view.zoom = 1.0;
+        view.targetIds = {claim.id};
+        view.frameSignature = CanvasRoute::frameSignature(work, view);
+        view.sceneSignature = CanvasRoute::contentSignature(work, view);
+        work.views = {view};
+
+        // Five independent deliberate violations:
+        // structure: Canvas id missing (schema/model validation).
+        work.id.clear();
+        // source: recorded bytes hash differs from the actual file bytes.
+        // evidence: note anchor cannot be resolved (empty lookup).
+        // route: target geometry moved after the view was authored.
+        work.objects[0].x = 120;
+        // asset: explicitly supplied published asset is missing.
+        const QStringList missingPublished{
+            sandbox.filePath(QStringLiteral("missing-published-asset.png"))};
+
+        const CanvasValidation::PublicationResult result =
+            CanvasValidation::checkPublication(work, {}, {}, missingPublished);
+        check(!result.ok(), "all-phase publication violation fails");
+        check(result.structuralErrors.size() == 1
+                  && result.sourceErrors.size() == 1
+                  && result.evidenceErrors.size() == 1
+                  && result.routeErrors.size() == 1
+                  && result.assetErrors.size() == 1,
+              "each publication phase reports its own single deliberate failure");
+        const QStringList all = result.allErrors();
+        check(all.size() == 5
+                  && all.contains(QStringLiteral("structure: ") + result.structuralErrors.first())
+                  && all.contains(QStringLiteral("source: ") + result.sourceErrors.first())
+                  && all.contains(QStringLiteral("evidence: ") + result.evidenceErrors.first())
+                  && all.contains(QStringLiteral("route: ") + result.routeErrors.first())
+                  && all.contains(QStringLiteral("asset: ") + result.assetErrors.first()),
+              "allErrors() preserves every individual phase failure with its phase label");
+    }
+
     // 6. Curated snapshot survives deleting all undo history.
     {
         CanvasStore store;
