@@ -222,13 +222,22 @@ void MainWindow::updateCanvasActions()
     const bool composing = m_canvas->mode() == CanvasWidget::Mode::Edit;
     const bool editable = composing && m_canvas->hasSelection();
     const bool canLink = editable && m_canvas->selectedCanLink();
-    // Hidden (not greyed) when nothing is selected: the header only offers
-    // what can be done right now.
-    if (m_canvasEditButton) m_canvasEditButton->setVisible(editable);
-    if (m_canvasLinkButton) m_canvasLinkButton->setVisible(canLink);
+    const bool canUnlink = editable && m_canvas->selectedHasLinks();
+    const int count = editable ? int(m_canvas->selectionIndices().size()) : 0;
+    // The permanent selection sidebar stays docked; its controls enable only
+    // for states they apply to, with a short state hint.
+    if (m_canvasEditButton) m_canvasEditButton->setEnabled(editable);
+    if (m_canvasLinkButton) m_canvasLinkButton->setEnabled(canLink);
+    if (m_canvasUnlinkButton) m_canvasUnlinkButton->setEnabled(canUnlink);
+    if (m_canvasDeleteButton) m_canvasDeleteButton->setEnabled(editable);
+    if (m_canvasSelectionHint) {
+        m_canvasSelectionHint->setText(!composing
+            ? tr("Switch to Edit mode to edit the selection.")
+            : editable ? tr("%n selected object(s).", nullptr, count)
+                       : tr("Select an object to edit, link or remove it."));
+    }
     // Shortcut-carrying actions follow the same state so a key never fires
     // an operation that does not apply (menus refresh themselves on open).
-    const int count = editable ? int(m_canvas->selectionIndices().size()) : 0;
     auto enable = [this](const char *key, bool on) {
         if (QAction *a = m_canvasActions.value(QLatin1String(key))) a->setEnabled(on);
     };

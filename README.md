@@ -72,10 +72,10 @@ Ctrl+wheel stream some touchpads send for a pinch are handled. PDF and image sou
 windows render the original bytes live — never a frozen crop, and the PDF is never
 modified; other file types sit as live source cards that open in their own application.
 
-Canvas controls live in a permanent left sidebar while the sheet stays centred: Edit mode
-shows **+ Insert / Compose / Curate / + Source**, undo/redo, History and contextual
-Edit/Link actions; Read mode shows Overview / Free inspect / Process. The view path
-stays on the right.
+Selection edits live in a permanent left rail (**SELECTION**): **Edit**, **Link**, **Unlink**
+and **Delete**, enabled only for the current selection; the header keeps the global
+Insert / Compose / Curate / source / history / reading controls and the view path stays
+on the right.
 
 **Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
 full-screen source excursion: images open at native full resolution, PDFs render a

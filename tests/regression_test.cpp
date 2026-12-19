@@ -467,9 +467,11 @@ int main(int argc, char **argv)
                 if (insert && curate && process && edit && mode) {
                     check(insert->isVisible() && curate->isVisible() && !process->isVisible(),
                           "Edit mode shows composing tools, not reader controls");
-                    check(edit->isVisible(), "selection actions show while an object is selected");
+                    check(edit->isVisible() && edit->isEnabled(),
+                          "permanent selection sidebar enables edits while an object is selected");
                     canvas->selectObjects({});
-                    check(!edit->isVisible(), "selection actions hide without a selection");
+                    check(edit->isVisible() && !edit->isEnabled(),
+                          "selection edits stay permanently docked but disable without a selection");
                     mode->click();
                     settle(10);
                     check(!insert->isVisible() && !curate->isVisible() && process->isVisible(),

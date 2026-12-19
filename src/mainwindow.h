@@ -209,6 +209,9 @@ private:
     QPushButton *m_canvasModeButton = nullptr;
     QPushButton *m_canvasEditButton = nullptr;
     QPushButton *m_canvasLinkButton = nullptr;
+    QPushButton *m_canvasUnlinkButton = nullptr;
+    QPushButton *m_canvasDeleteButton = nullptr;
+    QLabel *m_canvasSelectionHint = nullptr;
     QPushButton *m_canvasRouteButton = nullptr;
     QPushButton *m_canvasProcessButton = nullptr;
     QWidget *m_canvasViewsHint = nullptr;

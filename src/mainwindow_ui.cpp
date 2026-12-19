@@ -265,9 +265,8 @@ void MainWindow::buildUi()
     connect(canvasChoice, &QAbstractButton::clicked, this, &MainWindow::createCanvas);
     connect(newWorkBack, &QPushButton::clicked, this, &MainWindow::showHome);
 
-    // Canvas screen: one 1080-wide sheet with live source windows, a permanent
-    // left sidebar for editing/reading commands, and an ordered view path on
-    // the right. Edit/Read modes share the same widget.
+    // Canvas screen: one 1080-wide sheet with live source windows, an ordered
+    // view path on the right, and Edit/Read modes on the same widget.
     auto *canvasScreen = new QWidget(m_screens);
     auto *canvasScreenLayout = new QVBoxLayout(canvasScreen);
     canvasScreenLayout->setContentsMargins(8, 0, 8, 8);
@@ -288,116 +287,105 @@ void MainWindow::buildUi()
     canvasTitleFont.setPointSizeF(canvasTitleFont.pointSizeF() + 1);
     m_canvasTitle->setFont(canvasTitleFont);
     canvasHeader->addWidget(m_canvasTitle, 1);
-    auto canvasButton = [this](QWidget *parent, const QString &text, const QString &tip) {
-        QPushButton *b = ghost(text, parent, tip);
+    auto canvasButton = [this, canvasPane](const QString &text, const QString &tip) {
+        QPushButton *b = ghost(text, canvasPane, tip);
         b->setFocusPolicy(Qt::NoFocus);
         return b;
     };
-    m_canvasModeButton = canvasButton(canvasPane, tr("Read"),
-                                      tr("Switch between composing and directed reading"));
+    // Header is mode-aware: composing shows Insert / Compose / Curate and the
+    // selection actions; reading shows only route navigation and Process.
+    auto *insertButton = canvasButton(tr("+ Insert"),
+        tr("Add text, a callout label, a vector shape, a structured visual or a live source"));
+    auto *curateButton = canvasButton(tr("Curate"),
+        tr("Stages and retained alternatives readers can inspect in the process view"));
+    auto *addSourceButton = canvasButton(
+        tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
+    auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
+    auto *undoButton = canvasButton(QStringLiteral("↶"), tr("Undo canvas edit (Ctrl+Z)"));
+    auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
+    auto *canvasHistoryButton = canvasButton(tr("History"),
+                                             tr("View, restore or delete this canvas's history"));
+    m_canvasProcessButton = canvasButton(
+        tr("Process"),
+        tr("Reader view: curated stages, rejected alternatives and native construction"));
+    undoButton->setEnabled(false);
+    redoButton->setEnabled(false);
+    auto *overviewButton = canvasButton(tr("Overview"), tr("Fit the whole canvas; Esc resumes the route in Read mode"));
+    m_canvasRouteButton = canvasButton(tr("Free inspect"), tr("Stop the route and inspect the canvas freely; Return restores your place"));
+    m_canvasModeButton = canvasButton(tr("Read"), tr("Switch between composing and directed reading"));
     m_canvasModeButton->setCheckable(true);
+    auto headerDivider = [canvasPane] {
+        auto *line = new QWidget(canvasPane);
+        line->setFixedSize(1, 18);
+        line->setAutoFillBackground(true);
+        Theme::tint(line, Theme::BorderHi);
+        return line;
+    };
+    QWidget *editDivider = headerDivider();
+    QWidget *modeDivider = headerDivider();
+    canvasHeader->addWidget(addSourceButton);
+    canvasHeader->addWidget(insertButton);
+    canvasHeader->addWidget(composeButton);
+    canvasHeader->addWidget(curateButton);
+    canvasHeader->addWidget(editDivider);
+    canvasHeader->addWidget(undoButton);
+    canvasHeader->addWidget(redoButton);
+    canvasHeader->addWidget(canvasHistoryButton);
+    canvasHeader->addWidget(overviewButton);
+    canvasHeader->addWidget(m_canvasRouteButton);
+    canvasHeader->addWidget(m_canvasProcessButton);
+    canvasHeader->addWidget(modeDivider);
     canvasHeader->addWidget(m_canvasModeButton);
-
+    m_canvasEditChrome = {addSourceButton, insertButton, composeButton, curateButton,
+                          editDivider, undoButton, redoButton, canvasHistoryButton};
+    m_canvasReadChrome = {m_canvasRouteButton, m_canvasProcessButton};
     auto *canvasBody = new QHBoxLayout;
     canvasBody->setContentsMargins(0, 0, 0, 0);
     canvasBody->setSpacing(0);
 
-    // Permanent left sidebar: composing tools in Edit mode, route/process
-    // controls in Read mode. Never a popup/menu-only surface.
-    auto *editSidebar = new QWidget(canvasPane);
-    editSidebar->setObjectName(QStringLiteral("Pane"));
-    editSidebar->setAccessibleName(tr("Canvas commands"));
-    editSidebar->setAttribute(Qt::WA_StyledBackground, true);
-    editSidebar->setFixedWidth(176);
-    auto *canvasSidebarLayout = new QVBoxLayout(editSidebar);
-    canvasSidebarLayout->setContentsMargins(10, 10, 10, 10);
-    canvasSidebarLayout->setSpacing(6);
-
-    auto sideButton = [this](QWidget *parent, const QString &text, const QString &tip) {
-        QPushButton *b = ghost(text, parent, tip);
-        b->setFocusPolicy(Qt::NoFocus);
-        b->setMinimumHeight(28);
-        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        return b;
+    // Permanent left rail for selection edits (the header keeps the global
+    // Insert / Compose / Curate / history / reading commands).
+    auto *selectionSidebar = new QWidget(canvasPane);
+    selectionSidebar->setObjectName(QStringLiteral("Pane"));
+    selectionSidebar->setAttribute(Qt::WA_StyledBackground, true);
+    selectionSidebar->setAccessibleName(tr("Selection edits"));
+    selectionSidebar->setFixedWidth(164);
+    auto *selectionLayout = new QVBoxLayout(selectionSidebar);
+    selectionLayout->setContentsMargins(10, 10, 10, 10);
+    selectionLayout->setSpacing(6);
+    auto *selectionTitle = new QLabel(tr("SELECTION"), selectionSidebar);
+    selectionTitle->setObjectName(QStringLiteral("Section"));
+    selectionLayout->addWidget(selectionTitle);
+    m_canvasSelectionHint = new QLabel(tr("Select an object to edit, link or remove it."),
+                                       selectionSidebar);
+    m_canvasSelectionHint->setWordWrap(true);
+    {
+        QPalette hintPal = m_canvasSelectionHint->palette();
+        hintPal.setColor(QPalette::WindowText, Theme::TextMuted);
+        m_canvasSelectionHint->setPalette(hintPal);
+    }
+    selectionLayout->addWidget(m_canvasSelectionHint);
+    auto selectionButton = [this, selectionSidebar](const QString &text, const QString &tip) {
+        QPushButton *button = ghost(text, selectionSidebar, tip);
+        button->setFocusPolicy(Qt::NoFocus);
+        button->setMinimumHeight(28);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        return button;
     };
-    auto sectionLabel = [](const QString &text, QWidget *parent) {
-        auto *label = new QLabel(text, parent);
-        label->setObjectName(QStringLiteral("Section"));
-        return label;
-    };
-
-    auto *editGroup = new QWidget(editSidebar);
-    auto *editLayout = new QVBoxLayout(editGroup);
-    editLayout->setContentsMargins(0, 0, 0, 0);
-    editLayout->setSpacing(6);
-    editLayout->addWidget(sectionLabel(tr("EDIT"), editGroup));
-    auto *insertButton = sideButton(editGroup, tr("+ Insert"),
-        tr("Add text, a callout label, a vector shape, a structured visual or a live source"));
-    auto *composeButton = sideButton(editGroup, tr("Compose"),
-        tr("Group, align, order, distribute or mask"));
-    auto *curateButton = sideButton(editGroup, tr("Curate"),
-        tr("Stages and retained alternatives readers can inspect in the process view"));
-    auto *addSourceButton = sideButton(editGroup, tr("+ Source"),
-        tr("Add a PDF, image, survey, measurement or model source"));
-    editLayout->addWidget(insertButton);
-    editLayout->addWidget(composeButton);
-    editLayout->addWidget(curateButton);
-    editLayout->addWidget(addSourceButton);
-    auto addSideRule = [&](QVBoxLayout *layout) {
-        layout->addSpacing(2);
-        auto *line = new QWidget(editSidebar);
-        line->setFixedHeight(1);
-        line->setAttribute(Qt::WA_StyledBackground, true);
-        Theme::tint(line, Theme::BorderHi);
-        layout->addWidget(line);
-        layout->addSpacing(2);
-    };
-    addSideRule(editLayout);
-    editLayout->addWidget(sectionLabel(tr("HISTORY"), editGroup));
-    auto *undoRow = new QHBoxLayout;
-    undoRow->setSpacing(4);
-    auto *undoButton = sideButton(editGroup, QStringLiteral("↶"), tr("Undo canvas edit (Ctrl+Z)"));
-    auto *redoButton = sideButton(editGroup, QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
-    undoRow->addWidget(undoButton, 1);
-    undoRow->addWidget(redoButton, 1);
-    editLayout->addLayout(undoRow);
-    auto *canvasHistoryButton = sideButton(editGroup, tr("History"),
-                                          tr("View, restore or delete this canvas's history"));
-    editLayout->addWidget(canvasHistoryButton);
-    addSideRule(editLayout);
-    editLayout->addWidget(sectionLabel(tr("SELECTION"), editGroup));
-    m_canvasEditButton = sideButton(editGroup, tr("Edit"),
-                                    tr("Edit the selected object (F2 or double-click)"));
-    m_canvasLinkButton = sideButton(editGroup, tr("Link"),
-                                    tr("Link the selected decision to an observation it relies on"));
-    m_canvasEditButton->setVisible(false);
-    m_canvasLinkButton->setVisible(false);
-    editLayout->addWidget(m_canvasEditButton);
-    editLayout->addWidget(m_canvasLinkButton);
-    editLayout->addStretch(1);
-    canvasSidebarLayout->addWidget(editGroup);
-
-    auto *readGroup = new QWidget(editSidebar);
-    auto *readLayout = new QVBoxLayout(readGroup);
-    readLayout->setContentsMargins(0, 0, 0, 0);
-    readLayout->setSpacing(6);
-    readLayout->addWidget(sectionLabel(tr("READING"), readGroup));
-    auto *overviewButton = sideButton(readGroup, tr("Overview"),
-        tr("Fit the whole canvas; Esc resumes the route in Read mode"));
-    m_canvasRouteButton = sideButton(readGroup, tr("Free inspect"),
-        tr("Stop the route and inspect freely; Return restores your place"));
-    m_canvasProcessButton = sideButton(readGroup, tr("Process"),
-        tr("Reader view: curated stages, rejected alternatives and native construction"));
-    readLayout->addWidget(overviewButton);
-    readLayout->addWidget(m_canvasRouteButton);
-    readLayout->addWidget(m_canvasProcessButton);
-    readLayout->addStretch(1);
-    canvasSidebarLayout->addWidget(readGroup);
-    canvasSidebarLayout->addStretch(1);
-    canvasBody->addWidget(editSidebar);
-
-    undoButton->setEnabled(false);
-    redoButton->setEnabled(false);
+    m_canvasEditButton = selectionButton(tr("Edit"), tr("Edit the selected object (F2 or double-click)"));
+    m_canvasLinkButton = selectionButton(tr("Link"), tr("Link the selected decision to an observation it relies on"));
+    m_canvasUnlinkButton = selectionButton(tr("Unlink"), tr("Remove support links for the selected object"));
+    m_canvasDeleteButton = selectionButton(tr("Delete"), tr("Delete the selected object (Del)"));
+    m_canvasEditButton->setEnabled(false);
+    m_canvasLinkButton->setEnabled(false);
+    m_canvasUnlinkButton->setEnabled(false);
+    m_canvasDeleteButton->setEnabled(false);
+    selectionLayout->addWidget(m_canvasEditButton);
+    selectionLayout->addWidget(m_canvasLinkButton);
+    selectionLayout->addWidget(m_canvasUnlinkButton);
+    selectionLayout->addWidget(m_canvasDeleteButton);
+    selectionLayout->addStretch(1);
+    canvasBody->addWidget(selectionSidebar);
 
     m_canvas = new CanvasWidget(canvasPane);
     canvasBody->addWidget(m_canvas, 1);
@@ -429,20 +417,18 @@ void MainWindow::buildUi()
     viewsLayout->addWidget(m_canvasViews, 1);
     auto *viewButtons = new QHBoxLayout;
     viewButtons->setSpacing(4);
-    auto *addViewButton = canvasButton(viewsPanel, tr("+ Add view"), tr("Record the current camera as the next view"));
-    auto *viewUpButton = canvasButton(viewsPanel, tr("↑"), tr("Move the selected view earlier"));
-    auto *viewDownButton = canvasButton(viewsPanel, tr("↓"), tr("Move the selected view later"));
-    auto *removeViewButton = canvasButton(viewsPanel, tr("✕"), tr("Remove the selected view"));
+    auto *addViewButton = canvasButton(tr("+ Add view"), tr("Record the current camera as the next view"));
+    auto *viewUpButton = canvasButton(tr("↑"), tr("Move the selected view earlier"));
+    auto *viewDownButton = canvasButton(tr("↓"), tr("Move the selected view later"));
+    auto *removeViewButton = canvasButton(tr("✕"), tr("Remove the selected view"));
     viewButtons->addWidget(addViewButton);
     viewButtons->addStretch(1);
     viewButtons->addWidget(viewUpButton);
     viewButtons->addWidget(viewDownButton);
     viewButtons->addWidget(removeViewButton);
     viewsLayout->addLayout(viewButtons);
+    m_canvasEditChrome += {viewsHint, addViewButton, viewUpButton, viewDownButton, removeViewButton};
     canvasBody->addWidget(viewsPanel);
-
-    m_canvasEditChrome = {editGroup, viewsHint, addViewButton, viewUpButton, viewDownButton, removeViewButton};
-    m_canvasReadChrome = {readGroup};
     canvasPaneLayout->addLayout(canvasBody, 1);
     m_canvasStatus = new QLabel(canvasPane);
     m_canvasStatus->setObjectName(QStringLiteral("StatusMono"));
@@ -469,6 +455,10 @@ void MainWindow::buildUi()
     connect(addSourceButton, &QPushButton::clicked, this, &MainWindow::addCanvasSource);
     connect(m_canvasEditButton, &QPushButton::clicked, this, &MainWindow::editCanvasObject);
     connect(m_canvasLinkButton, &QPushButton::clicked, this, &MainWindow::linkCanvasObject);
+    connect(m_canvasUnlinkButton, &QPushButton::clicked, this, &MainWindow::unlinkCanvasObject);
+    connect(m_canvasDeleteButton, &QPushButton::clicked, this, [this] {
+        if (m_canvas) m_canvas->removeSelectedObject();
+    });
     connect(overviewButton, &QPushButton::clicked, this, [this] { m_canvas->overview(); });
     connect(m_canvasRouteButton, &QPushButton::clicked, this, [this] {
         if (!m_canvas) return;
