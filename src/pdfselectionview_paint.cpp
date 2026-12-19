@@ -291,6 +291,14 @@ void PdfSelectionView::paintEvent(QPaintEvent *event)
     if (m_highlightPage >= 0 && m_highlight && m_highlight->isValid()) {
         paintSelection(painter, m_highlightPage, *m_highlight, m_highlightColor);
     }
+    if (m_ocrHighlightPage >= 0 && !m_ocrHighlightBoxes.isEmpty()) {
+        QList<QPolygonF> polygons;
+        polygons.reserve(m_ocrHighlightBoxes.size());
+        for (const QRectF &box : m_ocrHighlightBoxes) {
+            polygons.append(QPolygonF(box));
+        }
+        paintSelectionBounds(painter, m_ocrHighlightPage, polygons, m_ocrHighlightColor);
+    }
     if (m_selectionPreview && m_previewPage >= 0 && !m_previewBounds.isEmpty()) {
         QColor color = palette().color(QPalette::Highlight);
         color.setAlpha(110);

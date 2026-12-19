@@ -200,6 +200,15 @@ void LiquidView::setPdfDocument(QPdfDocument *document)
     m_cropRequested.clear();
 }
 
+void LiquidView::setImage(const QImage &image)
+{
+    m_image = image;
+    m_crops.clear();
+    m_pendingCrops.clear();
+    m_cropRequested.clear();
+    viewport()->update();
+}
+
 void LiquidView::setPlaceholder(const QString &text)
 {
     m_placeholder = text;

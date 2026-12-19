@@ -13,9 +13,11 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QButtonGroup>
@@ -81,6 +83,7 @@ public:
         if (m_latest->load() != serial) return;
         if (path != m_path) {
             m_path = path;
+            m_sha = AnchorResolver::fileSha256(path);
             m_texts.clear();
             m_document.reset(new QPdfDocument);
             m_document->load(path);
@@ -91,10 +94,28 @@ public:
         sent.start();
         for (int page = 0; page < m_texts.size(); ++page) {
             if (m_latest->load() != serial) return; // a newer query took over
-            QString &text = m_texts[page];
+            QString text = m_texts.at(page);
             if (text.isNull()) {
-                text = m_document->getAllText(page).text();
-                if (text.isNull()) text = QStringLiteral("");
+                QString fresh = m_document->getAllText(page).text();
+                bool cacheable = true;
+                if (Ocr::needsOcr(fresh)) {
+                    OcrPage ocr;
+                    if (OcrCache::instance().page(m_sha, page, &ocr) && ocr.valid()) {
+                        fresh = ocr.text;
+                    } else if (!OcrCache::instance().checked(m_sha, page)) {
+                        // OCR is still running: do not cache an empty page so
+                        // a later scan sees the OCR result.
+                        cacheable = false;
+                        fresh.clear();
+                    }
+                }
+                if (fresh.isNull()) fresh = QStringLiteral("");
+                if (cacheable) {
+                    m_texts[page] = fresh;
+                    text = fresh;
+                } else {
+                    text = fresh;
+                }
                 // QtPdf serialises all its documents on one lock: step aside
                 // between pages so the GUI (rendering, the first match's
                 // geometry) is never starved by back-to-back page reads.
@@ -116,6 +137,20 @@ public:
         }
         emit hits(serial, batch, true);
         m_reported = 0;
+    }
+
+    void scanImage(quint64 serial, const QString &path, const QString &query)
+    {
+        if (m_latest->load() != serial || query.isEmpty()) return;
+        if (path != m_path) {
+            m_path = path;
+            m_sha = AnchorResolver::fileSha256(path);
+            m_document.reset();
+            m_texts.clear();
+        }
+        OcrPage ocr;
+        const bool have = OcrCache::instance().page(m_sha, 0, &ocr) && ocr.valid();
+        scanText(serial, have ? ocr.text : QString(), query);
     }
 
     void scanText(quint64 serial, const QString &text, const QString &query)
@@ -149,6 +184,7 @@ signals:
 private:
     std::shared_ptr<std::atomic<quint64>> m_latest;
     QString m_path;
+    QByteArray m_sha;
     std::unique_ptr<QPdfDocument> m_document;
     QVector<QString> m_texts;
     qsizetype m_reported = 0;
@@ -180,6 +216,7 @@ void SourcePane::clearFind()
     m_findPath.clear();
     m_findSearching = false;
     m_liquidView->clearFind();
+    if (m_imageView) m_imageView->clearHighlights();
     if (had) clearParagraphHighlight();
 }
 
@@ -198,6 +235,40 @@ void SourcePane::find(const QString &query, int direction)
         return;
     }
     const QWidget *shown = m_stack->currentWidget();
+    if (m_imageShown) {
+        const bool rescan = query != m_findQuery || direction == 0 || m_findSerial == 0
+            || m_findTextMode || m_loadedPath != m_findPath;
+        if (rescan) {
+            m_findQuery = query;
+            m_findHits.clear();
+            m_findIndex = -1;
+            m_findSearching = true;
+            m_findTextMode = false;
+            m_findPath = m_loadedPath;
+            if (!m_findThread) {
+                m_findThread = new QThread(this);
+                m_findWorker = new FindWorker(m_findLatest);
+                m_findWorker->moveToThread(m_findThread);
+                connect(m_findThread, &QThread::finished, m_findWorker, &QObject::deleteLater);
+                connect(m_findWorker, &FindWorker::hits, this, &SourcePane::onFindHits);
+                m_findThread->start();
+            }
+            const quint64 serial = ++m_findSerial;
+            m_findLatest->store(serial);
+            const QString path = m_loadedPath;
+            QMetaObject::invokeMethod(m_findWorker, [worker = m_findWorker, serial, path, query] {
+                worker->scanImage(serial, path, query);
+            }, Qt::QueuedConnection);
+            emit findCount(-1, 0, true);
+            return;
+        }
+        if (m_findHits.isEmpty()) return;
+        const int n = int(m_findHits.size());
+        m_findIndex = ((m_findIndex < 0 ? 0 : m_findIndex) + (direction < 0 ? n - 1 : 1)) % n;
+        showFindHit();
+        emit findCount(m_findIndex, n, m_findSearching);
+        return;
+    }
     const bool isText = shown == m_plainView || shown == mTextView;
     if (isText) {
         // Text sources: scan the exact displayed text on the find worker. A
@@ -330,6 +401,17 @@ void SourcePane::showFindHit()
     }
     QColor color = Theme::Warning;
     color.setAlpha(150);
+    if (applyOcrHighlights(hit.page, hit.start, hit.length, color, true)) {
+        if (m_imageShown) return;
+        if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+            const OcrPage ocr = ocrPageFor(m_paths.at(m_index), hit.page);
+            const QVector<QRectF> boxes = ocr.boxesForRange(hit.start, hit.start + hit.length);
+            const QPointF location = boxes.isEmpty()
+                ? QPointF() : QPointF(0, qMax<qreal>(0, boxes.first().top() - 80));
+            navigator->jump(hit.page, location);
+        }
+        return;
+    }
     m_pdfView->setHighlight(hit.page, hit.start, hit.length, color, true);
     m_pdfView->selectSpan(hit.page, hit.start, hit.length);
     if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {

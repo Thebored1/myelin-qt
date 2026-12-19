@@ -151,7 +151,13 @@ void load()
         && resolve(handle, a.PageCountObjects, "FPDFPage_CountObjects")
         && resolve(handle, a.PageGetObject, "FPDFPage_GetObject")
         && resolve(handle, a.PageObjGetType, "FPDFPageObj_GetType")
-        && resolve(handle, a.PageObjGetBounds, "FPDFPageObj_GetBounds");
+        && resolve(handle, a.PageObjGetBounds, "FPDFPageObj_GetBounds")
+        && resolve(handle, a.BitmapCreate, "FPDFBitmap_Create")
+        && resolve(handle, a.BitmapFillRect, "FPDFBitmap_FillRect")
+        && resolve(handle, a.BitmapGetBuffer, "FPDFBitmap_GetBuffer")
+        && resolve(handle, a.BitmapGetStride, "FPDFBitmap_GetStride")
+        && resolve(handle, a.BitmapDestroy, "FPDFBitmap_Destroy")
+        && resolve(handle, a.RenderPageBitmap, "FPDF_RenderPageBitmap");
     if (!ok) {
         closeLibrary(handle);
         return;

@@ -48,6 +48,24 @@ QByteArray SourceBlockRules::makeTextId(const QByteArray &docSha, int page,
     return QCryptographicHash::hash(canonical, QCryptographicHash::Sha256);
 }
 
+QByteArray SourceBlockRules::makeOcrId(const QByteArray &docSha, int page,
+                                       const QRectF &box, const QString &text,
+                                       quint32 version)
+{
+    QByteArray canonical = QByteArrayLiteral("myelin.block.ocr");
+    appendU32(canonical, version);
+    canonical.append(docSha);
+    appendU32(canonical, quint32(page));
+    appendI32(canonical, qRound(box.x() * 100.0));
+    appendI32(canonical, qRound(box.y() * 100.0));
+    appendI32(canonical, qRound(box.width() * 100.0));
+    appendI32(canonical, qRound(box.height() * 100.0));
+    const QByteArray normalized = normalizeForId(text).toUtf8();
+    appendU32(canonical, quint32(normalized.size()));
+    canonical.append(normalized);
+    return QCryptographicHash::hash(canonical, QCryptographicHash::Sha256);
+}
+
 QByteArray SourceBlockRules::makeVisualId(const QByteArray &docSha, int page,
                                           const QRectF &box, const QByteArray &fingerprint,
                                           quint32 version)
@@ -82,7 +100,7 @@ AnchorMigration migrateAnchorToBlocks(const Anchor &anchor, const QVector<Source
     }
     QVector<const SourceBlock *> blocks;
     for (const SourceBlock &block : activeBlocks) {
-        if (block.recipe == QLatin1String("text") && block.page == anchor.page
+        if (SourceBlockRules::isTextRecipe(block.recipe) && block.page == anchor.page
             && block.textStart < end && block.textEnd > start) {
             blocks.append(&block);
         }

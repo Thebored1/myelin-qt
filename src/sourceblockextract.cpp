@@ -2,10 +2,12 @@
 
 #include "paragraphsplit.h"
 #include "pdfiumlib.h"
+#include "ocr.h"
 
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QMutexLocker>
 #include <QPdfDocument>
 #include <QPdfSelection>
@@ -934,6 +936,89 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     }
     return out;
 }
+QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &docSha)
+{
+    QVector<SourceBlock> out;
+    QRectF pageRect(QPointF(0, 0), page.pageSize);
+    struct Ordered
+    {
+        SourceBlock block;
+        qreal top = 0;
+        qreal left = 0;
+    };
+    QVector<Ordered> ordered;
+    ordered.reserve(page.paragraphs.size() + page.visuals.size());
+    for (const OcrParagraph &para : page.paragraphs) {
+        if (para.text.trimmed().isEmpty()) continue;
+        SourceBlock block;
+        block.docSha256 = docSha;
+        block.recipe = QStringLiteral("ocr");
+        block.recipeVersion = SourceBlockRules::kOcrRecipeVersion;
+        block.page = page.page;
+        block.box = para.box.intersected(pageRect);
+        if (block.box.width() <= 0.01 || block.box.height() <= 0.01) {
+            block.box = QRectF(0, 0, qMax<qreal>(1, page.pageSize.width()),
+                               qMax<qreal>(1, page.pageSize.height()));
+        }
+        block.textStart = para.start;
+        block.textEnd = para.end;
+        block.text = para.text;
+        block.kind = para.kind.isEmpty() ? QStringLiteral("paragraph") : para.kind;
+        block.id = SourceBlockRules::makeOcrId(docSha, block.page, block.box, block.text,
+                                               block.recipeVersion);
+        ordered.append({block, block.box.top(), block.box.left()});
+    }
+    const QByteArray visualFingerprint = QCryptographicHash::hash(
+        QByteArrayLiteral("ocr-visual"), QCryptographicHash::Sha256);
+    for (const QRectF &raw : page.visuals) {
+        QRectF box = raw.intersected(pageRect);
+        if (box.width() < 4 || box.height() < 1) continue;
+        // Do not make a speech bubble out of a sliver.
+        if (box.width() * box.height() < pageRect.width() * pageRect.height() * 0.002) continue;
+        SourceBlock block;
+        block.docSha256 = docSha;
+        block.recipe = QStringLiteral("visual");
+        block.recipeVersion = SourceBlockRules::kVisualRecipeVersion;
+        block.page = page.page;
+        block.box = box;
+        block.textStart = -1;
+        block.textEnd = -1;
+        block.text.clear();
+        block.kind = QStringLiteral("figure");
+        block.visualFingerprint = visualFingerprint;
+        block.id = SourceBlockRules::makeVisualId(docSha, block.page, block.box,
+                                                  block.visualFingerprint, block.recipeVersion);
+        ordered.append({block, block.box.top(), block.box.left()});
+    }
+    std::sort(ordered.begin(), ordered.end(), [](const Ordered &a, const Ordered &b) {
+        if (qAbs(a.top - b.top) > 1.0) return a.top < b.top;
+        if (qAbs(a.left - b.left) > 1.0) return a.left < b.left;
+        return a.block.recipe < b.block.recipe;
+    });
+    out.reserve(ordered.size());
+    for (int i = 0; i < ordered.size(); ++i) {
+        SourceBlock block = ordered.at(i).block;
+        block.order = i;
+        out.append(block);
+    }
+    if (out.isEmpty() && pageRect.width() > 0 && pageRect.height() > 0) {
+        SourceBlock visual;
+        visual.docSha256 = docSha;
+        visual.recipe = QStringLiteral("visual");
+        visual.recipeVersion = SourceBlockRules::kVisualRecipeVersion;
+        visual.page = page.page;
+        visual.box = pageRect;
+        visual.textStart = -1;
+        visual.textEnd = -1;
+        visual.kind = QStringLiteral("figure");
+        visual.visualFingerprint = visualFingerprint;
+        visual.id = SourceBlockRules::makeVisualId(docSha, visual.page, visual.box,
+                                                   visual.visualFingerprint, visual.recipeVersion);
+        out.append(visual);
+    }
+    return out;
+}
+
 } // namespace
 
 QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText)
@@ -944,8 +1029,9 @@ QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText)
 QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
                                                     const QByteArray &docSha,
                                                     const std::function<void(int, int)> &progress,
-                                                    QString *error)
+                                                    QString *error, bool *ocrPending)
 {
+    if (ocrPending) *ocrPending = false;
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix == QLatin1String("pdf")) {
         // QtPdf is the authority for page text (anchors use its offsets);
@@ -970,8 +1056,23 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
             }
             if (progress) progress(page, pages);
             const QString text = document.getAllText(page).text();
-            QVector<SourceBlock> blocks = pdfPageBlocks(pdf, doc, page, text,
-                                                        document.pagePointSize(page), docSha);
+            const QSizeF pageSize = document.pagePointSize(page);
+            QVector<SourceBlock> blocks;
+            if (Ocr::needsOcr(text)) {
+                OcrPage ocr;
+                if (OcrCache::instance().page(docSha, page, &ocr) && ocr.valid()) {
+                    blocks = blocksFromOcrPage(ocr, docSha);
+                } else if (OcrCache::instance().checked(docSha, page)) {
+                    // OCR finished and found no text (diagram/noise/blank):
+                    // keep the page as its visual scan.
+                    blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
+                } else {
+                    if (ocrPending) *ocrPending = true;
+                    continue;
+                }
+            } else {
+                blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
+            }
             all += blocks;
         }
         if (doc) {
@@ -980,6 +1081,41 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
         }
         if (progress) progress(pages, pages);
         return all;
+    }
+
+    if (Ocr::isImagePath(path)) {
+        if (progress) progress(0, 1);
+        OcrPage ocr;
+        QVector<SourceBlock> blocks;
+        if (OcrCache::instance().page(docSha, 0, &ocr) && ocr.valid()) {
+            blocks = blocksFromOcrPage(ocr, docSha);
+        } else if (!OcrCache::instance().checked(docSha, 0)) {
+            if (ocrPending) *ocrPending = true;
+            return {};
+        } else {
+            QString ocrError;
+            QSize pixelSize;
+            const QImage image = Ocr::loadImage(path, &pixelSize, &ocrError);
+            if (!image.isNull()) {
+                SourceBlock visual;
+                visual.docSha256 = docSha;
+                visual.recipe = QStringLiteral("visual");
+                visual.recipeVersion = SourceBlockRules::kVisualRecipeVersion;
+                visual.page = 0;
+                visual.box = QRectF(QPointF(0, 0), QSizeF(image.width(), image.height()));
+                visual.textStart = -1;
+                visual.textEnd = -1;
+                visual.kind = QStringLiteral("figure");
+                visual.visualFingerprint = QCryptographicHash::hash(
+                    QByteArrayLiteral("image"), QCryptographicHash::Sha256);
+                visual.id = SourceBlockRules::makeVisualId(docSha, 0, visual.box,
+                                                           visual.visualFingerprint,
+                                                           visual.recipeVersion);
+                blocks.append(visual);
+            }
+        }
+        if (progress) progress(1, 1);
+        return blocks;
     }
 
     bool plain = false;

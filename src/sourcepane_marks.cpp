@@ -16,9 +16,11 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QButtonGroup>
@@ -501,6 +503,17 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
             return;
         }
         const int length = static_cast<int>(anchor.end - anchor.start);
+        if (applyOcrHighlights(anchor.page, static_cast<int>(anchor.start), length, color, false)) {
+            if (navigator) {
+                const OcrPage ocr = ocrPageFor(m_paths.at(documentIndex), anchor.page);
+                const QVector<QRectF> boxes = ocr.boxesForRange(
+                    static_cast<int>(anchor.start), static_cast<int>(anchor.end));
+                const QPointF location = boxes.isEmpty()
+                    ? QPointF() : boxes.first().topLeft() - QPointF(0, 40);
+                navigator->jump(anchor.page, location);
+            }
+            return;
+        }
         m_pdfView->setHighlight(anchor.page, static_cast<int>(anchor.start), length, color);
         const auto selection = m_pdfView->selectionAt(
             anchor.page, static_cast<int>(anchor.start), length);
@@ -509,6 +522,13 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
                 ? QPointF()
                 : selection->boundingRectangle().topLeft() - QPointF(0, 40);
             navigator->jump(anchor.page, location);
+        }
+    } else if (Ocr::isImagePath(m_paths.at(documentIndex))) {
+        if (placeable) {
+            applyOcrHighlights(0, static_cast<int>(anchor.start),
+                               static_cast<int>(anchor.end - anchor.start), color, false);
+        } else if (m_imageView) {
+            m_imageView->clearHighlights();
         }
     } else if (placeable) {
         QTextDocument *doc = textDocument();

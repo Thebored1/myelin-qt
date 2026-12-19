@@ -10,6 +10,7 @@
 #include <functional>
 
 #include "sourceblock.h"
+#include "homewidgets.h"
 #include "sourcelibrary.h"
 
 #include <atomic>
@@ -18,6 +19,7 @@
 class MarkdownEditor;
 struct Anchor;
 struct CanvasLink;
+struct CanvasWork;
 struct Note;
 class NoteStore;
 class DocumentStore;
@@ -28,6 +30,7 @@ class HistoryStore;
 class SourcePane;
 class PaperFetcher;
 class SearchIndex;
+class OcrIndex;
 class SearchPalette;
 class ParagraphIndex;
 struct ParagraphHit;
@@ -39,6 +42,7 @@ class QPoint;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QSplitter;
 class QTimer;
@@ -81,7 +85,7 @@ private slots:
     QWidget *buildFormatBar(QWidget *parent);
     void refreshFormatBar();
     void layoutFormatBar();
-    void openSearchResult(const QString &noteId, const QString &path, int page);
+    void openSearchResult(const QString &noteId, const QString &path, int page, const QString &query = {});
     void openParagraph(const ParagraphHit &hit);
     void openSearchForCursor();
     void previewParagraph(const ParagraphHit &hit);
@@ -135,6 +139,14 @@ private:
     void loadNoteIntoEditor(const QString &id);
     void loadPendingSources();
     void rebuildRecent();
+    void runHomeSearch();
+    void clearHomeSearch();
+    void rebuildHomeSearchList();
+    void openHomeSearchItem(QListWidgetItem *item);
+    void indexCanvasWork(const CanvasWork &canvas);
+    void requestOcrForPath(const QString &path);
+    void reindexPathOwners(const QString &path);
+    QString workTitle(const QString &id) const;
     // Home sidebar Sources library (mainwindow_library.cpp): rebuilt off the
     // GUI thread when the set of source uses changes; a source filters Home.
     void refreshSourceLibrary();
@@ -195,6 +207,7 @@ private:
     class QComboBox *m_styleBox = nullptr;
     QHash<QString, class QPushButton *> m_formatButtons;
     SearchIndex *m_index = nullptr;
+    OcrIndex *m_ocr = nullptr;
     ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
     class QStackedWidget *m_screens = nullptr;
@@ -245,6 +258,17 @@ private:
     class QPushButton *m_addSourceButton = nullptr;
     MarkdownEditor *m_body = nullptr;
     QLineEdit *m_search = nullptr;
+    HomeSearchList *m_homeSearchResults = nullptr;
+    QLabel *m_homeSearchStatus = nullptr;
+    QTimer *m_homeSearchTimer = nullptr;
+    quint64 m_homeFtsPending = 0;
+    quint64 m_homeSemPending = 0;
+    QString m_homeSearchQuery;
+    QVector<HomeSearch::Item> m_homeFtsItems;
+    QVector<HomeSearch::Item> m_homeSemItems;
+    QString m_homeSemanticStatus;
+    bool m_homeFtsReady = false;
+    bool m_homeSemReady = false;
     QListWidget *m_list = nullptr;
     QPushButton *m_newButton = nullptr;
     QPushButton *m_deleteButton = nullptr;

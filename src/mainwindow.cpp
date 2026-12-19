@@ -15,6 +15,8 @@
 #include "paragraphindex.h"
 #include "searchindex.h"
 #include "searchpalette.h"
+#include "ocrindex.h"
+#include "ocr.h"
 #include "markdownrenderer.h"
 #include "note.h"
 #include "notestore.h"
@@ -127,6 +129,9 @@ MainWindow::MainWindow(QWidget *parent)
     m_filterTimer = new QTimer(this);
     m_filterTimer->setSingleShot(true);
     m_filterTimer->setInterval(kFilterDelayMs);
+    m_homeSearchTimer = new QTimer(this);
+    m_homeSearchTimer->setSingleShot(true);
+    m_homeSearchTimer->setInterval(160);
     m_sourcePaneWidth = qBound(160, QSettings().value(QStringLiteral("ui/sourcePaneWidth"), 440).toInt(), 1200);
     m_useGpuModel = QSettings().value(QStringLiteral("model/device"), QStringLiteral("gpu")).toString()
         != QLatin1String("cpu");
@@ -148,6 +153,9 @@ MainWindow::MainWindow(QWidget *parent)
         m_paragraphs = new ParagraphIndex(QFileInfo(m_store->notesDirectory()).dir()
                                               .filePath(QStringLiteral("semantic.sqlite")),
                                           m_useGpuModel, this);
+    }
+    if (!qEnvironmentVariableIsSet("MYELIN_DISABLE_OCR")) {
+        m_ocr = new OcrIndex(this);
     }
 
     // One-time upgrade of older notes: numbered anchor links (anchor:N)
@@ -178,6 +186,7 @@ MainWindow::MainWindow(QWidget *parent)
             if (m_paragraphs) {
                 m_paragraphs->indexSource(note.id, path);
             }
+            requestOcrForPath(path);
         }
     }
     for (const SourceDocument &document : m_documents->documents()) {
@@ -185,6 +194,10 @@ MainWindow::MainWindow(QWidget *parent)
         if (m_paragraphs) {
             m_paragraphs->indexSource(document.id, document.path);
         }
+        requestOcrForPath(document.path);
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        indexCanvasWork(canvas);
     }
     m_currentSource = m_sources->currentIndex();
 
@@ -205,8 +218,18 @@ MainWindow::MainWindow(QWidget *parent)
 
 void MainWindow::connectSignals()
 {
-    connect(m_search, &QLineEdit::textChanged, this, [this] { m_filterTimer->start(); });
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_filterTimer->start();
+        if (text.trimmed().isEmpty()) {
+            clearHomeSearch();
+        } else if (m_homeSearchTimer) {
+            m_homeSearchTimer->start();
+        }
+    });
     connect(m_filterTimer, &QTimer::timeout, this, &MainWindow::applyWorkFilter);
+    if (m_homeSearchTimer) {
+        connect(m_homeSearchTimer, &QTimer::timeout, this, &MainWindow::runHomeSearch);
+    }
     connect(m_list, &QListWidget::currentRowChanged, this, [this] { onSelectionChanged(); });
     // Picking a note on Home opens it on the note screen.
     connect(m_list, &QListWidget::itemClicked, this, [this] {
@@ -273,6 +296,38 @@ void MainWindow::connectSignals()
     connect(m_index, &SearchIndex::sourceFinished, this, [this](const QString &path) {
         m_activity->finishJob(QStringLiteral("fts:") + path);
     });
+    if (m_ocr) {
+        connect(m_ocr, &OcrIndex::progress, this, [this](const QString &path, int page, int pages) {
+            m_activity->setJob(QStringLiteral("ocr:") + path,
+                               tr("OCR %1").arg(QFileInfo(path).fileName()), page, pages);
+        });
+        connect(m_ocr, &OcrIndex::pageReady, this,
+                [this](const QString &path, const QByteArray &sha, int page) {
+            OcrPage ocr;
+            if (!OcrCache::instance().page(sha, page, &ocr) || ocr.text.trimmed().isEmpty()) {
+                return;
+            }
+            for (const Note &note : m_store->notes()) {
+                if (note.documents.contains(path)) m_index->indexPage(note.id, path, page, ocr.text);
+            }
+            for (const SourceDocument &document : m_documents->documents()) {
+                if (document.path == path) m_index->indexPage(document.id, path, page, ocr.text);
+            }
+            for (const CanvasWork &canvas : m_canvases->canvases()) {
+                for (const CanvasObject &object : canvas.objects) {
+                    if (object.kind == QLatin1String("source") && object.sourcePath == path) {
+                        m_index->indexPage(canvas.id, path, page, ocr.text);
+                        break;
+                    }
+                }
+            }
+        });
+        connect(m_ocr, &OcrIndex::finished, this,
+                [this](const QString &path, const QByteArray &) {
+            m_activity->finishJob(QStringLiteral("ocr:") + path);
+            reindexPathOwners(path);
+        });
+    }
     if (m_paragraphs) {
         connect(m_paragraphs, &ParagraphIndex::statusChanged, this,
                 [this](ParagraphStatus status, const QString &message, int done, int total) {
@@ -329,17 +384,20 @@ void MainWindow::connectSignals()
     });
     addAction(filterAction);
 
+    if (m_homeSearchResults) {
+        connect(m_homeSearchResults, &QListWidget::itemClicked, this,
+                [this](QListWidgetItem *item) { openHomeSearchItem(item); });
+        connect(m_homeSearchResults, &QListWidget::itemActivated, this,
+                [this](QListWidgetItem *item) { openHomeSearchItem(item); });
+    }
     m_palette = new SearchPalette(m_index, m_paragraphs, this);
     m_palette->setPlacementWidget(m_body);
     m_palette->setTitleResolver([this](const QString &id) {
-        if (const Note *note = m_store->note(id)) return note->displayTitle();
-        if (const SourceDocument *document = m_documents->document(id)) {
-            return document->displayTitle();
-        }
-        return QString();
+        const QString title = workTitle(id);
+        return title;
     });
     connect(m_palette, &SearchPalette::activated, this, [this](const SearchIndex::Hit &hit) {
-        openSearchResult(hit.noteId, hit.path, hit.page);
+        openSearchResult(hit.noteId, hit.path, hit.page, m_palette->currentQuery());
     });
     connect(m_palette, &SearchPalette::paragraphActivated, this,
             [this](const ParagraphHit &hit) {

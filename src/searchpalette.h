@@ -38,6 +38,7 @@ public:
     bool citationMode() const { return m_citationMode; }
     void runQuery(const QString &text); // FTS only; public for the benchmark
     bool resultsPending() const { return m_pending != 0; }
+    QString currentQuery() const;
 
 signals:
     void activated(const SearchIndex::Hit &hit);

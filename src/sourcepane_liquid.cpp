@@ -13,9 +13,11 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QButtonGroup>
@@ -24,6 +26,7 @@
 #include <QFileDialog>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QIcon>
 #include <QInputDialog>
 #include <QLabel>
@@ -85,8 +88,9 @@ void SourcePane::setLiquidMode(bool enabled)
     }
     // Each source remembers its own reading mode.
     storeLiquidFor(m_paths.at(m_index), enabled);
-    const bool isPdf = QFileInfo(m_paths.at(m_index)).suffix().compare(
-                           QStringLiteral("pdf"), Qt::CaseInsensitive) == 0;
+    const QString suffix = QFileInfo(m_paths.at(m_index)).suffix().toLower();
+    const bool isPdf = suffix == QStringLiteral("pdf");
+    const bool isImage = Ocr::isImagePath(m_paths.at(m_index));
     if (enabled) {
         // Keep the reading place: what is at the top of the original view
         // is at the top of the liquid column.
@@ -121,7 +125,7 @@ void SourcePane::setLiquidMode(bool enabled)
                 if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
                     navigator->jump(position.page, QPointF(0, position.y));
                 }
-            } else if (!isPdf && !m_liquidView->blocks().isEmpty()) {
+            } else if (!isPdf && !isImage && !m_liquidView->blocks().isEmpty()) {
                 // Text sources: the top block's first character.
                 for (const SourceBlock &block : m_liquidView->blocks()) {
                     if (block.box.top() >= position.y && block.textStart >= 0) {
@@ -141,10 +145,7 @@ void SourcePane::setLiquidMode(bool enabled)
             }
         }
         showOriginalView();
-        if (m_pdfTools) {
-            m_pdfTools->setVisible(QFileInfo(m_paths.at(m_index)).suffix().compare(
-                                       QStringLiteral("pdf"), Qt::CaseInsensitive) == 0);
-        }
+        if (m_pdfTools) m_pdfTools->setVisible(isPdf);
     }
 }
 
@@ -228,7 +229,7 @@ void SourcePane::applyLiquidTarget(bool scroll)
         const SourceBlock &block = m_currentBlocks.at(m_blockIndexById.value(t.blockId));
         const int start = qBound(0, t.blockStart, int(block.text.size()));
         const int end = qBound(start, t.blockEnd, int(block.text.size()));
-        if (block.recipe == QLatin1String("text") && end > start
+        if (SourceBlockRules::isTextRecipe(block.recipe) && end > start
             && QStringView(block.text).mid(start, end - start) == t.quote) {
             marks.append({block.id, start, end, t.color});
         }
@@ -271,7 +272,7 @@ void SourcePane::onBlocksReady(const QString &path, const QByteArray &docSha,
     for (int i = 0; i < m_currentBlocks.size(); ++i) {
         const SourceBlock &block = m_currentBlocks.at(i);
         m_blockIndexById.insert(block.id, i);
-        if (block.recipe == QLatin1String("text") && block.textStart >= 0) {
+        if (SourceBlockRules::isTextRecipe(block.recipe) && block.textStart >= 0) {
             m_blocksByPage[block.page].append(i);
         }
     }
@@ -385,7 +386,7 @@ void SourcePane::refreshLiquidMarks()
             const int start = qBound(0, int(anchor.blockStart), int(block.text.size()));
             const int end = qBound(start, int(anchor.blockEnd), int(block.text.size()));
             // The block span counts only if it still holds the quote.
-            if (block.recipe == QLatin1String("text") && end > start
+            if (SourceBlockRules::isTextRecipe(block.recipe) && end > start
                 && QStringView(block.text).mid(start, end - start) == anchor.text) {
                 marks.append({block.id, start, end, color});
                 continue;
@@ -396,7 +397,7 @@ void SourcePane::refreshLiquidMarks()
         bool placed = false;
         for (int index : m_blocksByPage.value(anchor.page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
-            if (block.recipe != QLatin1String("text") || int(anchor.start) < block.textStart
+            if (!SourceBlockRules::isTextRecipe(block.recipe) || int(anchor.start) < block.textStart
                 || int(anchor.end) > block.textEnd) {
                 continue;
             }
@@ -469,6 +470,76 @@ void SourcePane::pinLiquidSelection()
     emit quotesPinned(anchors);
 }
 
+
+void SourcePane::refreshOcrSource(const QString &path)
+{
+    if (path.isEmpty() || m_index < 0 || m_index >= m_paths.size()
+        || m_paths.at(m_index) != path) {
+        return;
+    }
+    m_pageTexts.clear();
+    if (m_blockPath == path && !m_blockDocSha.isEmpty()) {
+        m_blockRequestedPath.clear();
+        m_blockIndex->request(path, m_blockDocSha);
+        if (m_liquidMode) m_liquidView->setPlaceholder(tr("Reflowing OCR text…"));
+    } else {
+        prefetchBlocksForCurrent();
+    }
+    if (!m_findQuery.isEmpty() && m_findHits.isEmpty()) {
+        find(m_findQuery, 0);
+    }
+}
+
+bool SourcePane::showSearchHit(const QString &path, int page, const QString &query,
+                               int start, int end)
+{
+    const int index = m_paths.indexOf(path);
+    if (index < 0) return false;
+    select(index);
+    const bool isPdf = QFileInfo(path).suffix().compare(QStringLiteral("pdf"),
+                                                       Qt::CaseInsensitive) == 0;
+    const bool isImage = Ocr::isImagePath(path);
+    if (start >= 0 && end > start) {
+        return showParagraph(path, page, start, end);
+    }
+    if (isImage) page = 0;
+    QString text;
+    if (isPdf) {
+        text = pageTextFor(path, page);
+    } else if (isImage) {
+        text = imageOcrText(path);
+    } else {
+        text = loadedText();
+        page = 0;
+    }
+    if (!query.trimmed().isEmpty() && !text.isEmpty()) {
+        const QString trimmed = query.trimmed();
+        qsizetype at = text.indexOf(trimmed, 0, Qt::CaseInsensitive);
+        qsizetype matchLength = trimmed.size();
+        if (at < 0) {
+            const QStringList words = trimmed.split(QRegularExpression(QStringLiteral("\\s+")),
+                                                    Qt::SkipEmptyParts);
+            for (const QString &word : words) {
+                if (word.size() < 2) continue;
+                at = text.indexOf(word, 0, Qt::CaseInsensitive);
+                if (at >= 0) {
+                    matchLength = word.size();
+                    break;
+                }
+            }
+        }
+        if (at >= 0) return showParagraph(path, page, int(at), int(at + matchLength));
+    }
+    // No exact term on this page (FTS prefix/snippet can differ): still take
+    // the reader to the page.
+    if (isPdf) jumpToPage(page);
+    else if (isImage) {
+        m_imageView->clearHighlights();
+        m_pdfView->clearHighlight();
+    }
+    return true;
+}
+
 bool SourcePane::showParagraph(const QString &path, int page, int start, int end)
 {
     const int index = m_paths.indexOf(path);
@@ -506,21 +577,39 @@ bool SourcePane::showParagraph(const QString &path, int page, int start, int end
     const int length = qMax(0, end - start);
     QColor color = Theme::Violet;
     color.setAlpha(110);
-    if (QFileInfo(path).suffix().toLower() == QStringLiteral("pdf")) {
+    const bool isPdf = QFileInfo(path).suffix().compare(QStringLiteral("pdf"),
+                                                       Qt::CaseInsensitive) == 0;
+    if (isPdf) {
         if (length <= 0) {
             return false;
         }
-        m_pdfView->setHighlight(page, start, length, color, true);
-        m_paragraphHighlightActive = true;
-        // Real selection, not just a painted overlay: after the jump the
-        // quote can be copied or pinned from the PDF's context menu.
-        m_pdfView->selectSpan(page, start, length);
-        if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
-            const auto selection = m_pdfView->selectionAt(page, start, length);
-            const QPointF location = !selection || selection->boundingRectangle().isEmpty()
-                ? QPointF()
-                : selection->boundingRectangle().topLeft() - QPointF(0, 40);
-            navigator->jump(page, location);
+        if (applyOcrHighlights(page, start, length, color, true)) {
+            m_paragraphHighlightActive = true;
+            if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+                const OcrPage ocr = ocrPageFor(path, page);
+                const QVector<QRectF> boxes = ocr.boxesForRange(start, start + length);
+                const QPointF location = boxes.isEmpty()
+                    ? QPointF()
+                    : boxes.first().topLeft() - QPointF(0, 40);
+                navigator->jump(page, location);
+            }
+        } else {
+            m_pdfView->setHighlight(page, start, length, color, true);
+            m_paragraphHighlightActive = true;
+            // Real selection, not just a painted overlay: after the jump the
+            // quote can be copied or pinned from the PDF's context menu.
+            m_pdfView->selectSpan(page, start, length);
+            if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+                const auto selection = m_pdfView->selectionAt(page, start, length);
+                const QPointF location = !selection || selection->boundingRectangle().isEmpty()
+                    ? QPointF()
+                    : selection->boundingRectangle().topLeft() - QPointF(0, 40);
+                navigator->jump(page, location);
+            }
+        }
+    } else if (Ocr::isImagePath(path)) {
+        if (length > 0 && applyOcrHighlights(0, start, length, color, true)) {
+            m_paragraphHighlightActive = true;
         }
     } else {
         // Text sources are not indexed semantically yet; keep the fallback
@@ -574,7 +663,7 @@ Anchor SourcePane::anchorForSpan(const QString &path, int page, int start, int e
         if (!m_pdfDocument || page < 0 || page >= m_pdfDocument->pageCount()) {
             return {};
         }
-        pageText = m_pdfDocument->getAllText(page).text();
+        pageText = pageTextFor(path, page);
     } else {
         pageText = loadedText();
         page = 0;
@@ -601,6 +690,7 @@ void SourcePane::clearParagraphHighlight()
     m_paragraphHighlightActive = false;
     m_pdfView->clearSelection();
     m_pdfView->clearHighlight();
+    if (m_imageView) m_imageView->clearHighlights();
     m_pdfQuote.clear();
     if (m_liquidView->hasTransientHighlight()) {
         m_liquidView->clearAnchorHighlight();

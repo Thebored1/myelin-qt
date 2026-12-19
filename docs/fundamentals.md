@@ -122,6 +122,11 @@ behavioral round-trips.
   actual bytes without trusting metadata caches; verification failure is
   surfaced in the UI and blocks publication. Persisted models carry explicit
   schema versions with pure migrations and golden old-version fixtures.
+- OCR text is derived data, never source identity: it is cached in
+  `AppDataLocation/ocr.sqlite` keyed by source SHA-256 + page + OCR recipe
+  (engine/lang/DPI) and is used for search, annotation and Liquid on pages
+  without a usable native text layer. Figures/tables/equations remain visual
+  crops, and OCR runs on a low-priority background worker off the GUI path.
 
 
 ---

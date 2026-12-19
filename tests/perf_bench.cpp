@@ -34,6 +34,7 @@
 #include <QFile>
 #include <QLineF>
 #include <QListWidget>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
@@ -463,6 +464,27 @@ int main(int argc, char **argv)
 
     // 2. Full window render (theme / painting cost).
     results.append({"full window render", medianMs(30, [&] { window.grab(); }), 6});
+
+    // Home's global search field: typing only arms the debounced filter and
+    // media searches; the GUI step must stay tiny (queries run off-thread).
+    {
+        QLineEdit *homeSearch = nullptr;
+        for (QLineEdit *line : window.findChildren<QLineEdit *>()) {
+            if (line->placeholderText() == QStringLiteral("Search all media…")) {
+                homeSearch = line;
+                break;
+            }
+        }
+        if (!homeSearch) {
+            std::fprintf(stderr, "perf-bench: Home global search field missing\n");
+            return 2;
+        }
+        int toggle = 0;
+        results.append({"Home search keystroke, GUI cost", medianMs(30, [&] {
+            homeSearch->setText((++toggle % 2) ? QStringLiteral("quick") : QStringLiteral("quick b"));
+            homeSearch->clear();
+        }), 2});
+    }
 
     // Home's custom-painted table: virtualised, so painting 1000 rows must
     // only touch the visible rows.

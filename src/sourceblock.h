@@ -21,7 +21,7 @@ struct SourceBlock
 {
     QByteArray id;          // 32-byte SHA-256
     QByteArray docSha256;
-    QString recipe;         // "text" | "visual"
+    QString recipe;         // "text" | "ocr" | "visual"
     quint32 recipeVersion = 1;
     int page = 0;
     QRectF box;             // PDF points; drawing/layout only
@@ -49,10 +49,18 @@ namespace SourceBlockRules {
 
 constexpr quint32 kTextRecipeVersion = 12;
 constexpr quint32 kVisualRecipeVersion = 7;
+constexpr quint32 kOcrRecipeVersion = 1;
+
+inline bool isTextRecipe(const QString &recipe)
+{
+    return recipe == QLatin1String("text") || recipe == QLatin1String("ocr");
+}
 
 QString normalizeForId(const QString &text);
 QByteArray makeTextId(const QByteArray &docSha, int page, const QRectF &box,
                       const QString &text, quint32 version);
+QByteArray makeOcrId(const QByteArray &docSha, int page, const QRectF &box,
+                     const QString &text, quint32 version);
 QByteArray makeVisualId(const QByteArray &docSha, int page, const QRectF &box,
                         const QByteArray &fingerprint, quint32 version);
 
@@ -101,7 +109,8 @@ public:
                 const QVector<SourceBlock> &blocks, QString *error = nullptr);
     // Both recipes in one transaction (the normal ingest path).
     bool ingestAll(const QByteArray &docSha, const QVector<SourceBlock> &blocks,
-                   const QVector<QPair<QString, quint32>> &versions, QString *error = nullptr);
+                   const QVector<QPair<QString, quint32>> &versions, QString *error = nullptr,
+                   bool ocrPending = false);
     bool hasActive(const QByteArray &docSha, const QString &recipe) const;
     // Active versions equal the current recipes and blocks exist.
     bool isCurrent(const QByteArray &docSha) const;
@@ -143,7 +152,7 @@ public:
     // there and never touches the GUI.
     static QVector<SourceBlock> extract(const QString &path, const QByteArray &docSha,
                                         const std::function<void(int, int)> &progress,
-                                        QString *error);
+                                        QString *error, bool *ocrPending = nullptr);
     // The text of a non-PDF source exactly as the source view shows it:
     // HTML for .html/.epub (plain=false), CRLF-normalised text otherwise.
     // Null when unreadable. Views, blocks and anchors all use this.

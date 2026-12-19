@@ -14,6 +14,24 @@ has a 480 px minimum width so the picker always fits inside it.
 There is no cloud call, no chatbot, no generated summary and no reranker in
 the loop: query in, up to ten source paragraphs out.
 
+## OCR and global Home search
+
+Scanned PDF pages and standalone images are OCR'd natively with Tesseract
+(direct C++ link, no Python) by the low-priority `OcrIndex` worker; results are
+cached in `ocr.sqlite` keyed by source SHA-256 + page + OCR recipe (engine
+version, language, DPI). Pages with a usable native text layer are never
+OCR'd; diagrams/tables/equations are kept as visual crops rather than forced
+through prose recognition. OCR blocks use their own content-addressed recipe
+and feed the same Liquid, FTS and paragraph-embedding paths as native text.
+
+The Home search field searches all imported/created media (notes, canvases,
+standalone documents, attached sources, scanned PDF pages and images). FTS5
+hits appear immediately; the local paragraph model adds fuzzy meaning matches
+across the whole library. Activating a page hit opens the source and marks
+the matching term (OCR word boxes on scanned pages/images, QtPdf selection on
+native pages). OCR indexing is progressive: pages are inserted into FTS as
+they finish.
+
 ## What runs
 
 One local model, served by `llama-server` on `127.0.0.1`:

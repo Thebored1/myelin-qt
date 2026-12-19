@@ -28,9 +28,19 @@ public:
     // Follow a verified note-anchor evidence link: select and highlight the
     // exact resolved span in the real Source surface.
     void showEvidenceAnchor(const Anchor &anchor);
+    // Global/Home search result: open the source and mark the matching term
+    // or semantic paragraph span.
+    void showSearchHit(const QString &path, int page, const QString &query,
+                       int start = -1, int end = -1);
 
 private:
     QString m_path;
     SourcePane *m_sourcePane = nullptr;
     std::optional<Anchor> m_pendingAnchor;
+    QString m_pendingSearchPath;
+    QString m_pendingSearchQuery;
+    int m_pendingSearchPage = 0;
+    int m_pendingSearchStart = -1;
+    int m_pendingSearchEnd = -1;
+    bool m_hasPendingSearch = false;
 };

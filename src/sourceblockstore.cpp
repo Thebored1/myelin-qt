@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS documents(
     doc_sha TEXT PRIMARY KEY,
     page_count INTEGER NOT NULL,
     text_recipe_version INTEGER NOT NULL DEFAULT 1,
-    visual_recipe_version INTEGER NOT NULL DEFAULT 1);
+    visual_recipe_version INTEGER NOT NULL DEFAULT 1,
+    ocr_recipe_version INTEGER NOT NULL DEFAULT 0,
+    ocr_pending INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS blocks(
     block_id BLOB PRIMARY KEY,
     doc_sha TEXT NOT NULL,
@@ -81,6 +83,10 @@ bool SourceBlockStore::open(QString *error)
     }
     // Added after the first release of the store; fails harmlessly if present.
     sqlite3_exec(m_db, "ALTER TABLE blocks ADD COLUMN display_spaces BLOB", nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE documents ADD COLUMN ocr_recipe_version INTEGER NOT NULL DEFAULT 0",
+                 nullptr, nullptr, nullptr);
+    sqlite3_exec(m_db, "ALTER TABLE documents ADD COLUMN ocr_pending INTEGER NOT NULL DEFAULT 0",
+                 nullptr, nullptr, nullptr);
     return true;
 }
 
@@ -145,7 +151,8 @@ bool insertBlocks(sqlite3 *db, const QByteArray &docSha, const QString &recipe, 
 bool setVersion(sqlite3 *db, const QByteArray &docSha, const QString &recipe, quint32 version)
 {
     const char *column = recipe == QLatin1String("visual") ? "visual_recipe_version"
-                                                           : "text_recipe_version";
+                       : recipe == QLatin1String("ocr") ? "ocr_recipe_version"
+                                                        : "text_recipe_version";
     const QByteArray update = QByteArrayLiteral("UPDATE documents SET ") + column
         + QByteArrayLiteral(" = ?1 WHERE doc_sha = ?2");
     sqlite3_stmt *stmt = nullptr;
@@ -171,7 +178,7 @@ bool SourceBlockStore::ingest(const QByteArray &docSha, const QString &recipe,
 
 bool SourceBlockStore::ingestAll(const QByteArray &docSha, const QVector<SourceBlock> &blocks,
                                  const QVector<QPair<QString, quint32>> &versions,
-                                 QString *error)
+                                 QString *error, bool ocrPending)
 {
     if (!m_db) return false;
     // One transaction: the new blocks and the version flip that makes them
@@ -185,6 +192,17 @@ bool SourceBlockStore::ingestAll(const QByteArray &docSha, const QVector<SourceB
     for (const auto &[recipe, version] : versions) {
         ok = ok && insertBlocks(m_db, docSha, recipe, version, blocks)
             && setVersion(m_db, docSha, recipe, version);
+    }
+    if (ok) {
+        sqlite3_stmt *pending = nullptr;
+        if (sqlite3_prepare_v2(m_db,
+                "UPDATE documents SET ocr_pending = ?1 WHERE doc_sha = ?2", -1,
+                &pending, nullptr) == SQLITE_OK && pending) {
+            sqlite3_bind_int(pending, 1, ocrPending ? 1 : 0);
+            bindSha(pending, 2, docSha);
+            ok = sqlite3_step(pending) == SQLITE_DONE;
+            sqlite3_finalize(pending);
+        }
     }
     if (!ok || sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
         if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
@@ -200,7 +218,8 @@ quint32 documentVersion(sqlite3 *db, const QByteArray &docSha, const QString &re
 {
     if (!db) return 0;
     const char *column = recipe == QLatin1String("visual") ? "visual_recipe_version"
-                                                           : "text_recipe_version";
+                       : recipe == QLatin1String("ocr") ? "ocr_recipe_version"
+                                                        : "text_recipe_version";
     const QByteArray sql = QByteArrayLiteral("SELECT ") + column
         + QByteArrayLiteral(" FROM documents WHERE doc_sha = ?1");
     sqlite3_stmt *stmt = nullptr;
@@ -271,12 +290,27 @@ bool SourceBlockStore::hasActive(const QByteArray &docSha, const QString &recipe
 bool SourceBlockStore::isCurrent(const QByteArray &docSha) const
 {
     if (!m_db) return false;
+    {
+        sqlite3_stmt *stmt = nullptr;
+        sqlite3_prepare_v2(m_db, "SELECT ocr_pending FROM documents WHERE doc_sha = ?1",
+                           -1, &stmt, nullptr);
+        bool pending = false;
+        if (stmt) {
+            bindSha(stmt, 1, docSha);
+            if (sqlite3_step(stmt) == SQLITE_ROW) pending = sqlite3_column_int(stmt, 0) != 0;
+            sqlite3_finalize(stmt);
+        }
+        if (pending) return false;
+    }
     if (documentVersion(m_db, docSha, QStringLiteral("text")) != SourceBlockRules::kTextRecipeVersion
         || documentVersion(m_db, docSha, QStringLiteral("visual"))
                != SourceBlockRules::kVisualRecipeVersion) {
         return false;
     }
-    return hasActive(docSha, QStringLiteral("text")) || hasActive(docSha, QStringLiteral("visual"));
+    const quint32 ocr = documentVersion(m_db, docSha, QStringLiteral("ocr"));
+    if (ocr != 0 && ocr != SourceBlockRules::kOcrRecipeVersion) return false;
+    return hasActive(docSha, QStringLiteral("text")) || hasActive(docSha, QStringLiteral("visual"))
+        || hasActive(docSha, QStringLiteral("ocr"));
 }
 
 QVector<SourceBlock> SourceBlockStore::activeAll(const QByteArray &docSha) const
@@ -285,15 +319,18 @@ QVector<SourceBlock> SourceBlockStore::activeAll(const QByteArray &docSha) const
     if (!m_db) return blocks;
     const quint32 text = documentVersion(m_db, docSha, QStringLiteral("text"));
     const quint32 visual = documentVersion(m_db, docSha, QStringLiteral("visual"));
+    const quint32 ocr = documentVersion(m_db, docSha, QStringLiteral("ocr"));
     const QByteArray sql = QByteArrayLiteral("SELECT ") + kSelectColumns
         + QByteArrayLiteral(" FROM blocks WHERE doc_sha=?1 AND ((recipe='text' AND recipe_version=?2)"
-                            " OR (recipe='visual' AND recipe_version=?3)) ORDER BY page, order_index");
+                            " OR (recipe='visual' AND recipe_version=?3)"
+                            " OR (recipe='ocr' AND recipe_version=?4)) ORDER BY page, order_index");
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr);
     if (!stmt) return blocks;
     bindSha(stmt, 1, docSha);
     sqlite3_bind_int(stmt, 2, int(text));
     sqlite3_bind_int(stmt, 3, int(visual));
+    sqlite3_bind_int(stmt, 4, int(ocr));
     while (sqlite3_step(stmt) == SQLITE_ROW) blocks.append(readBlock(stmt));
     sqlite3_finalize(stmt);
     return blocks;
@@ -351,7 +388,8 @@ QVector<QByteArray> SourceBlockStore::activeIds(const QByteArray &docSha) const
     sqlite3_prepare_v2(m_db,
         "SELECT b.block_id FROM blocks b JOIN documents d ON d.doc_sha = b.doc_sha "
         "WHERE b.doc_sha = ?1 AND ((b.recipe = 'text' AND b.recipe_version = d.text_recipe_version)"
-        " OR (b.recipe = 'visual' AND b.recipe_version = d.visual_recipe_version))",
+        " OR (b.recipe = 'visual' AND b.recipe_version = d.visual_recipe_version)"
+        " OR (b.recipe = 'ocr' AND b.recipe_version = d.ocr_recipe_version))",
         -1, &stmt, nullptr);
     if (!stmt) return ids;
     bindSha(stmt, 1, docSha);
@@ -460,7 +498,8 @@ int SourceBlockStore::pruneSuperseded(const QSet<QByteArray> &referenced, QStrin
             "DELETE FROM blocks WHERE block_id NOT IN (SELECT id FROM keep_blocks)"
             " AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.doc_sha = blocks.doc_sha"
             " AND ((blocks.recipe = 'text' AND blocks.recipe_version = d.text_recipe_version)"
-            " OR (blocks.recipe = 'visual' AND blocks.recipe_version = d.visual_recipe_version)))",
+            " OR (blocks.recipe = 'visual' AND blocks.recipe_version = d.visual_recipe_version)"
+            " OR (blocks.recipe = 'ocr' AND blocks.recipe_version = d.ocr_recipe_version)))",
             nullptr, nullptr, nullptr) != SQLITE_OK) {
         return fail();
     }

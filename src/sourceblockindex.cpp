@@ -2,6 +2,7 @@
 
 #include "anchor.h"
 #include "sourcemark.h"
+#include "ocr.h"
 
 #include <QDebug>
 #include <QElapsedTimer>
@@ -46,16 +47,28 @@ public:
                 emit owner->progress(path, page, pages);
             }, Qt::QueuedConnection);
         };
-        const QVector<SourceBlock> blocks = SourceBlockExtractor::extract(path, docSha, progress, &error);
+        bool ocrPending = false;
+        const QVector<SourceBlock> blocks = SourceBlockExtractor::extract(
+            path, docSha, progress, &error, &ocrPending);
         if (m_stop.load()) return;
         if (blocks.isEmpty()) {
+            if (ocrPending) {
+                m_store.ingestAll(docSha, {},
+                                  {{QStringLiteral("text"), SourceBlockRules::kTextRecipeVersion},
+                                   {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion},
+                                   {QStringLiteral("ocr"), SourceBlockRules::kOcrRecipeVersion}},
+                                  &error, true);
+                fail(path, QObject::tr("Waiting for OCR…"));
+                return;
+            }
             fail(path, error.isEmpty() ? QObject::tr("No reflowable text found.") : error);
             return;
         }
         if (!m_store.ingestAll(docSha, blocks,
                                {{QStringLiteral("text"), SourceBlockRules::kTextRecipeVersion},
-                                {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion}},
-                               &error)) {
+                                {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion},
+                                {QStringLiteral("ocr"), SourceBlockRules::kOcrRecipeVersion}},
+                               &error, ocrPending)) {
             fail(path, error);
             return;
         }
@@ -101,6 +114,10 @@ public:
         } else if (removedBlocks > 0) {
             SourceBlockStore::compact(m_store.handle());
             qInfo("source blocks: pruned %d orphan blocks", removedBlocks);
+        }
+        int removedOcr = 0;
+        if (OcrCache::instance().pruneDocumentsExcept(keep, &removedOcr) && removedOcr > 0) {
+            qInfo("ocr cache: pruned %d orphan rows", removedOcr);
         }
         SourceMarkStore marks(markDatabasePath);
         if (!markDatabasePath.isEmpty() && marks.open(&error)) {

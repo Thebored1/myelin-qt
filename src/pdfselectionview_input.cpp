@@ -41,7 +41,7 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
         // clicking anywhere else in the page removes it. The double-click
         // selection that precedes a triple-click stays until the triple is
         // handled below.
-        const bool wasTransient = m_highlightTransient;
+        const bool wasTransient = m_highlightTransient || m_ocrHighlightTransient;
         if (wasTransient) {
             clearHighlight();
         }
@@ -406,7 +406,7 @@ void PdfSelectionView::mouseReleaseEvent(QMouseEvent *event)
     if ((event->position() - m_press).manhattanLength() < 3) {
         if (!m_pressedInsideSpan) {
             clearSelection();
-            if (m_highlightTransient) {
+            if (m_highlightTransient || m_ocrHighlightTransient) {
                 clearHighlight();
             }
         }

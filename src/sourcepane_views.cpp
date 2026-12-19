@@ -13,6 +13,7 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
@@ -208,6 +209,11 @@ QTextDocument *SourcePane::textDocument() const
 
 QString SourcePane::loadedText()
 {
+    if (m_imageShown && m_index >= 0 && m_index < m_paths.size()) {
+        return m_imageView && !m_imageView->image().isNull()
+            ? imageOcrText(m_paths.at(m_index))
+            : QString();
+    }
     if (!m_textSourceValid) {
         m_textSource = m_plainShown ? m_textSource : mTextView->toPlainText();
         m_textSourceValid = true;
@@ -231,6 +237,14 @@ void SourcePane::clearView()
     mTextView->clear();
     m_plainView->clear();
     m_plainShown = false;
+    m_imageShown = false;
+    if (m_imageView) {
+        m_imageView->clear();
+        m_imageView->clearHighlights();
+    }
+    if (m_liquidView) m_liquidView->setImage(QImage());
+    m_imageLoadedPath.clear();
+    m_imageLoadedStamp.clear();
     m_textSource.clear();
     m_textSourceValid = false;
     m_plainTextCache.clear();
@@ -350,7 +364,7 @@ void SourcePane::addDocument()
         this,
         tr("Add source document"),
         QString(),
-        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md);;All files (*)"));
+        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;All files (*)"));
     if (!path.isEmpty()) {
         addDocumentPath(path);
     }
@@ -456,8 +470,57 @@ QString SourcePane::pageTextFor(const QString &path, int page)
         return {};
     }
     const QString text = entry->document->getAllText(page).text();
+    if (Ocr::needsOcr(text)) {
+        OcrPage ocr = ocrPageFor(path, page);
+        if (ocr.valid() && !ocr.text.isEmpty()) {
+            entry->pageTexts.insert(page, ocr.text);
+            return ocr.text;
+        }
+        // A scanned page before OCR has finished: do not cache the empty
+        // native text so the OCR result can appear later.
+        return text;
+    }
     entry->pageTexts.insert(page, text);
     return text;
+}
+
+OcrPage SourcePane::ocrPageFor(const QString &path, int page)
+{
+    if (path.isEmpty() || page < 0) return {};
+    const QByteArray sha = AnchorResolver::cachedFileSha256(path);
+    if (sha.size() != 32) return {};
+    const QString key = QString::fromLatin1(sha.toHex()) + QLatin1Char(':')
+        + QString::number(page) + QLatin1Char(':') + Ocr::recipe();
+    const auto cached = m_ocrPageCache.constFind(key);
+    if (cached != m_ocrPageCache.cend()) return cached.value();
+    OcrPage loaded;
+    if (OcrCache::instance().page(sha, page, &loaded) && loaded.valid()) {
+        m_ocrPageCache.insert(key, loaded);
+        return loaded;
+    }
+    return {};
+}
+
+QString SourcePane::imageOcrText(const QString &path)
+{
+    return ocrPageFor(path, 0).text;
+}
+
+bool SourcePane::applyOcrHighlights(int page, int start, int length, const QColor &color,
+                                    bool transient)
+{
+    if (length <= 0 || m_index < 0 || m_index >= m_paths.size()) return false;
+    const QString path = m_paths.at(m_index);
+    const OcrPage ocr = ocrPageFor(path, page);
+    if (!ocr.valid()) return false;
+    const QVector<QRectF> boxes = ocr.boxesForRange(start, start + length);
+    if (boxes.isEmpty()) return false;
+    if (m_imageShown && page == 0) {
+        m_imageView->setHighlights(boxes, color);
+    } else {
+        m_pdfView->setOcrHighlight(page, boxes, color, transient);
+    }
+    return true;
 }
 
 void SourcePane::select(int index)
@@ -496,6 +559,8 @@ void SourcePane::select(int index)
     if (m_cropButton) m_cropButton->setEnabled(false);
     if (m_saveRegionButton) m_saveRegionButton->setEnabled(false);
     if (suffix == QStringLiteral("pdf")) {
+        m_imageShown = false;
+        m_liquidView->setImage(QImage());
         m_pdfDocument = pdfDocumentFor(path, stamp);
         if (m_pdfView->document() != m_pdfDocument) {
             m_pdfView->setDocument(m_pdfDocument);
@@ -520,8 +585,40 @@ void SourcePane::select(int index)
         m_pdfTools->setVisible(!m_liquidMode);
         updatePageLabel();
         updateMarkButtons();
+    } else if (Ocr::isImagePath(path)) {
+        m_pdfDocument = nullptr;
+        m_liquidView->setPdfDocument(nullptr);
+        m_liquidView->setSourcePath(QString());
+        m_pdfTools->hide();
+        updateNavigator();
+        updateMarkButtons();
+        m_pdfView->setDocumentSha({});
+        m_pdfView->setAnnotations({});
+        m_pdfView->clearHighlight();
+        m_markSha = shaFor(path);
+        const bool reload = changed || !sameDocument || m_imageLoadedPath != path
+            || m_imageLoadedStamp != stamp || m_imageView->image().isNull();
+        if (reload) {
+            QString imageError;
+            const QImage image = Ocr::loadImage(path, nullptr, &imageError);
+            m_imageView->setImage(image);
+            if (image.isNull()) {
+                m_imageView->setMessage(imageError.isEmpty()
+                    ? tr("The image could not be read.") : imageError);
+            }
+            m_liquidView->setImage(image);
+            m_imageLoadedPath = path;
+            m_imageLoadedStamp = stamp;
+        } else {
+            m_liquidView->setImage(m_imageView->image());
+        }
+        m_imageShown = true;
+        m_plainShown = false;
+        m_stack->setCurrentWidget(m_imageView);
     } else {
-        // Previous PDF must not leak into a text source's liquid crops.
+        // Previous PDF/image must not leak into a text source's liquid crops.
+        m_imageShown = false;
+        m_liquidView->setImage(QImage());
         m_liquidView->setPdfDocument(nullptr);
         m_liquidView->setSourcePath(QString());
         m_pdfDocument = nullptr;
@@ -682,8 +779,9 @@ ResolveResult SourcePane::resolveLoaded(const Anchor &anchor, const QByteArray &
         && anchor.page < m_pdfDocument->pageCount()) {
         const QString path = m_index >= 0 && m_index < m_paths.size()
             ? m_paths.at(m_index) : QString();
-        const QString text = !m_pageTexts.isEmpty() && anchor.page < m_pageTexts.size()
+        QString text = !m_pageTexts.isEmpty() && anchor.page < m_pageTexts.size()
             ? m_pageTexts.at(anchor.page) : pageTextFor(path, anchor.page);
+        if (text.isEmpty()) text = pageTextFor(path, anchor.page);
         if (text.mid(anchor.start, anchor.end - anchor.start) == anchor.text) {
             ResolveResult result;
             result.anchor = anchor;

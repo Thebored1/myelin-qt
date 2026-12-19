@@ -239,7 +239,7 @@ void MainWindow::buildUi()
 
     auto *documentChoice = new ChoiceCard(
         QStringLiteral("▤"), tr("Open document"),
-        tr("Bring in a PDF, EPUB, HTML, Markdown or text file to read on its own."), false,
+        tr("Bring in a PDF, EPUB, HTML, Markdown, text or image file to read on its own."), false,
         newWorkCard);
     cardLayout->addWidget(documentChoice);
     cardLayout->addSpacing(12);
@@ -707,14 +707,28 @@ void MainWindow::buildUi()
     toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
-    m_search->setPlaceholderText(tr("Search work…"));
+    m_search->setPlaceholderText(tr("Search all media…"));
     m_search->setClearButtonEnabled(true);
-    m_search->setMinimumWidth(110);
-    m_search->setMaximumWidth(240);
+    m_search->setMinimumWidth(150);
+    m_search->setMaximumWidth(320);
     m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_search->setFixedHeight(32);
     toolRow->addWidget(m_search);
     homeMainLayout->addLayout(toolRow);
+    m_homeSearchStatus = new QLabel(homeMain);
+    m_homeSearchStatus->setObjectName(QStringLiteral("Section"));
+    m_homeSearchStatus->setContentsMargins(20, 0, 20, 4);
+    {
+        QPalette pal = m_homeSearchStatus->palette();
+        pal.setColor(QPalette::WindowText, Theme::TextMuted);
+        m_homeSearchStatus->setPalette(pal);
+    }
+    m_homeSearchStatus->hide();
+    homeMainLayout->addWidget(m_homeSearchStatus);
+    m_homeSearchResults = new HomeSearchList(homeMain);
+    m_homeSearchResults->setMaximumHeight(250);
+    m_homeSearchResults->setMinimumHeight(150);
+    homeMainLayout->addWidget(m_homeSearchResults);
     m_notesTable = new NotesTable(homeMain);
     homeMainLayout->addWidget(m_notesTable, 1);
     homeLayout->addWidget(homeMain, 1);

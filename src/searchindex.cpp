@@ -1,6 +1,7 @@
 #include "searchindex.h"
 
 #include "sourceblock.h"
+#include "ocr.h"
 
 #include <QDateTime>
 #include <QFileInfo>
@@ -52,8 +53,8 @@ sqlite3 *openDb(const QString &path)
     // source is re-indexed once with the new rules.
     sqlite3_exec(db,
         "BEGIN;"
-        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '3';"
-        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '3');"
+        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '4';"
+        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '4');"
         "COMMIT;", nullptr, nullptr, nullptr);
     return db;
 }
@@ -128,6 +129,7 @@ public:
         m_insertNote = prepare(m_db, "INSERT INTO notes_fts(note_id, title, body) VALUES (?1, ?2, ?3)");
         m_deletePages = prepare(m_db, "DELETE FROM pages_fts WHERE note_id = ?1 AND path = ?2");
         m_insertPage = prepare(m_db, "INSERT INTO pages_fts(note_id, path, page, text) VALUES (?1, ?2, ?3, ?4)");
+        m_deletePage = prepare(m_db, "DELETE FROM pages_fts WHERE note_id = ?1 AND path = ?2 AND page = ?3");
         m_fileState = prepare(m_db, "SELECT size, mtime FROM indexed_files WHERE note_id = ?1 AND path = ?2");
         m_setFile = prepare(m_db, "INSERT OR REPLACE INTO indexed_files(note_id, path, size, mtime) VALUES (?1, ?2, ?3, ?4)");
         m_deleteFile = prepare(m_db, "DELETE FROM indexed_files WHERE note_id = ?1 AND path = ?2");
@@ -171,6 +173,22 @@ public:
         sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
     }
 
+    void indexPage(const QString &noteId, const QString &path, int page, const QString &text)
+    {
+        if (!m_db || m_stop.load() || text.trimmed().isEmpty()) return;
+        sqlite3_exec(m_db, "BEGIN", nullptr, nullptr, nullptr);
+        bind(m_deletePage, 1, noteId);
+        bind(m_deletePage, 2, path);
+        sqlite3_bind_int(m_deletePage, 3, page);
+        run(m_deletePage);
+        bind(m_insertPage, 1, noteId);
+        bind(m_insertPage, 2, path);
+        sqlite3_bind_int(m_insertPage, 3, page);
+        bind(m_insertPage, 4, text);
+        run(m_insertPage);
+        sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
+    }
+
     void requestStop() { m_stop.store(true); }
 
     void indexSource(const QString &noteId, const QString &path)
@@ -200,20 +218,41 @@ public:
             ~Finish() { w->reportFinished(path); }
         } finish{this, path};
         QVector<QString> pages;
+        bool ocrPending = false;
         if (path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
             QPdfDocument doc;
             if (doc.load(path) != QPdfDocument::Error::None) return;
+            const QByteArray docSha = AnchorResolver::fileSha256(path);
             pages.reserve(doc.pageCount());
             for (int p = 0; p < doc.pageCount(); ++p) {
                 if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
                 reportProgress(path, p, doc.pageCount());
                 QString text = doc.getAllText(p).text();
+                if (Ocr::needsOcr(text)) {
+                    OcrPage ocr;
+                    if (OcrCache::instance().page(docSha, p, &ocr) && ocr.valid()) {
+                        text = ocr.text;
+                    } else if (!OcrCache::instance().checked(docSha, p)) {
+                        ocrPending = true;
+                        text.clear();
+                    }
+                }
                 // Rejoin words hyphenated at line breaks: pdfium emits U+FFFE
                 // there, which the tokenizer would treat as a word boundary,
                 // so "research" wouldn't match "re-/search".
                 static const QRegularExpression hyphenBreak(QStringLiteral("[\\x{FFFE}\\x{00AD}]\\s*"));
                 text.replace(hyphenBreak, QString());
                 pages.append(text);
+            }
+        } else if (Ocr::isImagePath(path)) {
+            reportProgress(path, 0, 1);
+            const QByteArray docSha = AnchorResolver::fileSha256(path);
+            OcrPage ocr;
+            if (OcrCache::instance().page(docSha, 0, &ocr) && ocr.valid()) {
+                pages.append(ocr.text);
+            } else {
+                if (!OcrCache::instance().checked(docSha, 0)) ocrPending = true;
+                pages.append(QString());
             }
         } else {
             // Text sources (txt/md/html/epub) have no pages. Use the same
@@ -267,11 +306,19 @@ public:
             sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
             return;
         }
-        bind(m_setFile, 1, noteId);
-        bind(m_setFile, 2, path);
-        sqlite3_bind_int64(m_setFile, 3, size);
-        sqlite3_bind_int64(m_setFile, 4, mtime);
-        run(m_setFile);
+        if (ocrPending) {
+            // OCR is still in progress: keep any native pages visible, but
+            // leave the source unmarked so the completion signal reindexes it.
+            bind(m_deleteFile, 1, noteId);
+            bind(m_deleteFile, 2, path);
+            run(m_deleteFile);
+        } else {
+            bind(m_setFile, 1, noteId);
+            bind(m_setFile, 2, path);
+            sqlite3_bind_int64(m_setFile, 3, size);
+            sqlite3_bind_int64(m_setFile, 4, mtime);
+            run(m_setFile);
+        }
         sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
     }
 
@@ -280,8 +327,9 @@ private:
     sqlite3 *m_db = nullptr;
     std::atomic<bool> m_stop{false};
     sqlite3_stmt *m_deleteNote = nullptr, *m_insertNote = nullptr, *m_deletePages = nullptr,
-                 *m_insertPage = nullptr, *m_fileState = nullptr, *m_setFile = nullptr,
-                 *m_deleteFile = nullptr, *m_deleteNoteFiles = nullptr, *m_deleteNotePages = nullptr;
+                 *m_insertPage = nullptr, *m_deletePage = nullptr, *m_fileState = nullptr,
+                 *m_setFile = nullptr, *m_deleteFile = nullptr, *m_deleteNoteFiles = nullptr,
+                 *m_deleteNotePages = nullptr;
 };
 
 SearchIndex::SearchIndex(const QString &databasePath, QObject *parent)
@@ -364,6 +412,14 @@ void SearchIndex::indexSource(const QString &noteId, const QString &path)
 {
     QMetaObject::invokeMethod(m_worker, [w = m_worker, noteId, path] { w->indexSource(noteId, path); },
                               Qt::QueuedConnection);
+}
+
+void SearchIndex::indexPage(const QString &noteId, const QString &path, int page,
+                            const QString &text)
+{
+    QMetaObject::invokeMethod(m_worker, [w = m_worker, noteId, path, page, text] {
+        w->indexPage(noteId, path, page, text);
+    }, Qt::QueuedConnection);
 }
 
 void SearchIndex::removeSource(const QString &noteId, const QString &path)

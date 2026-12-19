@@ -8,6 +8,9 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QScrollBar>
+#include <QStyledItemDelegate>
+#include <QTextLayout>
+#include <QTextOption>
 
 #include <algorithm>
 
@@ -554,4 +557,91 @@ void NotesTable::keyPressEvent(QKeyEvent *event)
         return;
     }
     QAbstractScrollArea::keyPressEvent(event);
+}
+
+// ---------------------------------------------------------------- HomeSearchList
+
+namespace {
+class HomeSearchDelegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override
+    {
+        return QSize(option.rect.width(), option.fontMetrics.height() * 3 + 18);
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
+    {
+        const QRect r = option.rect.adjusted(6, 2, -6, -2);
+        p->save();
+        if (option.state & QStyle::State_Selected) {
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setPen(Qt::NoPen);
+            p->setBrush(Theme::Selected);
+            p->drawRoundedRect(QRectF(r), Theme::RadiusControl, Theme::RadiusControl);
+        }
+        const QFontMetrics fm = option.fontMetrics;
+        const int x = r.left() + 12;
+        const int width = r.width() - 24;
+        const QString kind = index.data(HomeSearch::KindRole).toString();
+        const QString head = index.data(Qt::DisplayRole).toString();
+        p->setFont(option.font);
+        p->setPen(Theme::Text);
+        const int kindWidth = fm.horizontalAdvance(kind) + 12;
+        p->drawText(QRect(x, r.top() + 6, width - kindWidth, fm.height()),
+                    Qt::AlignLeft | Qt::AlignVCenter,
+                    fm.elidedText(head, Qt::ElideRight, qMax(40, width - kindWidth)));
+        p->setPen(Theme::TextMuted);
+        p->drawText(QRect(x, r.top() + 6, width, fm.height()),
+                    Qt::AlignRight | Qt::AlignVCenter, kind);
+        QString raw = index.data(HomeSearch::SnippetRole).toString().simplified();
+        raw.remove(QChar(2));
+        raw.remove(QChar(3));
+        p->setPen(Theme::TextDim);
+        p->drawText(QRect(x, r.top() + 8 + fm.height(), width, fm.height() * 2),
+                    Qt::AlignLeft | Qt::AlignTop,
+                    fm.elidedText(raw, Qt::ElideRight, width));
+        p->restore();
+    }
+};
+} // namespace
+
+HomeSearchList::HomeSearchList(QWidget *parent)
+    : QListWidget(parent)
+{
+    setObjectName(QStringLiteral("HomeSearchResults"));
+    setItemDelegate(new HomeSearchDelegate(this));
+    setUniformItemSizes(true);
+    setFrameShape(QFrame::NoFrame);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setSelectionMode(QAbstractItemView::SingleSelection);
+    setFocusPolicy(Qt::StrongFocus);
+    setMouseTracking(true);
+    QPalette pal = palette();
+    pal.setColor(QPalette::Base, Theme::Surface);
+    pal.setColor(QPalette::Window, Theme::Surface);
+    setPalette(pal);
+    viewport()->setPalette(pal);
+    hide();
+}
+
+void HomeSearchList::setSearchItems(const QVector<HomeSearch::Item> &items)
+{
+    clear();
+    for (const HomeSearch::Item &entry : items) {
+        auto *item = new QListWidgetItem(this);
+        item->setText(entry.title);
+        item->setData(HomeSearch::WorkIdRole, entry.workId);
+        item->setData(HomeSearch::PathRole, entry.path);
+        item->setData(HomeSearch::PageRole, entry.page);
+        item->setData(HomeSearch::StartRole, entry.start);
+        item->setData(HomeSearch::EndRole, entry.end);
+        item->setData(HomeSearch::SemanticRole, entry.semantic);
+        item->setData(HomeSearch::QueryRole, entry.query);
+        item->setData(HomeSearch::KindRole, entry.kind);
+        item->setData(HomeSearch::SnippetRole, entry.snippet);
+    }
+    setVisible(!items.isEmpty());
 }

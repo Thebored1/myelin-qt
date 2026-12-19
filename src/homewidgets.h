@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QListWidget>
 #include <QPushButton>
 #include <QDateTime>
 #include <QString>
@@ -79,6 +80,41 @@ private:
     QStringList m_labels;
     int m_current = 0;
     int m_hover = -1;
+};
+
+// Global media search results shown on Home (FTS + semantic paragraphs).
+// Items carry their target in roles; painting is delegated, no per-row widgets.
+namespace HomeSearch {
+enum Role {
+    WorkIdRole = Qt::UserRole + 10,
+    PathRole,
+    PageRole,
+    StartRole,
+    EndRole,
+    SemanticRole,
+    QueryRole,
+    KindRole,
+    SnippetRole,
+};
+struct Item
+{
+    QString workId;
+    QString path;
+    int page = -1;
+    int start = -1;
+    int end = -1;
+    bool semantic = false;
+    QString query;
+    QString title;
+    QString kind;
+    QString snippet;
+};
+}
+class HomeSearchList : public QListWidget
+{
+public:
+    explicit HomeSearchList(QWidget *parent = nullptr);
+    void setSearchItems(const QVector<HomeSearch::Item> &items);
 };
 
 // Home's work table: Kind, Item, Preview, Sources, Modified. Rows are notes,

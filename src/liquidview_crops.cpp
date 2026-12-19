@@ -195,9 +195,30 @@ QRectF LiquidView::expandButton(int index, qreal top) const
 
 void LiquidView::requestCrop(int index)
 {
-    if (!m_pdf || !m_renderer || m_cropRequested.contains(index)) return;
+    if (m_cropRequested.contains(index)) return;
     const SourceBlock &block = m_blocks.at(index);
     if (block.box.width() <= 0 || block.box.height() <= 0) return;
+    if (!m_pdf && !m_image.isNull()) {
+        // Standalone image: crop synchronously from the decoded pixels. The
+        // block box is already in image pixels.
+        const qreal dpr = devicePixelRatioF();
+        const qreal targetW = qMax<qreal>(1, visualWidth(index) * dpr);
+        const QRectF source = block.box.intersected(
+            QRectF(QPointF(0, 0), QSizeF(m_image.width(), m_image.height())));
+        if (source.width() <= 0 || source.height() <= 0) return;
+        const qreal scale = targetW / source.width();
+        QImage crop = m_image.copy(source.toAlignedRect());
+        if (crop.isNull()) return;
+        crop = crop.scaled(QSize(qMax(1, qRound(crop.width() * scale)),
+                                 qMax(1, qRound(crop.height() * scale))),
+                           Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        crop.setDevicePixelRatio(dpr);
+        m_crops.insert(index, crop);
+        m_cropRequested.insert(index, 1);
+        viewport()->update();
+        return;
+    }
+    if (!m_pdf || !m_renderer) return;
     const qreal dpr = devicePixelRatioF();
     const qreal width = visualWidth(index) * dpr;
     const qreal scale = width / block.box.width();

@@ -43,6 +43,10 @@ public:
     void indexNote(const QString &noteId, const QString &title, const QString &body);
     void removeNote(const QString &noteId);
     void indexSource(const QString &noteId, const QString &path);
+    // Write one OCR page as soon as it is ready (progressive search while a
+    // long scan is still being recognized). The final full indexSource pass
+    // reindexes and marks the source complete.
+    void indexPage(const QString &noteId, const QString &path, int page, const QString &text);
     void removeSource(const QString &noteId, const QString &path);
 
     // Ranked search on the reader thread; latest request wins. Starting a new

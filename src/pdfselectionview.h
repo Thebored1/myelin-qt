@@ -107,8 +107,17 @@ public:
     // next click outside it; a permanent one tracks an anchor under the cursor.
     void setHighlight(int page, int start, int length, const QColor &color,
                       bool transient = false);
+    // Highlight boxes for OCR pages, where QtPdf has no text geometry. Boxes
+    // are page points; the page is still real and navigable.
+    void setOcrHighlight(int page, const QVector<QRectF> &boxes, const QColor &color,
+                         bool transient = false);
     void clearHighlight();
-    bool highlightIsTransient() const { return m_highlightTransient; }
+    bool highlightIsTransient() const {
+        return m_highlightTransient || m_ocrHighlightTransient;
+    }
+    bool hasOcrHighlight() const {
+        return m_ocrHighlightPage >= 0 && !m_ocrHighlightBoxes.isEmpty();
+    }
     // Select a known span (semantic paragraph hit) so Ctrl+C / the right-click
     // Pin quote menu work without a mouse drag.
     void selectSpan(int page, int start, int length);
@@ -125,9 +134,11 @@ public:
     // Page rectangle in viewport coordinates.
     QRectF pageRect(int page) const;
     // Current anchor/paragraph highlight state (used by tests).
-    bool hasHighlight() const { return m_highlightPage >= 0 && m_highlight
-                                       && m_highlight->isValid(); }
-    int highlightPage() const { return m_highlightPage; }
+    bool hasHighlight() const { return (m_highlightPage >= 0 && m_highlight
+                                       && m_highlight->isValid()) || hasOcrHighlight(); }
+    int highlightPage() const {
+        return hasOcrHighlight() ? m_ocrHighlightPage : m_highlightPage;
+    }
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -217,6 +228,10 @@ private:
     std::optional<QPdfSelection> m_highlight;
     QColor m_highlightColor;
     bool m_highlightTransient = false;
+    int m_ocrHighlightPage = -1;
+    QVector<QRectF> m_ocrHighlightBoxes;
+    QColor m_ocrHighlightColor;
+    bool m_ocrHighlightTransient = false;
     bool m_pressedInsideSpan = false;
     // Geometry is resolved lazily for visible pages: QPdfDocument reparses
     // the page's text on every getSelectionAtIndex(), so building marks for

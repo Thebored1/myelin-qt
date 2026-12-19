@@ -60,6 +60,8 @@ public:
     const QVector<SourceBlock> &blocks() const { return m_blocks; }
     // Page renderer source for figure crops (PDF sources only).
     void setPdfDocument(QPdfDocument *document);
+    // Image source for standalone image media (figure crops are cut from it).
+    void setImage(const QImage &image);
     // The PDF file itself: text inside figure/table crops is selected through
     // pdfium's character boxes, loaded per crop on first use.
     void setSourcePath(const QString &path);
@@ -224,6 +226,7 @@ private:
     Hold m_hold;
 
     QPointer<QPdfDocument> m_pdf;
+    QImage m_image;
     QPdfPageRenderer *m_renderer = nullptr;
     QHash<int, QImage> m_crops;            // block index -> crop at m_width
     QHash<quint64, int> m_pendingCrops;    // request -> block index

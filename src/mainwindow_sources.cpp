@@ -140,6 +140,7 @@ void MainWindow::onDocumentsChanged(const QVector<QString> &paths)
             if (m_paragraphs) {
                 m_paragraphs->indexSource(m_currentId, path);
             }
+            requestOcrForPath(path);
         }
     }
     note.documents = paths;
@@ -207,6 +208,7 @@ void MainWindow::attachIdentified(const QString &noteId, const QString &path,
             if (m_paragraphs) {
                 m_paragraphs->indexSource(noteId, path);
             }
+            requestOcrForPath(path);
         }
     }
 }

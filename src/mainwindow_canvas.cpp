@@ -178,6 +178,7 @@ void MainWindow::saveCurrentCanvas()
             m_canvasStatus->setText(tr("Saved %1").arg(
                 QTime::currentTime().toString(QStringLiteral("HH:mm:ss"))));
         }
+        indexCanvasWork(canvas);
     } else if (m_canvasStatus) {
         m_canvasStatus->setText(tr("Could not save the canvas"));
     }
@@ -502,8 +503,8 @@ void MainWindow::addCanvasSource()
     if (m_currentCanvasId.isEmpty() || !m_canvas) return;
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Add source to canvas"), QString(),
-        tr("Sources (*.pdf *.png *.jpg *.jpeg *.webp *.bmp *.gif);;"
-           "PDF (*.pdf);;Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif);;All files (*)"));
+        tr("Sources (*.pdf *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;"
+           "PDF (*.pdf);;Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;All files (*)"));
     if (path.isEmpty()) return;
     const QString copy = m_canvases->importSource(m_currentCanvasId, path);
     if (copy.isEmpty()) {
@@ -537,6 +538,9 @@ void MainWindow::addCanvasSource()
             QFile::remove(copy);
         }
     } else {
+        m_index->indexSource(m_currentCanvasId, copy);
+        if (m_paragraphs) m_paragraphs->indexSource(m_currentCanvasId, copy);
+        requestOcrForPath(copy);
         m_canvas->setFocus();
     }
 }

@@ -43,6 +43,9 @@ void PdfSelectionView::clearSelection()
 void PdfSelectionView::setHighlight(int page, int start, int length, const QColor &color,
                                     bool transient)
 {
+    m_ocrHighlightPage = -1;
+    m_ocrHighlightBoxes.clear();
+    m_ocrHighlightTransient = false;
     if (!document() || page < 0 || page >= document()->pageCount() || length <= 0) {
         clearHighlight();
         return;
@@ -102,11 +105,34 @@ void PdfSelectionView::setMarks(const QVector<Mark> &marks, const QString &docum
     viewport()->update();
 }
 
+void PdfSelectionView::setOcrHighlight(int page, const QVector<QRectF> &boxes,
+                                      const QColor &color, bool transient)
+{
+    m_highlightPage = -1;
+    m_highlight.reset();
+    m_highlightTransient = false;
+    m_ocrHighlightPage = -1;
+    m_ocrHighlightBoxes.clear();
+    m_ocrHighlightTransient = false;
+    if (!document() || page < 0 || page >= document()->pageCount() || boxes.isEmpty()) {
+        viewport()->update();
+        return;
+    }
+    m_ocrHighlightPage = page;
+    m_ocrHighlightBoxes = boxes;
+    m_ocrHighlightColor = color;
+    m_ocrHighlightTransient = transient;
+    viewport()->update();
+}
+
 void PdfSelectionView::clearHighlight()
 {
     m_highlightPage = -1;
     m_highlight.reset();
     m_highlightTransient = false;
+    m_ocrHighlightPage = -1;
+    m_ocrHighlightBoxes.clear();
+    m_ocrHighlightTransient = false;
     viewport()->update();
 }
 
@@ -272,6 +298,11 @@ bool PdfSelectionView::pressInsideCurrentSpan(QPointF viewPoint) const
     };
     if (m_selection && inside(*m_selection)) {
         return true;
+    }
+    if (m_ocrHighlightPage == m_selectionPage) {
+        for (const QRectF &box : m_ocrHighlightBoxes) {
+            if (box.adjusted(-3, -3, 3, 3).contains(point)) return true;
+        }
     }
     return m_highlight && m_highlightPage == m_selectionPage && inside(*m_highlight);
 }

@@ -9,6 +9,9 @@
 #include "exporter.h"
 #include "findbar.h"
 #include "homewidgets.h"
+#include "ocr.h"
+#include "ocrindex.h"
+#include "paragraphsplit.h"
 #include "paperfetch.h"
 #include "paragraphindex.h"
 #include "searchindex.h"
@@ -220,6 +223,13 @@ void MainWindow::pruneOrphanedContent()
     for (const SourceDocument &document : m_documents->documents()) {
         liveSources.append(document.path);
     }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        for (const CanvasObject &object : canvas.objects) {
+            if (object.kind == QLatin1String("source") && !object.sourcePath.isEmpty()) {
+                liveSources.append(object.sourcePath);
+            }
+        }
+    }
     m_sources->pruneOrphanedContent(liveSources, keepDocs);
 }
 
@@ -283,6 +293,9 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
                 copy.sourceInfo.insert(imported, copy.sourceInfo.take(path));
             }
             path = imported;
+            m_index->indexSource(id, imported);
+            if (m_paragraphs) m_paragraphs->indexSource(id, imported);
+            requestOcrForPath(imported);
             migrated = true;
         }
         if (Note::migrateToAnchorIds(copy)) {
@@ -413,7 +426,7 @@ void MainWindow::createDocumentFromFile()
 {
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Open document"), QString(),
-        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md);;All files (*)"));
+        tr("Documents (*.pdf *.epub *.html *.htm *.txt *.md *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;All files (*)"));
     if (path.isEmpty()) {
         return;
     }
@@ -428,6 +441,7 @@ void MainWindow::createDocumentFromFile()
     if (m_paragraphs) {
         m_paragraphs->indexSource(document.id, document.path);
     }
+    requestOcrForPath(document.path);
     openDocument(document.id);
     showNoteScreen();
     m_sources->setFocus();
@@ -562,6 +576,9 @@ void MainWindow::deleteCurrentNote()
         m_canvasDirty = false;
         m_currentCanvasId.clear();
         if (m_canvases->remove(id)) {
+            m_index->removeNote(id);
+            if (m_paragraphs) m_paragraphs->removeNote(id);
+            pruneOrphanedContent();
             showHome();
         } else {
             m_currentCanvasId = id;
@@ -635,3 +652,286 @@ void MainWindow::deleteCurrentNote()
     }
 }
 
+
+
+QString MainWindow::workTitle(const QString &id) const
+{
+    if (const Note *note = m_store->note(id)) return note->displayTitle();
+    if (const SourceDocument *document = m_documents->document(id)) return document->displayTitle();
+    if (const CanvasWork *canvas = m_canvases->canvas(id)) return canvas->displayTitle();
+    return QString();
+}
+
+void MainWindow::indexCanvasWork(const CanvasWork &canvas)
+{
+    QStringList parts;
+    parts.append(canvas.title);
+    QStringList sourcePaths;
+    for (const CanvasObject &object : canvas.objects) {
+        if (!object.text.trimmed().isEmpty()) parts.append(object.text);
+        if (object.kind == QLatin1String("source") && !object.sourcePath.isEmpty()
+            && !sourcePaths.contains(object.sourcePath)) {
+            sourcePaths.append(object.sourcePath);
+        }
+        if (!object.visualKind.isEmpty()) parts.append(object.visualKind);
+        if (!object.data.isEmpty()) {
+            parts.append(QString::fromUtf8(QJsonDocument(object.data).toJson(QJsonDocument::Compact)));
+        }
+    }
+    m_index->indexNote(canvas.id, canvas.displayTitle(), parts.join(QLatin1Char('\n')));
+    for (const QString &path : std::as_const(sourcePaths)) {
+        m_index->indexSource(canvas.id, path);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path);
+        requestOcrForPath(path);
+    }
+}
+
+void MainWindow::requestOcrForPath(const QString &path)
+{
+    if (!m_ocr || path.isEmpty()) return;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != QLatin1String("pdf") && !Ocr::isImagePath(path)) return;
+    m_ocr->request(path);
+}
+
+void MainWindow::reindexPathOwners(const QString &path)
+{
+    if (path.isEmpty()) return;
+    bool indexed = false;
+    for (const Note &note : m_store->notes()) {
+        if (!note.documents.contains(path)) continue;
+        indexed = true;
+        m_index->indexSource(note.id, path);
+        if (m_paragraphs) m_paragraphs->indexSource(note.id, path);
+    }
+    for (const SourceDocument &document : m_documents->documents()) {
+        if (document.path != path) continue;
+        indexed = true;
+        m_index->indexSource(document.id, path);
+        if (m_paragraphs) m_paragraphs->indexSource(document.id, path);
+    }
+    for (const CanvasWork &canvas : m_canvases->canvases()) {
+        bool uses = false;
+        for (const CanvasObject &object : canvas.objects) {
+            if (object.kind == QLatin1String("source") && object.sourcePath == path) {
+                uses = true;
+                break;
+            }
+        }
+        if (!uses) continue;
+        indexed = true;
+        m_index->indexSource(canvas.id, path);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path);
+    }
+    if (m_sources) m_sources->refreshOcrSource(path);
+    if (indexed && m_screens && m_screens->currentWidget() == m_homeScreen) {
+        rebuildRecent();
+    }
+}
+
+void MainWindow::clearHomeSearch()
+{
+    if (m_homeSearchTimer) m_homeSearchTimer->stop();
+    m_homeFtsPending = 0;
+    m_homeSemPending = 0;
+    m_homeFtsReady = false;
+    m_homeSemReady = false;
+    m_homeSearchQuery.clear();
+    m_homeFtsItems.clear();
+    m_homeSemItems.clear();
+    m_homeSemanticStatus.clear();
+    if (m_homeSearchResults) m_homeSearchResults->setSearchItems({});
+    if (m_homeSearchStatus) {
+        m_homeSearchStatus->clear();
+        m_homeSearchStatus->hide();
+    }
+}
+
+void MainWindow::runHomeSearch()
+{
+    if (!m_search || !m_index) return;
+    const QString query = m_search->text().trimmed();
+    if (query.isEmpty()) {
+        clearHomeSearch();
+        return;
+    }
+    if (query == m_homeSearchQuery && (m_homeFtsPending || m_homeSemPending)) {
+        return;
+    }
+    m_homeSearchQuery = query;
+    m_homeFtsItems.clear();
+    m_homeSemItems.clear();
+    m_homeFtsReady = false;
+    m_homeSemReady = false;
+    m_homeSemanticStatus.clear();
+    if (m_homeSearchResults) {
+        m_homeSearchResults->clear();
+        m_homeSearchResults->hide();
+    }
+    if (m_homeSearchStatus) {
+        m_homeSearchStatus->setText(tr("Searching all media…"));
+        m_homeSearchStatus->show();
+    }
+    m_homeFtsPending = m_index->searchAsync(
+        query, 24, this,
+        [this, query](quint64 generation, const QVector<SearchIndex::Hit> &hits) {
+            if (generation != m_homeFtsPending || !m_search
+                || m_search->text().trimmed() != query) return;
+            m_homeFtsPending = 0;
+            m_homeFtsReady = true;
+            for (const SearchIndex::Hit &hit : hits) {
+                HomeSearch::Item item;
+                item.workId = hit.noteId;
+                item.query = query;
+                item.snippet = hit.snippet;
+                item.semantic = false;
+                if (hit.kind == SearchIndex::Hit::Note) {
+                    const QString title = hit.title.isEmpty() ? workTitle(hit.noteId) : hit.title;
+                    item.title = title;
+                    item.kind = m_canvases->canvas(hit.noteId) ? tr("canvas")
+                              : m_documents->document(hit.noteId) ? tr("document")
+                                                                  : tr("note");
+                } else {
+                    const QString work = workTitle(hit.noteId);
+                    item.path = hit.path;
+                    item.page = hit.page;
+                    const QString file = QFileInfo(hit.path).fileName();
+                    item.title = work.isEmpty() ? file : QStringLiteral("%1 · %2").arg(work, file);
+                    const bool pdf = hit.path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive);
+                    const bool image = Ocr::isImagePath(hit.path);
+                    item.kind = (pdf || image)
+                        ? tr("p. %1").arg(hit.page + 1)
+                        : tr("section %1").arg(hit.page + 1);
+                }
+                m_homeFtsItems.append(item);
+            }
+            rebuildHomeSearchList();
+        });
+    if (m_paragraphs) {
+        m_homeSemPending = m_paragraphs->searchAsync(
+            query, 10, this,
+            [this, query](quint64 generation, const QVector<ParagraphHit> &hits,
+                          const QString &error) {
+                if (generation != m_homeSemPending || !m_search
+                    || m_search->text().trimmed() != query) return;
+                m_homeSemPending = 0;
+                m_homeSemReady = true;
+                m_homeSemanticStatus = error.isEmpty() ? QString() : tr("meaning search unavailable");
+                for (const ParagraphHit &hit : hits) {
+                    HomeSearch::Item item;
+                    item.workId = hit.noteId;
+                    item.path = hit.path;
+                    item.page = hit.page;
+                    item.start = hit.start;
+                    item.end = hit.end;
+                    item.query = query;
+                    item.semantic = true;
+                    const QString work = workTitle(hit.noteId);
+                    const QString file = QFileInfo(hit.path).fileName();
+                    item.title = work.isEmpty() ? file
+                        : QStringLiteral("%1 · %2").arg(work, file);
+                    item.kind = tr("meaning · p. %1").arg(hit.page + 1);
+                    item.snippet = ParagraphSplit::normalizeForEmbedding(hit.text);
+                    m_homeSemItems.append(item);
+                }
+                rebuildHomeSearchList();
+            }, QString());
+    } else {
+        m_homeSemReady = true;
+    }
+    rebuildHomeSearchList();
+}
+
+void MainWindow::rebuildHomeSearchList()
+{
+    if (!m_homeSearchResults) return;
+    QVector<HomeSearch::Item> items;
+    items.reserve(m_homeFtsItems.size() + m_homeSemItems.size());
+    for (const HomeSearch::Item &item : std::as_const(m_homeFtsItems)) items.append(item);
+    for (const HomeSearch::Item &item : std::as_const(m_homeSemItems)) {
+        // Do not repeat the exact same page already shown from FTS when the
+        // semantic pass surfaces the same passage.
+        bool duplicate = false;
+        for (const HomeSearch::Item &existing : std::as_const(items)) {
+            if (existing.workId == item.workId && existing.path == item.path
+                && existing.page == item.page) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (!duplicate && items.size() < 20) items.append(item);
+    }
+    m_homeSearchResults->setSearchItems(items);
+    if (!m_homeSearchStatus) return;
+    const bool pending = m_homeFtsPending != 0 || m_homeSemPending != 0;
+    if (items.isEmpty()) {
+        if (pending) {
+            m_homeSearchStatus->setText(tr("Searching all media…"));
+            m_homeSearchStatus->show();
+        } else if (m_homeFtsReady || m_homeSemReady) {
+            m_homeSearchStatus->setText(tr("No matches in media."));
+            m_homeSearchStatus->show();
+        }
+    } else {
+        QString text = tr("Media matches · %1").arg(items.size());
+        if (pending) text += tr(" · searching meaning…");
+        else if (!m_homeSemanticStatus.isEmpty()) text += QStringLiteral(" · ") + m_homeSemanticStatus;
+        m_homeSearchStatus->setText(text);
+        m_homeSearchStatus->show();
+    }
+    if (m_homeSearchResults->isVisible()) {
+        const int height = qBound(150, items.size() * 64 + 8, 250);
+        m_homeSearchResults->setMinimumHeight(qMin(height, 150));
+        m_homeSearchResults->setMaximumHeight(height);
+    }
+}
+
+void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
+{
+    if (!entry) return;
+    const QString workId = entry->data(HomeSearch::WorkIdRole).toString();
+    const QString path = entry->data(HomeSearch::PathRole).toString();
+    const int page = entry->data(HomeSearch::PageRole).toInt();
+    const int start = entry->data(HomeSearch::StartRole).toInt();
+    const int end = entry->data(HomeSearch::EndRole).toInt();
+    const bool semantic = entry->data(HomeSearch::SemanticRole).toBool();
+    const QString query = entry->data(HomeSearch::QueryRole).toString();
+    if (workId.isEmpty()) return;
+    if (m_search) {
+        const QSignalBlocker blocker(m_search);
+        m_search->clear();
+    }
+    clearHomeSearch();
+    if (m_filterTimer) m_filterTimer->stop();
+    m_filterCacheValid = false;
+    populateWorkList(true);
+
+    if (m_canvases->canvas(workId)) {
+        switchToCanvas(workId);
+        showNoteScreen();
+        if (!path.isEmpty()) {
+            SourceExcursionDialog dialog(path, QImage(), QSizeF(), QRectF(),
+                                         qMax(0, page), m_history, this);
+            dialog.showSearchHit(path, qMax(0, page), query,
+                                 semantic ? start : -1, semantic ? end : -1);
+            dialog.exec();
+        }
+        return;
+    }
+    const bool isDocument = m_documents->document(workId) != nullptr;
+    if (isDocument) {
+        openDocument(workId, false);
+    } else if (m_store->note(workId)) {
+        switchToNote(workId);
+        loadPendingSources();
+    } else {
+        return;
+    }
+    showNoteScreen();
+    if (!path.isEmpty()) {
+        m_sources->showSearchHit(path, qMax(0, page), query,
+                                 semantic ? start : -1, semantic ? end : -1);
+    } else if (!isDocument && m_body) {
+        m_body->setFocus();
+    }
+}

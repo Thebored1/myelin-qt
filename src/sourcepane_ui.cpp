@@ -13,9 +13,11 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QButtonGroup>
@@ -125,7 +127,7 @@ void SourcePane::buildUi()
             return false;
         }
         const SourceBlock *block = blockForSpan(page, offset, offset);
-        if (!block || block->recipe != QLatin1String("text")) {
+        if (!block || !SourceBlockRules::isTextRecipe(block->recipe)) {
             return false;
         }
         *start = block->textStart;
@@ -171,6 +173,7 @@ void SourcePane::buildUi()
     m_stack->addWidget(mTextView);
     m_stack->addWidget(m_plainView);
     m_stack->addWidget(m_liquidView);
+    m_stack->addWidget(m_imageView);
     m_liquidView->setPlaceholder(tr("Reflowing the source…"));
 
     m_navigator = new QWidget(this);

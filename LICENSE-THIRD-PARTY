@@ -122,3 +122,27 @@ All are licensed under the SIL Open Font License, Version 1.1: the full text
 is in resources/fonts/OFL.txt, with each project's own copy in
 Poppins-OFL.txt and JetBrainsMono-OFL.txt. They are embedded unmodified in
 the binary's resources and registered at startup.
+
+
+================================================================================
+Tesseract OCR — native C++ OCR engine (linked directly)
+================================================================================
+
+Tesseract OCR 5.x, Apache License 2.0, Copyright 1988-1995 Hewlett Packard
+Company and 2006-2024 Google Inc. Upstream: https://github.com/tesseract-ocr/
+
+Myelin Notes links the system libtesseract at build time (no Python runtime).
+third_party/tesseract/include contains the public C++ headers needed to build
+against the runtime; third_party/tesseract/LICENSE is the Apache-2.0 text.
+
+Tesseract uses Leptonica (libleptonica), BSD-2-Clause, Copyright 2001-2024
+Dan Bloomberg / Leptonica contributors. Upstream:
+http://www.leptonica.org/
+
+Tesseract language data (eng.traineddata) is Apache-2.0, from
+https://github.com/tesseract-ocr/tessdata_fast (or tessdata). Myelin reads
+the system/app-data eng.traineddata path; it is not modified.
+
+OCR results are derived text cached in AppDataLocation/ocr.sqlite keyed by the
+source SHA-256, page, and OCR recipe (engine version, language, DPI). They are
+search/liquid aids and never replace the immutable source bytes.

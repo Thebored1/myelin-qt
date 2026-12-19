@@ -13,6 +13,7 @@
 #include <QPageSize>
 
 #include "anchor.h"
+#include "imageview.h"
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
@@ -71,6 +72,7 @@ SourcePane::SourcePane(QWidget *parent)
     , m_plainView(new QPlainTextEdit(this))
     , m_liquidView(new LiquidView(this))
     , m_stack(new QStackedWidget(this))
+    , m_imageView(new ImageSourceView(this))
     , m_dock(new SourceDock(this))
     , m_addButton(new QPushButton(QStringLiteral("+ Source"), this))
     , m_removeButton(new QPushButton(QStringLiteral("Remove"), this))

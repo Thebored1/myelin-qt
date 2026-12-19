@@ -16,6 +16,7 @@
 #include "liquidview.h"
 #include "pdfselectionview.h"
 #include "sourceblock.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QButtonGroup>

@@ -66,14 +66,15 @@ CREATE TABLE IF NOT EXISTS block_vectors(
 CREATE TABLE IF NOT EXISTS indexed_sources(
     note_id TEXT NOT NULL, path TEXT NOT NULL, doc_sha BLOB NOT NULL,
     size INTEGER NOT NULL, mtime INTEGER NOT NULL, model_sha TEXT NOT NULL,
-    text_recipe INTEGER NOT NULL, block_count INTEGER NOT NULL,
+    text_recipe INTEGER NOT NULL, block_count INTEGER NOT NULL, ocr_recipe INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY(note_id, path));
 )SQL";
 
 // Blocks worth a vector: real paragraphs, not page furniture or labels.
 bool embeddable(const SourceBlock &block)
 {
-    return block.recipe == QLatin1String("text") && block.kind != QLatin1String("margin")
+    return SourceBlockRules::isTextRecipe(block.recipe)
+        && block.kind != QLatin1String("margin")
         && ParagraphSplit::normalizeForEmbedding(block.text).size() >= 40;
 }
 
@@ -88,6 +89,8 @@ sqlite3 *openDb(const QString &path)
     }
     sqlite3_busy_timeout(db, 2000);
     sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr);
+    sqlite3_exec(db, "ALTER TABLE indexed_sources ADD COLUMN ocr_recipe INTEGER NOT NULL DEFAULT 0",
+                 nullptr, nullptr, nullptr);
     return db;
 }
 
@@ -167,7 +170,7 @@ public:
             sqlite3_finalize(prune);
         }
         m_fileState = prepare(m_db,
-            "SELECT size, mtime, model_sha, text_recipe, block_count FROM indexed_sources "
+            "SELECT size, mtime, model_sha, text_recipe, block_count, ocr_recipe FROM indexed_sources "
             "WHERE note_id = ?1 AND path = ?2");
         m_insertVector = prepare(m_db,
             "INSERT OR REPLACE INTO block_vectors(block_id, model_sha, vector) VALUES (?1, ?2, ?3)");
@@ -175,7 +178,7 @@ public:
             "SELECT 1 FROM block_vectors WHERE block_id = ?1 AND model_sha = ?2");
         m_upsertFile = prepare(m_db,
             "INSERT OR REPLACE INTO indexed_sources(note_id, path, doc_sha, size, mtime, model_sha, "
-            "text_recipe, block_count) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+            "text_recipe, block_count, ocr_recipe) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
         m_deleteFile = prepare(m_db,
             "DELETE FROM indexed_sources WHERE note_id = ?1 AND path = ?2");
         m_count = prepare(m_db, "SELECT COALESCE(SUM(block_count), 0) FROM indexed_sources");
@@ -325,6 +328,7 @@ private:
         int next = 0;
         int total = 0;
         bool extracted = false;
+        bool ocrPending = false;
     };
 
     struct Cached
@@ -484,10 +488,15 @@ private:
             QString extractError;
             const QVector<SourceBlock> blocks = activeBlocks(job, &extractError);
             if (blocks.isEmpty()) {
-                publish(ParagraphStatus::Error,
-                        extractError.isEmpty()
-                            ? tr("Could not read %1 for paragraph search.").arg(info.fileName())
-                            : extractError);
+                if (job.ocrPending) {
+                    publish(ParagraphStatus::Ready, tr("Waiting for OCR…"),
+                            countRows(), countRows());
+                } else {
+                    publish(ParagraphStatus::Error,
+                            extractError.isEmpty()
+                                ? tr("Could not read %1 for paragraph search.").arg(info.fileName())
+                                : extractError);
+                }
                 finishCurrent();
                 continueProcessing();
                 return;
@@ -505,10 +514,12 @@ private:
             if (job.total == 0) {
                 // Every block already has its vector (e.g. the same paper in
                 // another note): nothing to embed.
-                upsertFile(job, size, mtime);
+                if (!job.ocrPending) {
+                    upsertFile(job, size, mtime);
+                    m_pruneDue = true;
+                }
                 m_cacheDirty = true;
                 m_indexedSomething = true;
-                m_pruneDue = true;
                 finishCurrent();
                 continueProcessing();
                 return;
@@ -526,10 +537,12 @@ private:
         }
 
         if (job.next >= job.total) {
-            upsertFile(job, info.size(), info.lastModified().toMSecsSinceEpoch());
+            if (!job.ocrPending) {
+                upsertFile(job, info.size(), info.lastModified().toMSecsSinceEpoch());
+                m_pruneDue = true;
+            }
             m_cacheDirty = true;
             m_indexedSomething = true;
-            m_pruneDue = true;
             finishCurrent();
             continueProcessing();
             return;
@@ -583,7 +596,8 @@ private:
                 && sqlite3_column_int64(m_fileState, 1) == mtime
                 && columnText(m_fileState, 2) == m_manifest.sha256
                 && quint32(sqlite3_column_int(m_fileState, 3)) == SourceBlockRules::kTextRecipeVersion
-                && sqlite3_column_int(m_fileState, 4) > 0;
+                && sqlite3_column_int(m_fileState, 4) > 0
+                && quint32(sqlite3_column_int(m_fileState, 5)) == SourceBlockRules::kOcrRecipeVersion;
         }
         sqlite3_reset(m_fileState);
         sqlite3_clear_bindings(m_fileState);
@@ -593,26 +607,32 @@ private:
     // The document's active blocks from the shared block store, parsing and
     // ingesting it first if this is its first time (or a recipe bump). The
     // liquid view uses the very same rows.
-    QVector<SourceBlock> activeBlocks(const Job &job, QString *error)
+    QVector<SourceBlock> activeBlocks(Job &job, QString *error)
     {
         if (!m_blocks || job.docSha.isEmpty()) {
             if (error) *error = tr("The block store is unavailable.");
             return {};
         }
-        if (m_blocks->isCurrent(job.docSha)) return m_blocks->activeAll(job.docSha);
+        if (m_blocks->isCurrent(job.docSha)) {
+            job.ocrPending = false;
+            return m_blocks->activeAll(job.docSha);
+        }
         const QFileInfo info(job.path);
+        bool ocrPending = false;
         const QVector<SourceBlock> blocks = SourceBlockExtractor::extract(
             job.path, job.docSha,
             [this, &info](int page, int pages) {
                 publish(ParagraphStatus::Indexing,
                         tr("Reading %1 for search").arg(info.fileName()), page, pages);
             },
-            error);
+            error, &ocrPending);
+        job.ocrPending = ocrPending;
         if (blocks.isEmpty()) return {};
         if (!m_blocks->ingestAll(job.docSha, blocks,
                                  {{QStringLiteral("text"), SourceBlockRules::kTextRecipeVersion},
-                                  {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion}},
-                                 error)) {
+                                  {QStringLiteral("visual"), SourceBlockRules::kVisualRecipeVersion},
+                                  {QStringLiteral("ocr"), SourceBlockRules::kOcrRecipeVersion}},
+                                 error, ocrPending)) {
             return {};
         }
         return m_blocks->activeAll(job.docSha);
@@ -639,6 +659,7 @@ private:
         bindText(m_upsertFile, 6, m_manifest.sha256);
         sqlite3_bind_int(m_upsertFile, 7, int(SourceBlockRules::kTextRecipeVersion));
         sqlite3_bind_int(m_upsertFile, 8, job.blockCount);
+        sqlite3_bind_int(m_upsertFile, 9, int(SourceBlockRules::kOcrRecipeVersion));
         run(m_upsertFile);
     }
 

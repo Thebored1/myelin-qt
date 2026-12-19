@@ -69,6 +69,10 @@ void LiquidView::paintEvent(QPaintEvent *)
             painter.setBrush(Qt::white);
             painter.drawRoundedRect(area.adjusted(-6, -6, 6, 6), 4, 4);
             auto crop = m_crops.constFind(i);
+            if (crop == m_crops.cend()) {
+                const_cast<LiquidView *>(this)->requestCrop(i);
+                crop = m_crops.constFind(i);
+            }
             if (crop != m_crops.cend()) {
                 // Native pixels, never resampled: shrinking by even 0.3% with
                 // nearest-neighbour drops whole pixel rows from the glyphs.

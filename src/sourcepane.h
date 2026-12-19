@@ -13,10 +13,12 @@
 #include "anchor.h"
 #include "sourceblock.h"
 #include "sourcemark.h"
+#include "ocr.h"
 
 class HistoryStore;
 class LiquidView;
 class SourceDock;
+class ImageSourceView;
 class QLabel;
 class PdfSelectionView;
 class QPdfDocument;
@@ -79,6 +81,15 @@ public:
     // to it. Used by the "find the paragraph I remember" palette. The
     // highlight is transient: the next click outside it clears it.
     bool showParagraph(const QString &path, int page, int start, int end);
+    // Global/Home search result: jump to a page and mark the matching term
+    // (or use an explicit semantic paragraph span). OCR pages highlight the
+    // OCR word boxes; native pages stay on QtPdf selection geometry.
+    bool showSearchHit(const QString &path, int page, const QString &query,
+                       int start = -1, int end = -1);
+    // Background OCR finished for a source: if it is the current source,
+    // re-extract blocks (the pending placeholder blocks are not current) and
+    // re-run an active find query that had no OCR text yet.
+    void refreshOcrSource(const QString &path);
     // Build an anchor for an exact PDF span. Used when Enter inserts the
     // citation link for the previewed paragraph.
     Anchor anchorForSpan(const QString &path, int page, int start, int end);
@@ -190,6 +201,15 @@ private:
     // selections to a QTextBrowser relayouts the whole document (~220 ms for
     // a 1 MB book), while QPlainTextEdit paints them per block (<1 ms).
     bool m_plainShown = false;
+    bool m_imageShown = false;
+    ImageSourceView *m_imageView = nullptr;
+    QHash<QString, OcrPage> m_ocrPageCache;
+    QHash<QString, QImage> m_imageCache;
+    QString m_imageLoadedPath;
+    QString m_imageLoadedStamp;
+    OcrPage ocrPageFor(const QString &path, int page);
+    QString imageOcrText(const QString &path);
+    bool applyOcrHighlights(int page, int start, int length, const QColor &color, bool transient);
     // Exact text currently displayed (CRLF-normalised for plain text). Kept
     // so anchor resolution never copies the whole source out of the widget.
     QString m_textSource;

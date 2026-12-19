@@ -18,6 +18,7 @@
 #include "note.h"
 #include "notestore.h"
 #include "sourcepane.h"
+#include "ocr.h"
 #include "theme.h"
 #include "windowchrome.h"
 
@@ -226,14 +227,29 @@ void MainWindow::onNoteSaved(const QString &id)
 }
 
 
-void MainWindow::openSearchResult(const QString &noteId, const QString &path, int page)
+void MainWindow::openSearchResult(const QString &noteId, const QString &path, int page,
+                                  const QString &query)
 {
+    const bool isCanvas = m_canvases->canvas(noteId) != nullptr;
     const bool isDocument = m_documents->document(noteId) != nullptr;
-    if (!isDocument && !m_store->note(noteId)) {
+    if (!isCanvas && !isDocument && !m_store->note(noteId)) {
         return;
     }
     if (!m_search->text().isEmpty()) {
+        const QSignalBlocker blocker(m_search);
         m_search->clear(); // the work list filter might hide the result
+        clearHomeSearch();
+    }
+    if (isCanvas) {
+        switchToCanvas(noteId);
+        showNoteScreen();
+        if (!path.isEmpty()) {
+            SourceExcursionDialog dialog(path, QImage(), QSizeF(), QRectF(),
+                                         qMax(0, page), m_history, this);
+            dialog.showSearchHit(path, qMax(0, page), query);
+            dialog.exec();
+        }
+        return;
     }
     if (isDocument) {
         openDocument(noteId, false);
@@ -243,10 +259,9 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
     }
     showNoteScreen();
     if (!path.isEmpty()) {
-        const int index = static_cast<int>(m_sources->documents().indexOf(path));
-        if (index >= 0) {
+        if (const int index = static_cast<int>(m_sources->documents().indexOf(path)); index >= 0) {
             m_sources->select(index);
-            m_sources->jumpToPage(page);
+            m_sources->showSearchHit(path, qMax(0, page), query);
         }
     } else if (!isDocument) {
         m_body->setFocus();
@@ -255,12 +270,24 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
 
 void MainWindow::openParagraph(const ParagraphHit &hit)
 {
+    const bool isCanvas = m_canvases->canvas(hit.noteId) != nullptr;
     const bool isDocument = m_documents->document(hit.noteId) != nullptr;
-    if (!isDocument && !m_store->note(hit.noteId)) {
+    if (!isCanvas && !isDocument && !m_store->note(hit.noteId)) {
         return;
     }
     if (!m_search->text().isEmpty()) {
+        const QSignalBlocker blocker(m_search);
         m_search->clear();
+        clearHomeSearch();
+    }
+    if (isCanvas) {
+        switchToCanvas(hit.noteId);
+        showNoteScreen();
+        SourceExcursionDialog dialog(hit.path, QImage(), QSizeF(), QRectF(),
+                                     qMax(0, hit.page), m_history, this);
+        dialog.showSearchHit(hit.path, qMax(0, hit.page), QString(), hit.start, hit.end);
+        dialog.exec();
+        return;
     }
     if (isDocument) {
         openDocument(hit.noteId, false);

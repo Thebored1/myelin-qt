@@ -1,6 +1,7 @@
 #include "sourceexcursion.h"
 
 #include "findbar.h"
+#include "ocr.h"
 #include "pinchzoom.h"
 #include "sourcepane.h"
 #include "theme.h"
@@ -162,7 +163,8 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool nativeSource = suffix == QLatin1String("pdf") || suffix == QLatin1String("epub")
         || suffix == QLatin1String("html") || suffix == QLatin1String("htm")
-        || suffix == QLatin1String("txt") || suffix == QLatin1String("md");
+        || suffix == QLatin1String("txt") || suffix == QLatin1String("md")
+        || Ocr::isImagePath(path);
     if (nativeSource) {
         // Source continuity: a Canvas Source window opens the real Source
         // surface (selection, marks, search, Liquid, page navigation and
@@ -273,5 +275,22 @@ void SourceExcursionDialog::showEvidenceAnchor(const Anchor &anchor)
     SourcePane *pane = m_sourcePane;
     QTimer::singleShot(0, pane, [pane, anchor] {
         pane->showAnchor(anchor, AnchorStatus::Exact, 1);
+    });
+}
+
+
+void SourceExcursionDialog::showSearchHit(const QString &path, int page, const QString &query,
+                                          int start, int end)
+{
+    m_pendingSearchPath = path;
+    m_pendingSearchPage = page;
+    m_pendingSearchQuery = query;
+    m_pendingSearchStart = start;
+    m_pendingSearchEnd = end;
+    m_hasPendingSearch = true;
+    if (!m_sourcePane) return;
+    SourcePane *pane = m_sourcePane;
+    QTimer::singleShot(0, pane, [pane, path, page, query, start, end] {
+        pane->showSearchHit(path, page, query, start, end);
     });
 }

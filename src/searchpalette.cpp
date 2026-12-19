@@ -1,6 +1,7 @@
 #include "searchpalette.h"
 
 #include "paragraphsplit.h"
+#include "ocr.h"
 #include "theme.h"
 
 #include <QApplication>
@@ -286,6 +287,11 @@ void SearchPalette::openCitation(const QString &seed)
 }
 
 
+QString SearchPalette::currentQuery() const
+{
+    return m_input ? m_input->text() : QString();
+}
+
 void SearchPalette::runQuery(const QString &text)
 {
     // Off the GUI thread; only the latest keystroke's results are shown.
@@ -397,8 +403,9 @@ void SearchPalette::showHitList(const QVector<SearchIndex::Hit> &hits)
             const QString note = m_titleOf ? m_titleOf(hit.noteId) : QString();
             item->setText(QStringLiteral("%1 · %2").arg(note, QFileInfo(hit.path).fileName()));
             const bool pdf = hit.path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive);
-            item->setData(kRoleKind, pdf ? tr("p. %1").arg(hit.page + 1)
-                                         : tr("section %1").arg(hit.page + 1));
+            const bool image = Ocr::isImagePath(hit.path);
+            item->setData(kRoleKind, (pdf || image) ? tr("p. %1").arg(hit.page + 1)
+                                                    : tr("section %1").arg(hit.page + 1));
         }
         item->setData(kRoleSnippet, hit.snippet);
     }

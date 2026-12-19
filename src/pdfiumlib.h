@@ -41,6 +41,12 @@ struct Api
     decltype(&::FPDFPage_GetObject) PageGetObject = nullptr;
     decltype(&::FPDFPageObj_GetType) PageObjGetType = nullptr;
     decltype(&::FPDFPageObj_GetBounds) PageObjGetBounds = nullptr;
+    decltype(&::FPDFBitmap_Create) BitmapCreate = nullptr;
+    decltype(&::FPDFBitmap_FillRect) BitmapFillRect = nullptr;
+    decltype(&::FPDFBitmap_GetBuffer) BitmapGetBuffer = nullptr;
+    decltype(&::FPDFBitmap_GetStride) BitmapGetStride = nullptr;
+    decltype(&::FPDFBitmap_Destroy) BitmapDestroy = nullptr;
+    decltype(&::FPDF_RenderPageBitmap) RenderPageBitmap = nullptr;
 };
 
 // nullptr when the library is missing or incomplete; loaded once.

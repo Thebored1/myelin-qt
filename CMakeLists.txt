@@ -20,6 +20,27 @@ find_library(MD4C_HTML_LIBRARY NAMES md4c-html REQUIRED)
 # SQLite (public domain) with FTS5 for search.
 find_package(SQLite3 REQUIRED)
 
+# Tesseract (Apache-2.0) — native C++ OCR, linked directly. The repository
+# carries only its public C++ headers as a build fallback for systems with the
+# runtime library but no -dev package; a system dev installation is preferred.
+find_path(TESSERACT_INCLUDE_DIR NAMES tesseract/baseapi.h
+    HINTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tesseract/include)
+find_library(TESSERACT_LIBRARY NAMES tesseract)
+if(NOT TESSERACT_LIBRARY)
+    find_file(TESSERACT_LIBRARY NAMES libtesseract.so.5 libtesseract.so.4 libtesseract.dylib
+        HINTS /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu /usr/lib64 /usr/lib /usr/local/lib)
+endif()
+if(NOT TESSERACT_INCLUDE_DIR OR NOT TESSERACT_LIBRARY)
+    message(FATAL_ERROR "Tesseract (Apache-2.0) is required: install libtesseract-dev or provide its runtime library")
+endif()
+find_path(TESSERACT_TESSDATA_DIR NAMES eng.traineddata
+    HINTS /usr/share/tesseract-ocr/5/tessdata /usr/share/tesseract-ocr/4.00/tessdata
+          /usr/share/tessdata /usr/local/share/tessdata)
+if(NOT TESSERACT_TESSDATA_DIR)
+    set(TESSERACT_TESSDATA_DIR "")
+endif()
+message(STATUS "Tesseract: ${TESSERACT_LIBRARY} (headers: ${TESSERACT_INCLUDE_DIR}, tessdata: ${TESSERACT_TESSDATA_DIR})")
+
 qt_standard_project_setup()
 
 option(MYELIN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
@@ -124,6 +145,12 @@ qt_add_library(myelin-core STATIC
     src/paragraphrank.cpp
     src/paragraphindex.h
     src/paragraphindex.cpp
+    src/ocr.h
+    src/ocr.cpp
+    src/ocrindex.h
+    src/ocrindex.cpp
+    src/imageview.h
+    src/imageview.cpp
     src/sourceblock.h
     src/sourceblock.cpp
     src/sourceblockstore.cpp
@@ -183,7 +210,7 @@ qt_add_resources(myelin-core "fonts"
           resources/fonts/JetBrainsMono-Bold.ttf resources/fonts/NotoMono-Regular.ttf
 )
 
-target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR})
+target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR} ${TESSERACT_INCLUDE_DIR})
 
 # pdfium (BSD-3/Apache-2.0, prebuilt from bblanchon/pdfium-binaries) for PDF
 # geometry QtPdf does not expose. Loaded at runtime (LoadLibrary / dlopen, see
@@ -206,7 +233,8 @@ if(NOT EXISTS "${PDFIUM_LIBRARY_SOURCE}")
 endif()
 target_include_directories(myelin-core PUBLIC ${PDFIUM_DIR}/include)
 target_compile_definitions(myelin-core PRIVATE
-    MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_LIBRARY_SOURCE}")
+    MYELIN_PDFIUM_SOURCE_PATH="${PDFIUM_LIBRARY_SOURCE}"
+    MYELIN_TESSDATA_DEFAULT="${TESSERACT_TESSDATA_DIR}")
 configure_file("${PDFIUM_LIBRARY_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/${PDFIUM_LIBRARY_NAME}" COPYONLY)
 if(APPLE)
     enable_language(OBJCXX)
@@ -218,6 +246,7 @@ target_link_libraries(myelin-core PUBLIC
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Pdf Qt6::PdfWidgets Qt6::Network
     ${MD4C_LIBRARY} ${MD4C_HTML_LIBRARY}
     SQLite3::SQLite3
+    ${TESSERACT_LIBRARY}
     z
     ${CMAKE_DL_LIBS}
 )
@@ -269,10 +298,14 @@ if(MYELIN_BUILD_BENCH)
         MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME canvas-contract COMMAND canvas-contract-test)
 
-    set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals canvas-contract
+    qt_add_executable(ocr-test tests/ocr_test.cpp)
+    target_link_libraries(ocr-test PRIVATE myelin-core Qt6::Test)
+    add_test(NAME ocr COMMAND ocr-test)
+
+    set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals canvas-contract ocr
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(performance PROPERTIES TIMEOUT 300)
-    set_tests_properties(network-dialog formatting semantic selection regression fundamentals canvas-contract
+    set_tests_properties(network-dialog formatting semantic selection regression fundamentals canvas-contract ocr
         PROPERTIES TIMEOUT 120)
 endif()
 
