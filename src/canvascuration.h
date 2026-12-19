@@ -58,6 +58,18 @@ struct EvidenceVerification
     QString quote;          // resolved anchor quote, if any
     int page = -1;
     QRectF region;
+    // Resolved exact anchor locator (after character-checked AnchorResolver
+    // resolution against the placed Source revision).
+    int start = -1;
+    int end = -1;
+    QByteArray blockId;
+    int blockStart = 0;
+    int blockEnd = 0;
+    QRectF highlightRect;   // PDF page points when geometry is available
+    QString noteId;
+    QString anchorId;
+    QString sourceId;
+    QString revision;
 };
 
 using AnchorLookup = std::function<bool(const QString &noteId, const QString &anchorId, Anchor *out)>;

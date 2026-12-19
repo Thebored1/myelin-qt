@@ -1835,8 +1835,24 @@ int main(int argc, char **argv)
         CanvasObject recolored = widget.canvas().objects.first();
         recolored.fill = QStringLiteral("#ff5500");
         widget.updateSelectedObject(recolored);
-        check(widget.views().first().stale,
-              "content change on a targeted object also marks the view stale");
+        check(widget.views().first().stale
+                  && widget.views().first().sceneChanged
+                  && !widget.views().first().frameBroken,
+              "content change marks scene changed while retaining the camera frame");
+        error.clear();
+        check(!exportCanvas(widget.canvas(), store.canvasDirectory(work.id),
+                            store.curatedDirectory(work.id), staleOut, &error)
+                  && error.contains(QStringLiteral("acknowledgement")),
+              "scene content change requires author acknowledgement before export");
+        check(widget.acknowledgeViewScene(0)
+                  && !widget.views().first().stale
+                  && !widget.views().first().sceneChanged,
+              "acknowledging content changes keeps the camera and clears the scene warning");
+        recolored = widget.canvas().objects.first();
+        recolored.x = 55;
+        widget.updateSelectedObject(recolored);
+        check(widget.views().first().frameBroken,
+              "moving a targeted object marks a broken frame");
         widget.reframeView(0);
 
         CanvasWidget portrait;
@@ -1894,11 +1910,12 @@ int main(int argc, char **argv)
     {
         CanvasStore store;
         CanvasWork work = store.createCanvas();
-        const QString imgPath = sandbox.filePath(QStringLiteral("evidence-source.png"));
-        QImage img(80, 60, QImage::Format_RGB32);
-        img.fill(QColor(30, 90, 160));
-        check(img.save(imgPath), "evidence source image writes");
-        const QString copy = store.importSource(work.id, imgPath);
+        const QString textSourcePath = sandbox.filePath(QStringLiteral("evidence-source.txt"));
+        QFile evidenceSourceFile(textSourcePath);
+        evidenceSourceFile.open(QIODevice::WriteOnly);
+        evidenceSourceFile.write("Alpha establish Beta.\n");
+        evidenceSourceFile.close();
+        const QString copy = store.importSource(work.id, textSourcePath);
         CanvasObject claim;
         claim.id = QStringLiteral("claim"); claim.kind = QStringLiteral("text");
         claim.x = 80; claim.y = 80; claim.w = 260; claim.h = 80;
@@ -1960,7 +1977,7 @@ int main(int argc, char **argv)
         resolvedAnchor.text = QStringLiteral("establish");
         resolvedAnchor.sourceSha256 = sourceNow.sourceSha256;
         resolvedAnchor.page = 0;
-        resolvedAnchor.start = 4; resolvedAnchor.end = 13;
+        resolvedAnchor.start = 6; resolvedAnchor.end = 15;
         const CanvasCuration::AnchorLookup lookup =
             [&resolvedAnchor](const QString &noteId, const QString &anchorId, Anchor *out) {
                 if (noteId != QLatin1String("note-evidence")
@@ -1971,8 +1988,20 @@ int main(int argc, char **argv)
         const CanvasCuration::EvidenceVerification anchorVerified =
             CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2), lookup);
         check(anchorVerified.ok && anchorVerified.verified
-                  && anchorVerified.quote == QStringLiteral("establish"),
-              "note anchor resolves and verifies against the source revision");
+                  && anchorVerified.quote == QStringLiteral("establish")
+                  && anchorVerified.start == 6 && anchorVerified.end == 15
+                  && anchorVerified.sourceId == sourceNow.sourceId
+                  && anchorVerified.revision == sourceNow.sourceRevision,
+              "note anchor resolves and verifies exact characters against the placed revision");
+        Anchor corruptAnchor = resolvedAnchor;
+        corruptAnchor.start = 5; corruptAnchor.end = 14; // slice is " establish", not the quote
+        const CanvasCuration::AnchorLookup corruptLookup =
+            [&corruptAnchor](const QString &, const QString &, Anchor *out) {
+                if (out) *out = corruptAnchor;
+                return true;
+            };
+        check(!CanvasCuration::verifyCanvasEvidence(linked, linked.links.at(2), corruptLookup).ok,
+              "corrupt anchor offsets are rejected even with matching hash and lookup");
 
         // Round-trip preserves evidence locators; incomplete anchor degrades
         // to association rather than masquerading as verified support.
@@ -1988,6 +2017,35 @@ int main(int argc, char **argv)
         check(CanvasLink::fromJson(brokenAnchor).evidenceKind == QStringLiteral("association"),
               "incomplete anchor identity never remains verified evidence");
 
+        // Source-library continuity: a known SourceInfo.id becomes the
+        // library source identity; identical revisions dedupe to one private
+        // copy and same identity across another canvas.
+        {
+            const QString sameCopy = store.importSource(work.id, textSourcePath);
+            check(sameCopy == copy, "importing the same revision into one canvas dedupes the copy");
+            CanvasWork knownWork = store.createCanvas();
+            const QString knownCopy = store.importSource(knownWork.id, textSourcePath);
+            SourceInfo info;
+            info.kind = QStringLiteral("doi");
+            info.id = QStringLiteral("10.1234/evidence");
+            CanvasWidget knownWidget;
+            knownWidget.resize(800, 600); knownWidget.show(); settle(10);
+            knownWidget.setCanvasStore(&store); knownWidget.setCanvas(knownWork);
+            check(knownWidget.addSourceObject(knownCopy, info), "known SourceInfo source added");
+            const CanvasObject knownSource = knownWidget.selectedObject();
+            check(knownSource.sourceId == info.id && knownSource.sourceKind == info.kind
+                      && knownSource.sourceRevision
+                             == QString::fromLatin1(knownSource.sourceSha256.toHex()),
+                  "known SourceInfo identity is preserved on the Canvas source");
+            CanvasWidget otherWidget;
+            otherWidget.resize(800, 600); otherWidget.show(); settle(10);
+            otherWidget.setCanvasStore(&store);
+            otherWidget.setCanvas(store.createCanvas());
+            const QString otherCopy = store.importSource(otherWidget.canvas().id, textSourcePath);
+            check(otherWidget.addSourceObject(otherCopy), "second copy added without explicit info");
+            check(otherWidget.selectedObject().sourceId == info.id,
+                  "revision-hash registry binds subsequent copies to the known SourceInfo identity");
+        }
         check(store.save(widget.canvas()), "evidence canvas persists");
         const QString out = sandbox.filePath(QStringLiteral("evidence-export"));
         QDir().mkpath(out);
@@ -2021,6 +2079,21 @@ int main(int argc, char **argv)
         }
         check(foundAnchorVerified && foundAssociationLoose,
               "export marks verified anchor evidence and loose associations distinctly");
+        bool resolvedLocatorExported = false;
+        for (const QJsonValue &v : exportedLinks) {
+            const QJsonObject l = v.toObject();
+            const QJsonObject resolved = l.value(QStringLiteral("evidence_resolved")).toObject();
+            if (l.value(QStringLiteral("evidence")).toString() == QLatin1String("anchor")
+                && resolved.value(QStringLiteral("start")).toInt() == 6
+                && resolved.value(QStringLiteral("end")).toInt() == 15
+                && resolved.value(QStringLiteral("text")).toString() == QStringLiteral("establish")
+                && resolved.value(QStringLiteral("page")).toInt() == 0
+                && resolved.value(QStringLiteral("note_id")).toString() == QStringLiteral("note-evidence")
+                && resolved.value(QStringLiteral("anchor_id")).toString() == QStringLiteral("anchor-evidence")) {
+                resolvedLocatorExported = true;
+            }
+        }
+        check(resolvedLocatorExported, "export carries the resolved exact anchor locator");
     }
 
     // Source continuity: a placed non-image Source opens the real Source

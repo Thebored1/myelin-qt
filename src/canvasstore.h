@@ -34,7 +34,8 @@ struct CanvasObject
     int callout = 0;         // >0: numbered callout badge for text/label
     QString sourcePath;      // imported private copy inside the canvas folder
     QByteArray sourceSha256; // 32-byte hash of this private copy's bytes
-    QString sourceId;        // stable Source-library document identity
+    QString sourceId;        // Source-library identity (SourceInfo.id when known; else content-addressed)
+    QString sourceKind;      // SourceInfo.kind when known (doi | arxiv | local_file)
     QString sourceRevision;  // immutable revision identifier (sha256 hex of the bytes)
     int page = 0;            // PDF page (0-based); images have one surface
     QRectF sourceRect;       // PDF points / image pixels; empty = whole source
@@ -96,7 +97,10 @@ struct CanvasView
     QString fit = QStringLiteral("width"); // "width" | "frame"
     qreal referenceAspect = 0.0; // viewport w/h when authored
     QVector<QString> targetIds;  // intended objects (empty = objects in frame)
-    QString sceneSignature;      // SHA-256 of target/frame geometry at capture
+    QString frameSignature;      // SHA-256 of frame geometry/targets/source revision
+    QString sceneSignature;      // SHA-256 of content (text, colour, crop, data+recipe, links)
+    bool frameBroken = false;    // missing/moved targets or incompatible source revision
+    bool sceneChanged = false;   // content changed; camera retained, needs acknowledgement
     bool stale = false;
     QString staleReason;
     QJsonObject toJson() const;
@@ -237,7 +241,7 @@ public:
     // Stable Source-library identity for a content hash (persisted in the
     // source-library registry; revisions share library identity only when
     // explicitly linked through the registry).
-    QString sourceLibraryId(const QByteArray &sha);
+    QString sourceLibraryId(const QByteArray &sha, const QString &preferredId = QString());
     QString sourceLibraryRegistryPath() const { return m_sourceLibraryPath; }
 
 signals:

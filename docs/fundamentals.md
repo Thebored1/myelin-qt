@@ -75,12 +75,13 @@ instant and regressions fail the build.
 - PDF geometry comes from pdfium (`third_party/pdfium`, `dlopen`'d); QtPdf
   page text remains the offset authority. Never get geometry through
   `QPdfDocument::getSelection*` on a hot path (it re-parses the page).
-- Route views record intended framing (world frame, reference aspect,
-  target object IDs and a content+geometry signature including text, crop,
-  Source revision, visual data/recipe, links and groups). Viewport aspect
-  changes fit the intended frame; any content-affecting edit marks the view
-  stale. Never silently reroute a stale view: the author reframes it, and
-  stale views block export.
+- Route views record intended framing (world frame, reference aspect, target
+  object IDs) plus separate frame and scene signatures. Broken frames (target
+  moved/resized/removed or Source revision incompatible) block export until
+  reframed. Scene-content changes (text, colour, crop, visual data/recipe,
+  links, groups) retain the existing camera and require explicit author
+  acknowledgement; they never silently reroute or force routine reframing.
+  Viewport aspect changes fit the intended frame.
 
 **Enforcement:** `perf-bench` ctest, `MYELIN_PERF_SCALE` only scales budgets on
 slow CI machines, and `fundamentals-test` checks the benchmark gate exists and
@@ -129,18 +130,26 @@ objects stay native.
 - Licence/bundling decisions are per file/location; a CC BY preprint never
   makes a publisher PDF bundleable.
 - Canvas source objects and the canvas source manifest record three distinct
-  things: the private-copy bytes hash (`source_sha256`), a stable
-  Source-library document identity (`source_id`), and its immutable revision
-  (`source_revision`). Export comparison/process verification recalculates the
-  actual bytes (never the size/mtime metadata cache); replaced or missing bytes
-  block export loudly, old curated stages cannot silently resolve against
-  changed bytes, and verification failure is surfaced inside the Canvas
-  (persistent warning banner) rather than only logs/export errors.
+  things: the private-copy bytes hash (`source_sha256`), the Source-library
+  document identity (`source_id`: the existing `SourceInfo.id` when known,
+  otherwise the deterministic content-addressed `sha256:<hex>` identity), and
+  its immutable revision (`source_revision`). Importing identical bytes into a
+  canvas deduplicates the private copy by revision hash; subsequent copies
+  inherit the known `SourceInfo` identity binding. Export/compare/process
+  verification recalculates the actual bytes (never the size/mtime metadata
+  cache); replaced or missing bytes block export loudly, old curated stages
+  cannot silently resolve against changed bytes, and verification failure is
+  surfaced inside the Canvas (persistent warning banner) rather than only
+  logs/export errors.
 - Evidence identity is separate from presentation. `CanvasLink` may carry an
   existing note anchor ID or a visual-region locator bound to the Source
   revision; whole-object links are explicitly loose associations and are never
-  presented or exported as verified support. Camera framing lives in
-  `CanvasView`, not in the evidence claim.
+  presented or exported as verified support. Anchor evidence is verified by
+  `AnchorResolver` against the placed revision's actual page text at the exact
+  recorded offsets (a matching hash plus unchecked offsets is rejected), and
+  export carries the resolved page/start/end/block/quote locator. Following an
+  evidence link opens the exact span/region in the Source surface; camera
+  framing lives in `CanvasView`, not in the evidence claim.
 - Canvas export fails loudly if a source file/page is missing, unreadable or
   cannot be rendered; it never degrades to a placeholder and returns success.
 

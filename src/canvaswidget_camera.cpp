@@ -101,7 +101,53 @@ QRectF CanvasWidget::currentVisibleWorldRect() const
                   viewportToWorld(QPointF(width(), height()))).normalized();
 }
 
-QString CanvasWidget::computeViewSignature(const CanvasView &view)
+QString CanvasWidget::computeViewFrameSignature(const CanvasView &view)
+{
+    QStringList lines;
+    auto contentHash = [](const QJsonObject &object) {
+        return QString::fromLatin1(QCryptographicHash::hash(
+            QJsonDocument(object).toJson(QJsonDocument::Compact),
+            QCryptographicHash::Sha256).toHex());
+    };
+    auto frameObject = [](const CanvasObject &object) {
+        QJsonObject f{
+            {QStringLiteral("id"), object.id},
+            {QStringLiteral("kind"), object.kind},
+            {QStringLiteral("x"), object.x}, {QStringLiteral("y"), object.y},
+            {QStringLiteral("w"), object.w}, {QStringLiteral("h"), object.h},
+        };
+        if (object.kind == QLatin1String("source")) {
+            f.insert(QStringLiteral("source_id"), object.sourceId);
+            f.insert(QStringLiteral("source_revision"), object.sourceRevision);
+            f.insert(QStringLiteral("source_sha256"),
+                     QString::fromLatin1(object.sourceSha256.toHex()));
+        }
+        return f;
+    };
+    if (!view.targetIds.isEmpty()) {
+        for (const QString &id : view.targetIds) {
+            const int index = objectIndexForId(id);
+            if (index < 0) {
+                lines.append(id + QStringLiteral("=missing"));
+                continue;
+            }
+            lines.append(id + QLatin1Char('=') + contentHash(frameObject(m_canvas.objects.at(index))));
+        }
+    } else if (!view.frame.isEmpty()) {
+        for (int i = 0; i < m_canvas.objects.size(); ++i) {
+            if (!objectBounds(i).intersects(view.frame)) continue;
+            const CanvasObject &object = m_canvas.objects.at(i);
+            lines.append(object.id + QLatin1Char('=') + contentHash(frameObject(object)));
+        }
+    } else {
+        return {};
+    }
+    std::sort(lines.begin(), lines.end());
+    return QString::fromLatin1(QCryptographicHash::hash(
+        lines.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+
+QString CanvasWidget::computeViewContentSignature(const CanvasView &view)
 {
     QStringList lines;
     QSet<QString> scopeIds;
@@ -109,6 +155,15 @@ QString CanvasWidget::computeViewSignature(const CanvasView &view)
         return QString::fromLatin1(QCryptographicHash::hash(
             QJsonDocument(object).toJson(QJsonDocument::Compact),
             QCryptographicHash::Sha256).toHex());
+    };
+    auto sceneObject = [](const CanvasObject &object) {
+        QJsonObject json = object.toJson();
+        // Geometry and source-revision identity belong to the frame signature.
+        for (const char *key : {"x", "y", "w", "h", "source_path", "source_sha256",
+                                "source_id", "source_revision", "source_kind"}) {
+            json.remove(QLatin1String(key));
+        }
+        return json;
     };
     if (!view.targetIds.isEmpty()) {
         for (const QString &id : view.targetIds) {
@@ -118,21 +173,18 @@ QString CanvasWidget::computeViewSignature(const CanvasView &view)
                 continue;
             }
             scopeIds.insert(id);
-            lines.append(id + QLatin1Char('=') + contentHash(m_canvas.objects.at(index).toJson()));
+            lines.append(id + QLatin1Char('=') + contentHash(sceneObject(m_canvas.objects.at(index))));
         }
     } else if (!view.frame.isEmpty()) {
         for (int i = 0; i < m_canvas.objects.size(); ++i) {
-            const QRectF b = objectBounds(i);
-            if (!b.intersects(view.frame)) continue;
+            if (!objectBounds(i).intersects(view.frame)) continue;
             const QString id = m_canvas.objects.at(i).id;
             scopeIds.insert(id);
-            lines.append(id + QLatin1Char('=') + contentHash(m_canvas.objects.at(i).toJson()));
+            lines.append(id + QLatin1Char('=') + contentHash(sceneObject(m_canvas.objects.at(i))));
         }
     } else {
         return {};
     }
-    // Links and groups that join the view's objects also affect what the view
-    // means (evidence, relationships, grouping).
     for (const CanvasLink &link : m_canvas.links) {
         if (!scopeIds.contains(link.fromId) || !scopeIds.contains(link.toId)) continue;
         lines.append(QStringLiteral("link:") + link.id + QLatin1Char('=')
@@ -149,9 +201,8 @@ QString CanvasWidget::computeViewSignature(const CanvasView &view)
         }
     }
     std::sort(lines.begin(), lines.end());
-    return QString::fromLatin1(
-        QCryptographicHash::hash(lines.join(QLatin1Char('\n')).toUtf8(),
-                                 QCryptographicHash::Sha256).toHex());
+    return QString::fromLatin1(QCryptographicHash::hash(
+        lines.join(QLatin1Char('\n')).toUtf8(), QCryptographicHash::Sha256).toHex());
 }
 
 void CanvasWidget::populateViewIntent(CanvasView &view)
@@ -165,7 +216,10 @@ void CanvasWidget::populateViewIntent(CanvasView &view)
             view.targetIds.append(m_canvas.objects.at(index).id);
         }
     }
-    view.sceneSignature = computeViewSignature(view);
+    view.frameSignature = computeViewFrameSignature(view);
+    view.sceneSignature = computeViewContentSignature(view);
+    view.frameBroken = false;
+    view.sceneChanged = false;
     view.stale = false;
     view.staleReason.clear();
 }
@@ -174,14 +228,28 @@ void CanvasWidget::refreshViewStaleness()
 {
     bool changed = false;
     for (CanvasView &view : m_canvas.views) {
-        if (view.sceneSignature.isEmpty()) continue; // legacy view: camera only
-        const QString signature = computeViewSignature(view);
-        const bool stale = signature != view.sceneSignature;
-        if (stale != view.stale) {
+        if (view.frameSignature.isEmpty() && view.sceneSignature.isEmpty()) continue; // legacy
+        const QString frameSig = computeViewFrameSignature(view);
+        const QString contentSig = computeViewContentSignature(view);
+        const bool frameBroken = !view.frameSignature.isEmpty()
+            && frameSig != view.frameSignature;
+        const bool sceneChanged = !view.sceneSignature.isEmpty()
+            && contentSig != view.sceneSignature;
+        const bool stale = frameBroken || sceneChanged;
+        QString reason;
+        if (frameBroken) {
+            reason = tr("Target objects moved, resized or disappeared, or the Source revision changed. "
+                        "Reframe the view before publishing.");
+        } else if (sceneChanged) {
+            reason = tr("Scene content (text, colour, crop or visual data/recipe) changed. "
+                        "The camera is retained; acknowledge the change or reframe.");
+        }
+        if (frameBroken != view.frameBroken || sceneChanged != view.sceneChanged
+            || stale != view.stale || reason != view.staleReason) {
+            view.frameBroken = frameBroken;
+            view.sceneChanged = sceneChanged;
             view.stale = stale;
-            view.staleReason = stale
-                ? tr("Objects in this view moved, resized or disappeared after it was authored.")
-                : QString();
+            view.staleReason = reason;
             changed = true;
         }
     }
@@ -352,7 +420,9 @@ bool CanvasWidget::reframeView(int index)
     populateViewIntent(updated);
     const CanvasView &old = m_canvas.views.at(index);
     if (updated.name == old.name && updated.frame == old.frame
-        && updated.targetIds == old.targetIds && updated.sceneSignature == old.sceneSignature
+        && updated.targetIds == old.targetIds
+        && updated.frameSignature == old.frameSignature
+        && updated.sceneSignature == old.sceneSignature
         && qAbs(updated.centerX - old.centerX) < 1e-6
         && qAbs(updated.centerY - old.centerY) < 1e-6
         && qAbs(updated.zoom - old.zoom) < 1e-9 && !old.stale) {
@@ -364,6 +434,27 @@ bool CanvasWidget::reframeView(int index)
     emit viewsChanged();
     emit edited();
     emit statusMessage(tr("Updated view %1 to the current camera").arg(index + 1));
+    update();
+    return true;
+}
+
+bool CanvasWidget::acknowledgeViewScene(int index)
+{
+    if (index < 0 || index >= m_canvas.views.size()) return false;
+    CanvasView &view = m_canvas.views[index];
+    if (view.frameBroken) return false; // framing must be repaired first
+    const QString contentSig = computeViewContentSignature(view);
+    if (contentSig == view.sceneSignature && !view.sceneChanged) return false;
+    pushUndoSnapshot(QStringLiteral("Acknowledge view content"));
+    view.sceneSignature = contentSig;
+    view.sceneChanged = false;
+    view.stale = view.frameBroken;
+    view.staleReason = view.frameBroken
+        ? tr("Target objects moved, resized or disappeared, or the Source revision changed.")
+        : QString();
+    emit viewsChanged();
+    emit edited();
+    emit statusMessage(tr("Acknowledged content changes for view %1; camera retained").arg(index + 1));
     update();
     return true;
 }

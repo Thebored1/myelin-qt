@@ -3,6 +3,7 @@
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
+#include "canvascuration.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
 #include "sourceexcursion.h"
@@ -187,16 +188,19 @@ void MainWindow::refreshCanvasViews()
     const QVector<CanvasView> &views = m_canvas->views();
     for (int i = 0; i < views.size(); ++i) {
         const CanvasView &view = views.at(i);
+        const QString staleBadge = view.frameBroken ? tr("  ⚠ broken frame")
+            : view.sceneChanged ? tr("  ⚠ scene changed") : QString();
         auto *item = new QListWidgetItem(
             tr("%1   %2%3").arg(i + 1)
                 .arg(view.name.isEmpty() ? tr("View %1").arg(i + 1) : view.name)
-                .arg(view.stale ? tr("  ⚠ stale") : QString()),
+                .arg(staleBadge),
             m_canvasViews);
         item->setToolTip(view.stale
-            ? tr("Stale view: %1\nRight-click → Update to current camera or remove it.")
+            ? tr("%1\nRight-click → Update to current camera%2 or remove it.")
                   .arg(view.staleReason.isEmpty()
-                           ? tr("Objects in this view changed since it was authored.")
-                           : view.staleReason)
+                           ? tr("This view no longer matches its intended state.")
+                           : view.staleReason,
+                       view.frameBroken ? QString() : tr(" / Acknowledge content change"))
             : tr("Camera at (%1, %2), %3% zoom\n"
                  "Click to fly there · double-click to rename · right-click for more")
                   .arg(qRound(view.centerX))
@@ -439,6 +443,27 @@ void MainWindow::linkCanvasObject()
             return;
         }
     }
+    {
+        CanvasWork preview = m_canvas->canvas();
+        preview.links.append(link);
+        const CanvasCuration::AnchorLookup verifyLookup =
+            [this](const QString &noteId, const QString &anchorId, Anchor *out) -> bool {
+                const Note *n = m_store->note(noteId);
+                if (!n) return false;
+                const QVector<int> pieces = Note::anchorIndices(n->anchors, anchorId);
+                if (pieces.isEmpty()) return false;
+                if (out) *out = n->anchors.at(pieces.first());
+                return true;
+            };
+        const CanvasCuration::EvidenceVerification verified =
+            CanvasCuration::verifyCanvasEvidence(preview, link, verifyLookup);
+        if (!verified.ok) {
+            QMessageBox::information(this, tr("Link evidence"),
+                tr("This evidence locator cannot be verified against the placed Source: %1")
+                    .arg(verified.reason));
+            return;
+        }
+    }
     if (!m_canvas->addCanvasLink(link)) {
         QMessageBox::information(this, tr("Link evidence"),
             tr("That link already exists or its evidence identity could not be stored."));
@@ -474,9 +499,38 @@ void MainWindow::addCanvasSource()
                              tr("Could not copy the source into the canvas."));
         return;
     }
-    if (!m_canvas->addSourceObject(copy)) {
-        QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
-        QFile::remove(copy);
+    // Preserve the Source-library relationship when this revision is already
+    // known by a note/paper SourceInfo; otherwise detect an arXiv/DOI identity
+    // from the file name/first page. Dedupe subsequent copies by revision hash.
+    SourceInfo sourceInfo;
+    const QByteArray copiedSha = AnchorResolver::fileSha256(copy);
+    for (const Note &note : m_store->notes()) {
+        for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
+            if (it.value().id.isEmpty()) continue;
+            if (it.key() == path || it.key() == copy
+                || AnchorResolver::cachedFileSha256(it.key()) == copiedSha) {
+                sourceInfo = it.value();
+                break;
+            }
+        }
+        if (!sourceInfo.id.isEmpty()) break;
+    }
+    if (sourceInfo.id.isEmpty()) {
+        QString firstPage;
+        if (QFileInfo(path).suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
+            QPdfDocument probe;
+            if (probe.load(copy) == QPdfDocument::Error::None && probe.pageCount() > 0) {
+                firstPage = probe.getAllText(0).text();
+            }
+        }
+        sourceInfo = SourceInfo::detect(QFileInfo(path).fileName(), firstPage);
+    }
+    if (!m_canvas->addSourceObject(copy, sourceInfo)) {
+        // Never remove a deduplicated private copy still referenced by the Work.
+        if (!m_canvas->canvas().sources.contains(copy)) {
+            QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);
+            QFile::remove(copy);
+        }
     } else {
         m_canvas->setFocus();
     }
@@ -817,26 +871,82 @@ void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF
         image = reader.read(); // native full resolution
         extent = QSizeF(image.size());
     } else if (suffix == QLatin1String("pdf")) {
+        // The real SourcePane opens PDFs directly at the page/region, so no
+        // pre-rendered fallback image is needed here.
         QPdfDocument document;
         if (document.load(path) == QPdfDocument::Error::None && document.pageCount() > 0) {
             page = qBound(0, page, document.pageCount() - 1);
-            const QSizeF points = document.pagePointSize(page);
-            extent = points;
-            // High-resolution page raster for inspection; the original file
-            // can also be opened in its own application.
-            qreal scale = 3.0;
-            const qreal largest = qMax(points.width(), points.height()) * scale;
-            if (largest > 4096.0) scale *= 4096.0 / largest;
-            const QSize target(qMax(1, qRound(points.width() * scale)),
-                               qMax(1, qRound(points.height() * scale)));
-            QPdfDocumentRenderOptions options;
-            options.setScaledSize(target);
-            image = document.render(page, target, options);
         }
     }
-    SourceExcursionDialog dialog(path, image, extent,
-                                 extent.isEmpty() ? QRectF() : sourceRect,
+    SourceExcursionDialog dialog(path, image, extent, sourceRect,
                                  page, m_history, this);
     dialog.exec();
+}
+
+void MainWindow::openCanvasEvidence(const CanvasLink &link)
+{
+    if (!m_canvas || !m_canvases) return;
+    const CanvasWork live = m_canvas->canvas();
+    const CanvasCuration::AnchorLookup lookup =
+        [this](const QString &noteId, const QString &anchorId, Anchor *out) -> bool {
+            const Note *note = m_store->note(noteId);
+            if (!note) return false;
+            const QVector<int> pieces = Note::anchorIndices(note->anchors, anchorId);
+            if (pieces.isEmpty()) return false;
+            if (out) *out = note->anchors.at(pieces.first());
+            return true;
+        };
+    const CanvasCuration::EvidenceVerification evidence =
+        CanvasCuration::verifyCanvasEvidence(live, link, lookup);
+    if (!evidence.ok || !evidence.verified) {
+        if (m_canvasStatus) {
+            m_canvasStatus->setText(evidence.ok
+                ? tr("Loose association — not verified evidence")
+                : tr("Evidence link could not be verified: %1").arg(evidence.reason));
+        }
+        return;
+    }
+    const CanvasObject *source = nullptr;
+    for (const CanvasObject &object : live.objects) {
+        if (object.id == link.toId) { source = &object; break; }
+    }
+    if (!source || source->kind != QLatin1String("source")) {
+        if (m_canvasStatus) m_canvasStatus->setText(tr("The placed Source for this evidence is missing."));
+        return;
+    }
+    if (evidence.kind == QLatin1String("anchor")) {
+        const Note *note = m_store->note(evidence.noteId);
+        if (!note) {
+            if (m_canvasStatus) m_canvasStatus->setText(tr("The note containing this evidence anchor is missing."));
+            return;
+        }
+        const QVector<int> pieces = Note::anchorIndices(note->anchors, evidence.anchorId);
+        if (pieces.isEmpty()) {
+            if (m_canvasStatus) m_canvasStatus->setText(tr("The evidence anchor is missing."));
+            return;
+        }
+        Anchor resolved = note->anchors.at(pieces.first());
+        resolved.text = evidence.quote;
+        resolved.page = quint16(evidence.page);
+        resolved.start = quint32(evidence.start);
+        resolved.end = quint32(evidence.end);
+        resolved.sourceSha256 = source->sourceSha256;
+        resolved.sourceUri = source->sourcePath;
+        resolved.blockId = evidence.blockId;
+        resolved.blockStart = quint32(evidence.blockStart);
+        resolved.blockEnd = quint32(evidence.blockEnd);
+        SourceExcursionDialog dialog(source->sourcePath, QImage(), QSizeF(), QRectF(),
+                                     evidence.page, m_history, this);
+        dialog.showEvidenceAnchor(resolved);
+        dialog.exec();
+        if (m_canvasStatus) m_canvasStatus->setText(tr("Opened verified note anchor at the exact span"));
+        return;
+    }
+    if (evidence.kind == QLatin1String("region")) {
+        const QRectF region = !evidence.region.isEmpty() ? evidence.region : evidence.highlightRect;
+        showSourceExcursion(source->sourcePath, evidence.page, region);
+        if (m_canvasStatus) m_canvasStatus->setText(tr("Opened verified visual region on page %1")
+                                                        .arg(evidence.page + 1));
+    }
 }
 

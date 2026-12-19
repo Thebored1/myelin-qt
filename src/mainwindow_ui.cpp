@@ -493,6 +493,7 @@ void MainWindow::buildUi()
         m_canvasStatus->setText(message);
     });
     connect(m_canvas, &CanvasWidget::followSourceRequested, this, &MainWindow::showSourceExcursion);
+    connect(m_canvas, &CanvasWidget::evidenceLinkActivated, this, &MainWindow::openCanvasEvidence);
     connect(m_canvas, &CanvasWidget::historyRestored, this, [this] {
         if (!m_canvas || !m_canvasTitle) return;
         const QString title = m_canvas->canvas().title;

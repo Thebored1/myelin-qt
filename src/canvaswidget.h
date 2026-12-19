@@ -1,6 +1,7 @@
 #pragma once
 
 #include "canvasstore.h"
+#include "anchor.h"
 
 #include <QElapsedTimer>
 #include <QHash>
@@ -47,7 +48,7 @@ public:
     void addLabelObject();
     void addShapeObject(const QString &shape);
     void addVisualObject(const QString &visualKind);
-    bool addSourceObject(const QString &path);
+    bool addSourceObject(const QString &path, const SourceInfo &info = SourceInfo());
     void removeSelectedObject();
 
     // Editable composition operations. All stay vector/data on the canvas.
@@ -112,6 +113,9 @@ public:
     void moveView(int from, int to);
     bool renameView(int index, const QString &name);
     bool reframeView(int index); // record the current camera into an existing view
+    // Scene-content changes retain the camera; this acknowledges the current
+    // scene without breaking the framing. Broken frames must be reframed.
+    bool acknowledgeViewScene(int index);
     // Effective zoom for the current viewport (viewport-aspect fit for views
     // authored with an intended frame; legacy views keep their stored zoom).
     qreal effectiveViewZoom(const CanvasView &view) const;
@@ -141,6 +145,7 @@ signals:
     void viewsChanged();
     void selectionChanged();
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
+    void evidenceLinkActivated(const CanvasLink &link);
     void exploringChanged(bool exploring);
     // Emitted only when the nearest route view changes (not per scroll step).
     void routeViewChanged(int index);
@@ -195,7 +200,8 @@ private:
     void unindexObject(int index, const QRectF &bounds);
     void indexObject(int index, const QRectF &bounds);
     void recomputeContentHeight();
-    QString computeViewSignature(const CanvasView &view);
+    QString computeViewFrameSignature(const CanvasView &view);
+    QString computeViewContentSignature(const CanvasView &view);
     void populateViewIntent(CanvasView &view);
     QRectF currentVisibleWorldRect() const;
     void refreshViewStaleness();

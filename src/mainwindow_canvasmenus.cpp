@@ -280,6 +280,13 @@ void MainWindow::showCanvasViewMenu(const QPoint &pos)
         menu.addAction(tr("Go to view"), this, [this, row] { m_canvas->goToView(row, true); });
         if (composing) {
             menu.addAction(tr("Rename…"), this, [this, row] { renameCanvasView(row); });
+            if (row < m_canvas->views().size() && m_canvas->views().at(row).sceneChanged
+                && !m_canvas->views().at(row).frameBroken) {
+                menu.addAction(tr("Acknowledge content change (keep camera)"), this, [this, row] {
+                    m_canvas->acknowledgeViewScene(row);
+                    m_canvasViews->setCurrentRow(row);
+                });
+            }
             menu.addAction(tr("Update to current camera"), this, [this, row] {
                 m_canvas->reframeView(row);
                 m_canvasViews->setCurrentRow(row);

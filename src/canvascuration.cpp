@@ -4,6 +4,10 @@
 
 #include "canvasvisuals.h"
 #include "canvaswidget.h"
+#include <QTextDocument>
+#include <QPdfSelection>
+#include <QPdfDocument>
+#include "sourceblock.h"
 #include "theme.h"
 
 #include <QCheckBox>
@@ -370,6 +374,54 @@ bool verifyPayloadSources(const AlternativePayload &payload, QStringList *errors
     return verifyWorkSources(temporary, errors);
 }
 
+namespace {
+// Page text from the actual placed Source bytes, using the same offset
+// authority as anchors: QtPdf page text for PDFs, displayed/plain text for
+// other native source formats.
+QString placedSourcePageText(const CanvasObject &source, int page, QPdfDocument **outPdf,
+                             QString *error)
+{
+    if (outPdf) *outPdf = nullptr;
+    const QFileInfo info(source.sourcePath);
+    const QString suffix = info.suffix().toLower();
+    if (suffix == QLatin1String("pdf")) {
+        if (!info.isFile()) {
+            if (error) *error = QStringLiteral("placed Source file is missing");
+            return {};
+        }
+        QPdfDocument *pdf = new QPdfDocument;
+        if (pdf->load(source.sourcePath) != QPdfDocument::Error::None || pdf->pageCount() <= 0) {
+            delete pdf;
+            if (error) *error = QStringLiteral("placed Source PDF could not be opened");
+            return {};
+        }
+        if (page < 0 || page >= pdf->pageCount()) {
+            delete pdf;
+            if (error) *error = QStringLiteral("anchor page %1 is outside the placed Source").arg(page + 1);
+            return {};
+        }
+        const QString text = pdf->getAllText(page).text();
+        if (outPdf) *outPdf = pdf;
+        else delete pdf;
+        return text;
+    }
+    if (page != 0) {
+        if (error) *error = QStringLiteral("text anchors must point to page 1");
+        return {};
+    }
+    bool plain = false;
+    const QString content = SourceBlockExtractor::sourceContent(source.sourcePath, &plain);
+    if (content.isNull()) {
+        if (error) *error = QStringLiteral("placed Source text could not be loaded");
+        return {};
+    }
+    if (plain) return content;
+    QTextDocument doc;
+    doc.setHtml(content);
+    return doc.toPlainText();
+}
+} // namespace
+
 EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLink &link,
                                           const AnchorLookup &anchorLookup)
 {
@@ -440,11 +492,59 @@ EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLi
                              .arg(link.evidenceAnchorId);
             return out;
         }
+        // Resolve against the placed revision's actual text and require the
+        // exact characters at the recorded offsets. A matching hash plus an
+        // unchecked start/end is not verified evidence.
+        QPdfDocument *pdf = nullptr;
+        QString textError;
+        const QString pageText = placedSourcePageText(*to, int(anchor.page), &pdf, &textError);
+        if (!textError.isEmpty()) {
+            delete pdf;
+            out.reason = textError;
+            return out;
+        }
+        const ResolveResult resolved = AnchorResolver::resolve(anchor, pageText, to->sourceSha256);
+        if (resolved.status != AnchorStatus::Exact) {
+            delete pdf;
+            out.reason = QStringLiteral("anchor characters do not match at the recorded offsets in "
+                                        "the placed Source (status: %1)")
+                             .arg(anchorStatusName(resolved.status));
+            return out;
+        }
+        if (resolved.anchor.text != anchor.text
+            || resolved.anchor.page != anchor.page
+            || resolved.anchor.start != anchor.start
+            || resolved.anchor.end != anchor.end) {
+            delete pdf;
+            out.reason = QStringLiteral("anchor resolution did not preserve the exact locator");
+            return out;
+        }
         out.ok = true;
         out.verified = true;
-        out.quote = anchor.text;
-        out.page = int(anchor.page);
-        out.reason = QStringLiteral("verified note anchor");
+        out.quote = resolved.anchor.text;
+        out.page = int(resolved.anchor.page);
+        out.start = int(resolved.anchor.start);
+        out.end = int(resolved.anchor.end);
+        out.blockId = resolved.anchor.blockId;
+        out.blockStart = int(resolved.anchor.blockStart);
+        out.blockEnd = int(resolved.anchor.blockEnd);
+        out.noteId = link.evidenceNoteId;
+        out.anchorId = link.evidenceAnchorId;
+        out.sourceId = to->sourceId;
+        out.revision = sourceHex;
+        if (pdf) {
+            const int length = out.end - out.start;
+            const QPdfSelection selection = pdf->getSelectionAtIndex(out.page, out.start, length);
+            QRectF bounds;
+            for (const QPolygonF &polygon : selection.bounds()) {
+                const QRectF r = polygon.boundingRect();
+                if (r.isEmpty()) continue;
+                bounds = bounds.isEmpty() ? r : bounds.united(r);
+            }
+            out.highlightRect = bounds;
+            delete pdf;
+        }
+        out.reason = QStringLiteral("verified note anchor at the exact characters");
         return out;
     }
     // Visual-region locator.
@@ -458,10 +558,36 @@ EvidenceVerification verifyCanvasEvidence(const CanvasWork &work, const CanvasLi
         out.reason = QStringLiteral("visual-region evidence has invalid dimensions");
         return out;
     }
+    const QFileInfo sourceInfo(to->sourcePath);
+    if (sourceInfo.suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
+        QPdfDocument pdf;
+        if (!sourceInfo.isFile() || pdf.load(to->sourcePath) != QPdfDocument::Error::None
+            || pdf.pageCount() <= 0) {
+            out.reason = QStringLiteral("placed Source PDF could not be opened for region verification");
+            return out;
+        }
+        if (link.evidencePage < 0 || link.evidencePage >= pdf.pageCount()) {
+            out.reason = QStringLiteral("visual-region page %1 is outside the placed Source")
+                             .arg(link.evidencePage + 1);
+            return out;
+        }
+        const QSizeF pageSize = pdf.pagePointSize(link.evidencePage);
+        if (!link.evidenceRegion.isEmpty() && pageSize.width() > 0 && pageSize.height() > 0
+            && !QRectF(QPointF(0, 0), pageSize).intersects(link.evidenceRegion)) {
+            out.reason = QStringLiteral("visual-region geometry lies outside the placed Source page");
+            return out;
+        }
+    } else if (link.evidencePage != 0) {
+        out.reason = QStringLiteral("non-PDF Source regions must point to page 1");
+        return out;
+    }
     out.ok = true;
     out.verified = true;
     out.page = link.evidencePage;
     out.region = link.evidenceRegion;
+    out.highlightRect = link.evidenceRegion;
+    out.sourceId = to->sourceId;
+    out.revision = sourceHex;
     out.reason = QStringLiteral("verified visual region on page %1").arg(link.evidencePage + 1);
     return out;
 }
@@ -994,9 +1120,13 @@ CanvasProcessDialog::CanvasProcessDialog(
                 }
             }
             for (const CanvasLink &link : canvas.links) {
-                if (link.fromId == id || link.toId == id) {
-                    details.append(tr("Support link: %1 — %2").arg(link.label, link.id));
-                }
+                if (link.fromId != id && link.toId != id) continue;
+                const bool evidence = link.isVerifiedEvidence();
+                details.append(evidence
+                    ? tr("Evidence (%1): %2 — %3")
+                          .arg(CanvasCuration::evidenceStatusSuffix(link), link.label, link.id)
+                    : tr("Loose association (not verified evidence): %1 — %2")
+                          .arg(link.label, link.id));
             }
             workPreview->selectObjects({id});
             const QRectF bounds = object->bounds().adjusted(-40, -40, 40, 40);

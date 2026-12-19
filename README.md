@@ -264,21 +264,27 @@ content-addressed by document bytes instead, so they follow the file.
 
 ## Source identity, route intent and exported reader interactions
 
-- Canvas source windows and the canvas source manifest record the private-copy SHA-256, a stable
-  Source-library identity and the immutable source revision. Verification recalculates actual bytes
-  (never a size/mtime cache); replaced or missing bytes fail verification, show a persistent warning
-  banner inside the Canvas, and block export. Export also fails if a PDF page cannot be rendered or
-  an image is unreadable; the exported reader shows an explicit **Incomplete publication** banner
-  if a bundled asset is missing or fails to load.
+- Canvas source windows and the canvas source manifest record the private-copy SHA-256, the
+  Source-library identity (the existing `SourceInfo.id` when known, else deterministic
+  `sha256:<hex>`) and the immutable source revision. Identical revisions dedupe to one private copy
+  per canvas and subsequent copies inherit known SourceInfo bindings. Verification recalculates
+  actual bytes (never a size/mtime cache); replaced or missing bytes fail verification, show a
+  persistent warning banner inside the Canvas, and block export. Export also fails if a PDF page
+  cannot be rendered or an image is unreadable; the exported reader shows an explicit
+  **Incomplete publication** banner if a bundled asset is missing or fails to load.
 - Whole-object links are explicitly **associations** (loose, not verified evidence). The Link dialog
-  can bind a claim to an existing note anchor or a visual-region locator on the placed Source; the
-  link carries the Source-library identity and source revision, while the route/view stays separate
-  and controls only how the evidence is revealed. Export blocks unresolved anchor evidence and
-  marks verified evidence and loose associations distinctly.
-- Each authored view records its intended frame, reference aspect, target objects and a geometry
-  signature. Moving, resizing or removing intended objects marks the view **⚠ stale**; reframe it
-  (right-click → Update to current camera) before publishing. Stale views are never silently
-  rerouted and block export.
+  can bind a claim to an existing note anchor or a visual-region locator on the placed Source. Anchor
+  evidence is resolved with `AnchorResolver` against the placed revision's actual page text at the
+  exact recorded offsets; a corrupt offset is rejected even if the hash and ID match. Verified links
+  open the exact span/region in the Source surface and export the resolved locator
+  (`page/start/end/block/quote/rect`); unresolved anchor evidence blocks export. Loose associations
+  are marked distinctly and never presented as verified support.
+- Each authored view records its intended frame, reference aspect, target objects and separate
+  frame/scene signatures. Moving, resizing, removing or changing the Source revision of intended
+  objects marks a **⚠ broken frame** and blocks export until reframed (right-click → Update to
+  current camera). Text, colour, crop or visual data/recipe changes mark **⚠ scene changed**: the
+  camera is retained and the author acknowledges the content change (right-click → Acknowledge
+  content change) before publishing. Views are never silently rerouted.
 - The desktop and exported readers share one visual display list (timeline/matrix/radar/map/
   relations calculations are computed once in C++ and painted by the web reader), so value scaling,
   proportions and colours do not drift between platforms.

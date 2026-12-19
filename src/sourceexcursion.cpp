@@ -168,6 +168,7 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
         // surface (selection, marks, search, Liquid, page navigation and
         // history) at the same identity and page/region, not a dead image.
         auto *pane = new SourcePane(this);
+        m_sourcePane = pane;
         pane->setHistoryStore(history);
         pane->setExcursionMode(true);
         pane->loadNoteDocuments({path}, false);
@@ -263,4 +264,14 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
     resize(qMin(w, screen.width() - 40), qMin(h, screen.height() - 60));
     view->fitImage();
     QTimer::singleShot(0, view, &ImageInspectView::fitImage);
+}
+
+void SourceExcursionDialog::showEvidenceAnchor(const Anchor &anchor)
+{
+    m_pendingAnchor = anchor;
+    if (!m_sourcePane) return;
+    SourcePane *pane = m_sourcePane;
+    QTimer::singleShot(0, pane, [pane, anchor] {
+        pane->showAnchor(anchor, AnchorStatus::Exact, 1);
+    });
 }

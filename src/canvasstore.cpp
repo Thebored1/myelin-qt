@@ -77,6 +77,7 @@ QJsonObject CanvasObject::toJson() const
     if (!sourcePath.isEmpty()) o.insert(QStringLiteral("source_path"), sourcePath);
     if (sourceSha256.size() == 32) o.insert(QStringLiteral("source_sha256"), shaToHex(sourceSha256));
     if (!sourceId.isEmpty()) o.insert(QStringLiteral("source_id"), sourceId);
+    if (!sourceKind.isEmpty()) o.insert(QStringLiteral("source_kind"), sourceKind);
     if (!sourceRevision.isEmpty()) o.insert(QStringLiteral("source_revision"), sourceRevision);
     if (!sourceRect.isNull() && sourceRect.width() > 0 && sourceRect.height() > 0) {
         o.insert(QStringLiteral("source_rect"), rectArray(sourceRect));
@@ -119,6 +120,7 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.sourcePath = json.value(QStringLiteral("source_path")).toString();
     o.sourceSha256 = shaFromHex(json.value(QStringLiteral("source_sha256")));
     o.sourceId = json.value(QStringLiteral("source_id")).toString();
+    o.sourceKind = json.value(QStringLiteral("source_kind")).toString();
     o.sourceRevision = json.value(QStringLiteral("source_revision")).toString();
     o.page = qMax(0, json.value(QStringLiteral("page")).toInt());
     o.sourceRect = rectFromArray(json.value(QStringLiteral("source_rect")).toArray());
@@ -209,7 +211,10 @@ QJsonObject CanvasView::toJson() const
         for (const QString &id : targetIds) targets.append(id);
         json.insert(QStringLiteral("targets"), targets);
     }
+    if (!frameSignature.isEmpty()) json.insert(QStringLiteral("frame_signature"), frameSignature);
     if (!sceneSignature.isEmpty()) json.insert(QStringLiteral("scene_signature"), sceneSignature);
+    if (frameBroken) json.insert(QStringLiteral("frame_broken"), true);
+    if (sceneChanged) json.insert(QStringLiteral("scene_changed"), true);
     if (stale) {
         json.insert(QStringLiteral("stale"), true);
         if (!staleReason.isEmpty()) json.insert(QStringLiteral("stale_reason"), staleReason);
@@ -235,7 +240,10 @@ CanvasView CanvasView::fromJson(const QJsonObject &json)
         const QString id = target.toString();
         if (!id.isEmpty() && !v.targetIds.contains(id)) v.targetIds.append(id);
     }
+    v.frameSignature = json.value(QStringLiteral("frame_signature")).toString();
     v.sceneSignature = json.value(QStringLiteral("scene_signature")).toString();
+    v.frameBroken = json.value(QStringLiteral("frame_broken")).toBool(false);
+    v.sceneChanged = json.value(QStringLiteral("scene_changed")).toBool(false);
     v.stale = json.value(QStringLiteral("stale")).toBool(false);
     v.staleReason = json.value(QStringLiteral("stale_reason")).toString();
     return v;
@@ -726,6 +734,16 @@ QString CanvasStore::importSource(const QString &id, const QString &path) const
     if (!info.isFile()) return {};
     QDir dir(sourcesDirectory(id));
     if (!dir.mkpath(QStringLiteral("."))) return {};
+    // A canvas keeps private copies, but never duplicates an identical
+    // revision already present in its source folder: dedupe by actual bytes.
+    const QByteArray incomingSha = AnchorResolver::fileSha256(path);
+    if (incomingSha.size() == 32) {
+        for (const QFileInfo &existing : dir.entryInfoList(QDir::Files)) {
+            if (AnchorResolver::fileSha256(existing.absoluteFilePath()) == incomingSha) {
+                return existing.absoluteFilePath();
+            }
+        }
+    }
     QString name = info.fileName();
     for (int n = 2; dir.exists(name); ++n) {
         name = QStringLiteral("%1-%2%3").arg(info.completeBaseName()).arg(n)
@@ -774,15 +792,27 @@ void CanvasStore::saveSourceLibrary() const
     if (file.write(bytes) == bytes.size()) file.commit();
 }
 
-QString CanvasStore::sourceLibraryId(const QByteArray &sha)
+QString CanvasStore::sourceLibraryId(const QByteArray &sha, const QString &preferredId)
 {
     if (sha.size() != 32) return {};
+    const QString fallback = QStringLiteral("sha256:") + QString::fromLatin1(sha.toHex());
     const auto existing = m_sourceLibraryIds.constFind(sha);
+    if (!preferredId.isEmpty()) {
+        // Bind the revision to the existing SourceInfo identity (DOI/arXiv
+        // id) when known. Conflicting aliases for the same bytes keep the
+        // first explicit library binding rather than minting another ID.
+        if (existing == m_sourceLibraryIds.cend() || existing.value() == preferredId
+            || existing.value() == fallback) {
+            if (existing == m_sourceLibraryIds.cend() || existing.value() != preferredId) {
+                m_sourceLibraryIds.insert(sha, preferredId);
+                saveSourceLibrary();
+            }
+            return preferredId;
+        }
+        return existing.value();
+    }
     if (existing != m_sourceLibraryIds.cend()) return existing.value();
-    const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-    m_sourceLibraryIds.insert(sha, id);
-    saveSourceLibrary();
-    return id;
+    return fallback;
 }
 
 void CanvasStore::ensureSourceHashes(CanvasWork &canvas)
@@ -809,7 +839,12 @@ void CanvasStore::ensureSourceHashes(CanvasWork &canvas)
             ? QString::fromLatin1(object.sourceSha256.toHex()) : QString();
         if (!hex.isEmpty()) {
             if (object.sourceRevision.isEmpty()) object.sourceRevision = hex;
-            if (object.sourceId.isEmpty()) object.sourceId = sourceLibraryId(object.sourceSha256);
+            const QString libraryId = sourceLibraryId(object.sourceSha256);
+            if (object.sourceId.isEmpty()
+                || (object.sourceId.startsWith(QStringLiteral("sha256:"))
+                    && libraryId != object.sourceId)) {
+                object.sourceId = libraryId;
+            }
         }
     }
 }

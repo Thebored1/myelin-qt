@@ -247,7 +247,7 @@ void CanvasWidget::addVisualObject(const QString &visualKind)
     emit edited();
 }
 
-bool CanvasWidget::addSourceObject(const QString &path)
+bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info)
 {
     if (path.isEmpty() || !QFileInfo(path).isFile()) return false;
     if ((isImageSource(path) || isPdfSource(path)) && sourcePageCount(path) <= 0) {
@@ -264,8 +264,12 @@ bool CanvasWidget::addSourceObject(const QString &path)
         return false;
     }
     object.sourceRevision = QString::fromLatin1(object.sourceSha256.toHex());
-    object.sourceId = m_canvasStore ? m_canvasStore->sourceLibraryId(object.sourceSha256)
-                                    : QStringLiteral("source:") + object.sourceRevision;
+    const QString knownId = info.id.trimmed();
+    object.sourceKind = info.kind;
+    object.sourceId = m_canvasStore
+        ? m_canvasStore->sourceLibraryId(object.sourceSha256, knownId)
+        : (!knownId.isEmpty() ? knownId
+                              : QStringLiteral("sha256:") + object.sourceRevision);
     object.page = 0;
     const QSizeF extent = sourceExtent(path, 0);
     const qreal aspect = extent.height() > 0 ? extent.width() / extent.height() : 1.0;
@@ -789,12 +793,20 @@ bool CanvasWidget::activateLinkInRead(int index)
         anchor = anchor || link.evidenceKind == QLatin1String("anchor");
         region = region || link.evidenceKind == QLatin1String("region");
     }
+    const CanvasLink *evidenceLink = nullptr;
+    for (const CanvasLink &link : m_canvas.links) {
+        if (link.fromId != object.id && link.toId != object.id) continue;
+        if (link.evidenceKind == QLatin1String("anchor") || link.evidenceKind == QLatin1String("region")) {
+            evidenceLink = &link;
+            break;
+        }
+    }
     if (association && !anchor && !region) {
         emit statusMessage(tr("Loose association (whole objects — not verified evidence); showing pair"));
     } else if (anchor) {
-        emit statusMessage(tr("Verified note-anchor evidence; showing pair"));
+        emit statusMessage(tr("Verified note-anchor evidence; opening exact span"));
     } else if (region) {
-        emit statusMessage(tr("Verified visual-region evidence; showing pair"));
+        emit statusMessage(tr("Verified visual-region evidence; opening exact region"));
     }
     setExploring(true);
     if (width() > 0 && height() > 0 && reveal.width() > 0 && reveal.height() > 0) {
@@ -806,6 +818,7 @@ bool CanvasWidget::activateLinkInRead(int index)
             targetScale * CanvasWork::kWidth / qMax(1, width()), kMaxZoom);
         startCameraAnimation(reveal.center(), zoom, 300);
     }
+    if (evidenceLink) emit evidenceLinkActivated(*evidenceLink);
     update();
     return true;
 }

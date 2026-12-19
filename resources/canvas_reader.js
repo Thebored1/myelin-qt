@@ -727,9 +727,16 @@
       ? (l.evidence === 'anchor' ? 'verified note anchor'
         : l.evidence === 'region' ? 'verified visual region' : 'evidence')
       : 'loose association (not verified evidence)'))].join(', ');
-    const quote = links.map(l => l.evidence_quote).find(q => q);
+    const quote = links.map(l => (l.evidence_resolved && l.evidence_resolved.text)
+                                 || l.evidence_quote).find(q => q);
     toast(`Evidence pair framed — ${kinds}${quote ? ` · “${String(quote).slice(0, 80)}”` : ''}. `
           + 'Return to route restores your place.');
+    const verifiedLink = links.find(l => l.evidence_verified
+      && (l.evidence === 'anchor' || l.evidence === 'region'));
+    if (verifiedLink) {
+      const sourceObj = (work.objects || []).find(o => o.id === verifiedLink.to);
+      if (sourceObj) openSourceExcursion(sourceObj, verifiedLink);
+    }
     return true;
   }
 
@@ -836,12 +843,23 @@
 
   function openSourceExcursion(o, evidenceLink) {
     let effective = o;
-    if (evidenceLink && evidenceLink.evidence === 'region') {
-      const page = Number.isInteger(evidenceLink.evidence_page) && evidenceLink.evidence_page >= 0
-        ? evidenceLink.evidence_page : (o.page || 0);
-      const region = Array.isArray(evidenceLink.evidence_region)
-        && evidenceLink.evidence_region[2] > 0 ? evidenceLink.evidence_region : null;
-      effective = { ...o, page, source_rect: region };
+    let anchorQuote = null;
+    if (evidenceLink) {
+      const resolved = evidenceLink.evidence_resolved || {};
+      const evidencePage = Number.isInteger(resolved.page) ? resolved.page
+        : (Number.isInteger(evidenceLink.evidence_page) ? evidenceLink.evidence_page : (o.page || 0));
+      const resolvedRect = Array.isArray(resolved.rect) && resolved.rect[2] > 0 ? resolved.rect
+        : (Array.isArray(resolved.region) && resolved.region[2] > 0 ? resolved.region
+          : (Array.isArray(evidenceLink.evidence_region) && evidenceLink.evidence_region[2] > 0
+            ? evidenceLink.evidence_region : null));
+      if (evidenceLink.evidence === 'region' && resolvedRect) {
+        effective = { ...o, page: evidencePage, source_rect: resolvedRect };
+      } else if (evidenceLink.evidence === 'anchor') {
+        anchorQuote = resolved.text || evidenceLink.evidence_quote || null;
+        effective = { ...o, page: evidencePage, source_rect: resolvedRect };
+      } else {
+        effective = { ...o, page: evidencePage };
+      }
     }
     const asset = sourceAssetFor(effective);
     if (!asset) {
@@ -857,10 +875,12 @@
       o: effective, source: asset.source, asset: asset.asset,
       nativeW: asset.nativeW, nativeH: asset.nativeH,
       crop: effective.source_rect && effective.source_rect[2] > 0 ? effective.source_rect : null,
+      quote: anchorQuote,
       scale: 1, cx: 1, cy: 1,
     };
     sourceName.textContent = (asset.source.name || effective.source_path)
-      + (asset.source.kind === 'pdf' ? ` · page ${(effective.page || 0) + 1}` : '');
+      + (asset.source.kind === 'pdf' ? ` · page ${(effective.page || 0) + 1}` : '')
+      + (anchorQuote ? ` · anchor “${String(anchorQuote).slice(0, 48)}”` : '');
     sourceOriginal.href = asset.asset;
     sourceEl.classList.remove('hidden');
     loadImage(asset.asset);

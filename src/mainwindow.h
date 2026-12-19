@@ -17,6 +17,7 @@
 
 class MarkdownEditor;
 struct Anchor;
+struct CanvasLink;
 struct Note;
 class NoteStore;
 class DocumentStore;
@@ -127,6 +128,7 @@ private:
     void manageCanvasStages();
     void openCanvasProcess();
     void showSourceExcursion(const QString &path, int page, const QRectF &sourceRect);
+    void openCanvasEvidence(const CanvasLink &link);
     void createDocumentFromFile();
     void selectWorkInList(const QString &id);
     void loadNoteIntoEditor(const QString &id);

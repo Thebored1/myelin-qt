@@ -3,6 +3,9 @@
 #include <QDialog>
 #include <QImage>
 #include <QRectF>
+#include <optional>
+
+#include "anchor.h"
 #include <QSizeF>
 #include <QString>
 
@@ -12,6 +15,7 @@
 // button closes the excursion. "Open original" hands the private source copy
 // to the system application for surveys, measurements or models.
 class HistoryStore;
+class SourcePane;
 
 class SourceExcursionDialog : public QDialog
 {
@@ -21,7 +25,12 @@ public:
                           const QSizeF &extent, const QRectF &sourceCrop,
                           int page = 0, HistoryStore *history = nullptr,
                           QWidget *parent = nullptr);
+    // Follow a verified note-anchor evidence link: select and highlight the
+    // exact resolved span in the real Source surface.
+    void showEvidenceAnchor(const Anchor &anchor);
 
 private:
     QString m_path;
+    SourcePane *m_sourcePane = nullptr;
+    std::optional<Anchor> m_pendingAnchor;
 };
