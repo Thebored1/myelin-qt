@@ -1,6 +1,6 @@
-// Canvas command surface: the Insert / Compose / Curate header menus, the
+// Canvas command surface: the Insert / Compose / Curate sidebar menus, the
 // shared shortcut actions, right-click menus for the canvas and its views
-// list, the mode-aware header, and the curated stage / alternative flows.
+// list, the mode-aware permanent sidebar, and the curated stage / alternative flows.
 //
 // Every command is a QAction created once. Menus are filled once; their
 // enabled state is refreshed when they open (aboutToShow) or when the
@@ -210,7 +210,7 @@ void MainWindow::updateCanvasModeChrome()
 {
     if (!m_canvas) return;
     const bool read = m_canvas->mode() == CanvasWidget::Mode::Read;
-    // Hide before show so the header never briefly holds both sets.
+    // Hide before show so the sidebar never briefly holds both sets.
     for (QWidget *w : read ? m_canvasEditChrome : m_canvasReadChrome) w->setVisible(false);
     for (QWidget *w : read ? m_canvasReadChrome : m_canvasEditChrome) w->setVisible(true);
     if (m_canvasTitle) m_canvasTitle->setReadOnly(read);
