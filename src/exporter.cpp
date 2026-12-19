@@ -533,14 +533,6 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
 {
     Q_UNUSED(canvasDirectory);
     const CanvasCuration::AnchorLookup lookup = anchorLookup;
-    {
-        QJsonObject serialized = canvas.toJson();
-        QString schemaError;
-        if (!CanvasMigrations::migrateAndValidate(serialized, &schemaError)) {
-            if (error) *error = QStringLiteral("Canvas export blocked: %1").arg(schemaError);
-            return false;
-        }
-    }
     QDir dir(directory);
     if (!dir.mkpath(QStringLiteral("."))) {
         if (error) *error = QStringLiteral("Could not create the export folder.");
@@ -561,6 +553,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
     };
     QVector<StageExport> stages;
     QVector<AltExport> alternatives;
+    QVector<CanvasValidation::CuratedSnapshotInput> curatedInputs;
     QSet<QString> sourcePaths;
     QHash<QString, QSet<int>> usedPages;
 
@@ -592,13 +585,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
             if (error) *error = QStringLiteral("Stage “%1”: %2").arg(meta.displayName(), readError);
             return false;
         }
-        QStringList curatedErrors;
-        if (!CanvasValidation::verifyCuratedSnapshot(raw, QStringLiteral("stage"), lookup,
-                                                     &curatedErrors)) {
-            if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
-                                    .arg(meta.displayName(), curatedErrors.join(QStringLiteral("; ")));
-            return false;
-        }
+        curatedInputs.append({QStringLiteral("stage"), meta.displayName(), raw});
         QJsonParseError parseError;
         const QJsonDocument doc = QJsonDocument::fromJson(raw, &parseError);
         if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
@@ -620,13 +607,7 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
                                     .arg(meta.displayName(), readError);
             return false;
         }
-        QStringList curatedErrors;
-        if (!CanvasValidation::verifyCuratedSnapshot(raw, QStringLiteral("alternative"), lookup,
-                                                     &curatedErrors)) {
-            if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
-                                    .arg(meta.displayName(), curatedErrors.join(QStringLiteral("; ")));
-            return false;
-        }
+        curatedInputs.append({QStringLiteral("alternative"), meta.displayName(), raw});
         AltExport item;
         if (!CanvasCuration::parseAlternativeSnapshot(raw, &item.payload, &readError)) {
             if (error) *error = QStringLiteral("Alternative “%1”: %2")
@@ -648,76 +629,15 @@ bool exportCanvas(const CanvasWork &canvas, const QString &canvasDirectory,
         alternatives.append(item);
     }
 
-    // Verify the current Work and every curated stage/alternative against its
-    // recorded immutable source SHA-256 before writing anything. Missing or
-    // replaced evidence blocks export loudly instead of degrading to a
-    // placeholder in the reader.
+    // One publication entry point owns structural/source/evidence/route/asset
+    // phases; export never sequences individual verification services itself.
     {
-        for (int i = 0; i < canvas.views.size(); ++i) {
-            const CanvasView &view = canvas.views.at(i);
-            const CanvasRoute::Status route = CanvasRoute::evaluate(canvas, view);
-            if (route.frameBroken) {
-                if (error) *error = QStringLiteral("Canvas export blocked: route view %1 is stale "
-                                                   "(broken frame: %2). Reframe or remove the view before publishing.")
-                                        .arg(i + 1)
-                                        .arg(route.reason);
-                return false;
-            }
-            if (route.sceneChanged) {
-                if (error) *error = QStringLiteral("Canvas export blocked: route view %1 requires author "
-                                                   "acknowledgement of scene changes (%2). Acknowledge "
-                                                   "the content change or reframe before publishing.")
-                                        .arg(i + 1)
-                                        .arg(route.reason);
-                return false;
-            }
-        }
-        QStringList problems;
-        if (!CanvasValidation::verifyWorkSources(canvas, &problems)) {
+        const CanvasValidation::PublicationResult publication =
+            CanvasValidation::checkPublication(canvas, lookup, curatedInputs);
+        if (!publication.ok()) {
             if (error) *error = QStringLiteral("Canvas export blocked: %1")
-                                    .arg(problems.join(QStringLiteral("; ")));
+                                    .arg(publication.allErrors().join(QStringLiteral("; ")));
             return false;
-        }
-        problems.clear();
-        if (!CanvasValidation::verifyAllEvidence(canvas, &problems, lookup)) {
-            if (error) *error = QStringLiteral("Canvas export blocked: %1")
-                                    .arg(problems.join(QStringLiteral("; ")));
-            return false;
-        }
-        for (const StageExport &item : stages) {
-            problems.clear();
-            if (!CanvasValidation::verifyWorkSources(item.work, &problems)) {
-                if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
-                                        .arg(item.meta.displayName(),
-                                             problems.join(QStringLiteral("; ")));
-                return false;
-            }
-            problems.clear();
-            if (!CanvasValidation::verifyAllEvidence(item.work, &problems, lookup)) {
-                if (error) *error = QStringLiteral("Stage “%1” export blocked: %2")
-                                        .arg(item.meta.displayName(),
-                                             problems.join(QStringLiteral("; ")));
-                return false;
-            }
-        }
-        for (const AltExport &item : alternatives) {
-            problems.clear();
-            if (!CanvasCuration::verifyPayloadSources(item.payload, &problems)) {
-                if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
-                                        .arg(item.meta.displayName(),
-                                             problems.join(QStringLiteral("; ")));
-                return false;
-            }
-            CanvasWork altWork;
-            altWork.objects = item.payload.objects;
-            altWork.links = item.payload.links;
-            problems.clear();
-            if (!CanvasValidation::verifyAllEvidence(altWork, &problems, lookup)) {
-                if (error) *error = QStringLiteral("Alternative “%1” export blocked: %2")
-                                        .arg(item.meta.displayName(),
-                                             problems.join(QStringLiteral("; ")));
-                return false;
-            }
         }
     }
 

@@ -37,6 +37,7 @@ struct CanvasObject
     QString sourcePath;      // imported private copy inside the canvas folder
     QByteArray sourceSha256; // 32-byte hash of this private copy's bytes
     QString sourceId;        // Source-library identity (SourceInfo.id when known; else content-addressed)
+    QString sourceRelatedId; // known-library relationship hint when bytes differ; never an identity
     QString sourceKind;      // SourceInfo.kind when known (doi | arxiv | local_file)
     QString sourceRevision;  // immutable revision identifier (sha256 hex of the bytes)
     int page = 0;            // PDF page (0-based); images have one surface

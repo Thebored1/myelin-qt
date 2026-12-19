@@ -247,7 +247,8 @@ void CanvasWidget::addVisualObject(const QString &visualKind)
     emit edited();
 }
 
-bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info)
+bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info,
+                                   const QString &relatedLibraryId)
 {
     if (path.isEmpty() || !QFileInfo(path).isFile()) return false;
     if ((isImageSource(path) || isPdfSource(path)) && sourcePageCount(path) <= 0) {
@@ -266,6 +267,7 @@ bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info)
     object.sourceRevision = QString::fromLatin1(object.sourceSha256.toHex());
     const QString knownId = info.id.trimmed();
     object.sourceKind = info.kind;
+    object.sourceRelatedId = relatedLibraryId;
     object.sourceId = m_canvasStore
         ? m_canvasStore->sourceLibraryId(object.sourceSha256, knownId)
         : (!knownId.isEmpty() ? knownId

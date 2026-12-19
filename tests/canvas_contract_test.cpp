@@ -86,6 +86,50 @@ int main(int argc, char **argv)
         check(!parsed.id.isEmpty() && parsed.schemaVersion == CanvasMigrations::kCurrentSchemaVersion
                   && parsed.objects.size() == 2,
               "CanvasWork::fromJson migrates legacy fixture");
+        const QJsonObject canonical = parsed.toJson();
+        const CanvasWork reloaded = CanvasWork::fromJson(canonical);
+        check(!reloaded.id.isEmpty() && reloaded.toJson() == canonical,
+              "loading an old schema and saving produces the same migrated model");
+        // Strict in-memory model invariants beyond JSON shape.
+        {
+            QJsonObject bad = migrated;
+            QJsonArray objects = bad.value(QStringLiteral("objects")).toArray();
+            QJsonObject object = objects.at(0).toObject();
+            object.insert(QStringLiteral("kind"), QStringLiteral("bogus"));
+            objects[0] = object; bad.insert(QStringLiteral("objects"), objects);
+            check(!CanvasMigrations::validate(bad, nullptr),
+                  "validation rejects unknown object kinds");
+        }
+        {
+            QJsonObject bad = migrated;
+            QJsonArray objects = bad.value(QStringLiteral("objects")).toArray();
+            QJsonObject sourceObj = objects.at(1).toObject();
+            sourceObj.insert(QStringLiteral("source_revision"), QString(64, QLatin1Char('b')));
+            objects[1] = sourceObj; bad.insert(QStringLiteral("objects"), objects);
+            check(!CanvasMigrations::validate(bad, nullptr),
+                  "validation rejects mismatched Source revision identity");
+        }
+        {
+            QJsonObject bad = migrated;
+            QJsonArray views = bad.value(QStringLiteral("views")).toArray();
+            QJsonObject viewObj = views.at(0).toObject();
+            viewObj.insert(QStringLiteral("targets"), QJsonArray{QStringLiteral("missing-target")});
+            views[0] = viewObj; bad.insert(QStringLiteral("views"), views);
+            check(!CanvasMigrations::validate(bad, nullptr),
+                  "validation rejects view target references that do not exist");
+        }
+        {
+            QJsonObject bad = migrated;
+            QJsonArray groups = bad.value(QStringLiteral("groups")).toArray();
+            groups.append(QJsonObject{{QStringLiteral("id"), QStringLiteral("g")},
+                                      {QStringLiteral("name"), QStringLiteral("Bad")},
+                                      {QStringLiteral("objects"),
+                                       QJsonArray{QStringLiteral("missing-object")}},
+                                      {QStringLiteral("links"), QJsonArray{}}});
+            bad.insert(QStringLiteral("groups"), groups);
+            check(!CanvasMigrations::validate(bad, nullptr),
+                  "validation rejects group member references that do not exist");
+        }
         QJsonObject future = raw;
         future.insert(QStringLiteral("schema_version"), 99);
         error.clear();
@@ -236,7 +280,8 @@ int main(int argc, char **argv)
         SourceInfo known;
         known.kind = QStringLiteral("doi");
         known.id = QStringLiteral("10.5555/known");
-        const QVector<SourceIdentityBinder::KnownSource> knowns{{copyA, known}};
+        const QByteArray knownSha = AnchorResolver::fileSha256(copyA);
+        const QVector<SourceIdentityBinder::KnownSource> knowns{{copyA, known, knownSha}};
         const SourceIdentityBinder::Binding bound =
             SourceIdentityBinder::bindSource(copyA2, knowns, QString());
         check(bound.info.id == known.id && bound.info.kind == known.kind
@@ -245,6 +290,20 @@ int main(int argc, char **argv)
         check(store.sourceLibraryId(sha, known.id) == known.id
                   && store.sourceLibraryId(sha) == known.id,
               "bound library identity persists for the revision hash");
+        // Same locator path with replaced bytes must not inherit the old identity.
+        const QString replacedOriginal = sandbox.filePath(QStringLiteral("binder-replaced.txt"));
+        QFile rf(replacedOriginal); rf.open(QIODevice::WriteOnly); rf.write("different bytes\n"); rf.close();
+        const QString replacedCopy = sandbox.filePath(QStringLiteral("binder-replaced-copy.txt"));
+        QFile cf(replacedCopy); cf.open(QIODevice::WriteOnly); cf.write("new revision bytes\n"); cf.close();
+        // KnownSource carries the old recorded revision hash; the path hint
+        // matches replacedOriginal but actual bytes differ.
+        const QVector<SourceIdentityBinder::KnownSource> mismatched{
+            {replacedOriginal, known, AnchorResolver::fileSha256(replacedOriginal)}};
+        const SourceIdentityBinder::Binding wrong =
+            SourceIdentityBinder::bindSource(replacedCopy, mismatched, replacedOriginal);
+        check(wrong.info.id != known.id && wrong.relatedLibraryId == known.id
+                  && wrong.sha256 != AnchorResolver::fileSha256(replacedOriginal),
+              "path hint with different bytes keeps relationship separate from identity");
     }
 
     // 5. Route policy: broken frame blocks export; scene change retains camera
@@ -306,6 +365,26 @@ int main(int argc, char **argv)
         check(exportCanvas(recolored, sandbox.filePath(QStringLiteral("c")),
                            sandbox.filePath(QStringLiteral("cur")), out, &err),
               "acknowledged scene change exports");
+        const CanvasValidation::PublicationResult clean =
+            CanvasValidation::checkPublication(recolored, {});
+        check(clean.ok(), "publication check reports a clean acknowledged Work");
+        const CanvasValidation::PublicationResult routeBad =
+            CanvasValidation::checkPublication(moved, {});
+        check(!routeBad.ok() && !routeBad.routeErrors.isEmpty()
+                  && routeBad.sourceErrors.isEmpty() && routeBad.evidenceErrors.isEmpty(),
+              "publication check separates broken-frame route errors");
+        const CanvasValidation::PublicationResult sceneBad =
+            CanvasValidation::checkPublication(recolored, {});
+        recolored.views[0].sceneSignature =
+            CanvasRoute::contentSignature(recolored, recolored.views.first());
+        CanvasWork unack = work;
+        unack.objects[0].fill = QStringLiteral("#00ff00");
+        const CanvasValidation::PublicationResult unackResult =
+            CanvasValidation::checkPublication(unack, {});
+        check(!unackResult.ok() && !unackResult.routeErrors.isEmpty()
+                  && unackResult.routeErrors.join(QStringLiteral(" ")).contains(
+                         QStringLiteral("acknowledgement")),
+              "publication check reports scene changes requiring acknowledgement");
     }
 
     // 6. Curated snapshot survives deleting all undo history.

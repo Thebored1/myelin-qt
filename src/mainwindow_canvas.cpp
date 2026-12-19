@@ -506,13 +506,21 @@ void MainWindow::addCanvasSource()
     QVector<SourceIdentityBinder::KnownSource> knownSources;
     for (const Note &note : m_store->notes()) {
         for (auto it = note.sourceInfo.cbegin(); it != note.sourceInfo.cend(); ++it) {
-            if (!it.value().id.isEmpty()) knownSources.append({it.key(), it.value()});
+            if (it.value().id.isEmpty()) continue;
+            QByteArray recordedSha;
+            for (const Anchor &anchor : note.anchors) {
+                if (anchor.sourceSha256.size() == 32 && anchor.sourceUri == it.key()) {
+                    recordedSha = anchor.sourceSha256;
+                    break;
+                }
+            }
+            knownSources.append({it.key(), it.value(), recordedSha});
         }
     }
     const SourceIdentityBinder::Binding binding =
         SourceIdentityBinder::bindSource(copy, knownSources, path);
     const SourceInfo &sourceInfo = binding.info;
-    if (!m_canvas->addSourceObject(copy, sourceInfo)) {
+    if (!m_canvas->addSourceObject(copy, sourceInfo, binding.relatedLibraryId)) {
         // Never remove a deduplicated private copy still referenced by the Work.
         if (!m_canvas->canvas().sources.contains(copy)) {
             QFile::setPermissions(copy, QFile::permissions(copy) | QFileDevice::WriteOwner);

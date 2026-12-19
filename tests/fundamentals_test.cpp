@@ -342,7 +342,13 @@ int main(int argc, char **argv)
         CanvasObject source;
         source.id = QStringLiteral("src");
         source.kind = QStringLiteral("source");
-        source.sourcePath = QStringLiteral("/tmp/source.pdf");
+        source.sourcePath = QStringLiteral("source.pdf");
+        const QByteArray sourceSha(32, 'a');
+        source.sourceSha256 = sourceSha;
+        source.sourceRevision = QString::fromLatin1(sourceSha.toHex());
+        source.sourceId = QStringLiteral("sha256:") + source.sourceRevision;
+        work.sources = {source.sourcePath};
+        work.sourceHashes.insert(source.sourcePath, sourceSha);
         source.sourceRect = QRectF(1, 2, 30, 40);
         source.mask = QStringLiteral("ellipse");
         CanvasObject label;

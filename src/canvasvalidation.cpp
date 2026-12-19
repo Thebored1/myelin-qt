@@ -2,16 +2,19 @@
 
 #include "anchor.h"
 #include "canvasmigrations.h"
+#include "canvasroute.h"
 #include "canvasstore.h"
 #include "sourceblock.h"
 
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPdfDocument>
 #include <QPdfSelection>
 #include <QTextDocument>
+#include <QSet>
 
 #include <algorithm>
 
@@ -377,6 +380,148 @@ bool verifyCuratedSnapshot(const QByteArray &raw, const QString &kind,
     }
     if (errors) errors->append(QStringLiteral("unknown curated snapshot kind"));
     return false;
+}
+
+
+PublicationResult checkPublication(const CanvasWork &work, const AnchorLookup &anchorLookup,
+                                   const QVector<CuratedSnapshotInput> &curated,
+                                   const QStringList &publishedAssets)
+{
+    PublicationResult result;
+    QJsonObject serialized = work.toJson();
+    QString schemaError;
+    if (!CanvasMigrations::migrateAndValidate(serialized, &schemaError)) {
+        result.structuralErrors.append(schemaError);
+    }
+    verifyWorkSources(work, &result.sourceErrors);
+    verifyAllEvidence(work, &result.evidenceErrors, anchorLookup);
+    for (int i = 0; i < work.views.size(); ++i) {
+        const CanvasRoute::Status status = CanvasRoute::evaluate(work, work.views.at(i));
+        if (status.frameBroken) {
+            result.routeErrors.append(QStringLiteral("view %1 is stale (broken frame): %2")
+                                          .arg(i + 1).arg(status.reason));
+        } else if (status.sceneChanged) {
+            result.routeErrors.append(QStringLiteral("view %1 is stale — requires acknowledgement "
+                                                     "of scene changes: %2")
+                                          .arg(i + 1).arg(status.reason));
+        }
+    }
+    QSet<QString> assetPages; // path|page
+    auto collectAssets = [&assetPages](const QVector<CanvasObject> &objects) {
+        for (const CanvasObject &object : objects) {
+            if (object.kind == QLatin1String("source") && !object.sourcePath.isEmpty()) {
+                assetPages.insert(object.sourcePath + QChar(0x1f) + QString::number(object.page));
+            }
+        }
+    };
+    collectAssets(work.objects);
+
+    for (const CuratedSnapshotInput &input : curated) {
+        QJsonParseError parseError;
+        const QJsonDocument doc = QJsonDocument::fromJson(input.raw, &parseError);
+        const QString label = input.label.isEmpty() ? input.kind : input.label;
+        if (parseError.error != QJsonParseError::NoError || !doc.isObject()) {
+            result.structuralErrors.append(QStringLiteral("curated %1 has invalid JSON: %2")
+                                               .arg(label, parseError.errorString()));
+            continue;
+        }
+        const QJsonObject root = doc.object();
+        if (input.kind == QLatin1String("stage")) {
+            QJsonObject migrated = root;
+            QString error;
+            if (!CanvasMigrations::migrateAndValidate(migrated, &error)) {
+                result.structuralErrors.append(QStringLiteral("stage %1: %2").arg(label, error));
+                continue;
+            }
+            const CanvasWork stage = CanvasWork::fromJson(migrated);
+            verifyWorkSources(stage, &result.sourceErrors);
+            verifyAllEvidence(stage, &result.evidenceErrors, anchorLookup);
+            collectAssets(stage.objects);
+        } else if (input.kind == QLatin1String("alternative")) {
+            if (root.value(QStringLiteral("kind")).toString() != QLatin1String("alternative")) {
+                result.structuralErrors.append(QStringLiteral("alternative %1 has wrong kind").arg(label));
+                continue;
+            }
+            QVector<CanvasObject> objects;
+            QSet<QString> ids;
+            for (const QJsonValue &value : root.value(QStringLiteral("objects")).toArray()) {
+                const CanvasObject object = CanvasObject::fromJson(value.toObject());
+                if (object.id.isEmpty() || ids.contains(object.id)) continue;
+                ids.insert(object.id);
+                objects.append(object);
+            }
+            if (objects.isEmpty()) {
+                result.structuralErrors.append(QStringLiteral("alternative %1 has no objects").arg(label));
+                continue;
+            }
+            verifySourceObjects(objects, &result.sourceErrors);
+            CanvasWork temp;
+            temp.objects = objects;
+            for (const QJsonValue &value : root.value(QStringLiteral("links")).toArray()) {
+                CanvasLink link = CanvasLink::fromJson(value.toObject());
+                if (ids.contains(link.fromId) && ids.contains(link.toId)) temp.links.append(link);
+            }
+            verifyAllEvidence(temp, &result.evidenceErrors, anchorLookup);
+            collectAssets(objects);
+        } else {
+            result.structuralErrors.append(QStringLiteral("unknown curated kind %1").arg(input.kind));
+        }
+    }
+
+    // Asset completeness: every referenced Source exists and any required PDF
+    // page is present; explicitly published asset files must exist and be non-empty.
+    QHash<QString, QSet<int>> pagesByPath;
+    QHash<QString, int> pageCounts;
+    for (const QString &key : std::as_const(assetPages)) {
+        const int sep = key.lastIndexOf(QChar(0x1f));
+        const QString path = key.left(sep);
+        const int page = key.mid(sep + 1).toInt();
+        pagesByPath[path].insert(page);
+    }
+    QSet<QString> checkedPdf;
+    for (auto it = pagesByPath.cbegin(); it != pagesByPath.cend(); ++it) {
+        const QString path = it.key();
+        const QFileInfo info(path);
+        if (!info.isFile()) {
+            result.assetErrors.append(QStringLiteral("missing Source asset: %1").arg(info.fileName()));
+            continue;
+        }
+        if (info.suffix().compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0) {
+            if (checkedPdf.contains(path)) continue;
+            checkedPdf.insert(path);
+            QPdfDocument pdf;
+            if (pdf.load(path) != QPdfDocument::Error::None || pdf.pageCount() <= 0) {
+                result.assetErrors.append(QStringLiteral("Source PDF is unreadable: %1")
+                                              .arg(info.fileName()));
+                continue;
+            }
+            for (int page : it.value()) {
+                if (page < 0 || page >= pdf.pageCount()) {
+                    result.assetErrors.append(QStringLiteral("Source %1 lacks page %2")
+                                                  .arg(info.fileName()).arg(page + 1));
+                }
+            }
+        } else if (info.suffix().compare(QStringLiteral("png"), Qt::CaseInsensitive) == 0
+                   || info.suffix().compare(QStringLiteral("jpg"), Qt::CaseInsensitive) == 0
+                   || info.suffix().compare(QStringLiteral("jpeg"), Qt::CaseInsensitive) == 0
+                   || info.suffix().compare(QStringLiteral("webp"), Qt::CaseInsensitive) == 0
+                   || info.suffix().compare(QStringLiteral("bmp"), Qt::CaseInsensitive) == 0
+                   || info.suffix().compare(QStringLiteral("gif"), Qt::CaseInsensitive) == 0) {
+            QImageReader reader(path);
+            if (!reader.canRead()) {
+                result.assetErrors.append(QStringLiteral("Source image is unreadable: %1")
+                                              .arg(info.fileName()));
+            }
+        }
+    }
+    for (const QString &asset : publishedAssets) {
+        const QFileInfo info(asset);
+        if (!info.isFile() || info.size() <= 0) {
+            result.assetErrors.append(QStringLiteral("published asset is missing/empty: %1")
+                                          .arg(info.fileName()));
+        }
+    }
+    return result;
 }
 
 } // namespace CanvasValidation

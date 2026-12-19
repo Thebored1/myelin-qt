@@ -48,7 +48,8 @@ public:
     void addLabelObject();
     void addShapeObject(const QString &shape);
     void addVisualObject(const QString &visualKind);
-    bool addSourceObject(const QString &path, const SourceInfo &info = SourceInfo());
+    bool addSourceObject(const QString &path, const SourceInfo &info = SourceInfo(),
+                         const QString &relatedLibraryId = {});
     void removeSelectedObject();
 
     // Editable composition operations. All stay vector/data on the canvas.

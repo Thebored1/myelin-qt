@@ -18,20 +18,30 @@ Binding bindSource(const QString &privateCopy, const QVector<KnownSource> &known
         if (known.info.id.isEmpty()) continue;
         const bool pathMatch = known.path == privateCopy
             || (!originalPathHint.isEmpty() && known.path == originalPathHint);
+        // Locator path is never identity: bind the known SourceInfo only when
+        // the recorded/actual bytes of that known revision hash identically.
         bool bytesMatch = false;
-        if (!pathMatch && binding.sha256.size() == 32 && QFileInfo::exists(known.path)) {
+        QByteArray knownSha = known.sha256;
+        if (knownSha.size() != 32 && QFileInfo::exists(known.path)) {
             const QFileInfo knownInfo(known.path);
-            if (knownInfo.size() == copyInfo.size()) {
-                bytesMatch = AnchorResolver::fileSha256(known.path) == binding.sha256;
-            }
+            if (knownInfo.size() == copyInfo.size()) knownSha = AnchorResolver::fileSha256(known.path);
         }
-        if (pathMatch || bytesMatch) {
+        if (binding.sha256.size() == 32 && knownSha.size() == 32) {
+            bytesMatch = knownSha == binding.sha256;
+        }
+        if (bytesMatch) {
             binding.info = known.info;
             return binding;
         }
+        if (pathMatch && binding.relatedLibraryId.isEmpty()) {
+            // Same locator hint, different revision: retain the library
+            // relationship as a non-identical related id, never as this
+            // revision's identity.
+            binding.relatedLibraryId = known.info.id;
+        }
     }
 
-    // No existing SourceInfo matched: detect an external identity from the
+    // No existing SourceInfo matched by actual bytes: detect an external identity from the
     // original file name / first page. Local files keep an empty id and are
     // bound by their deterministic content-addressed Source-library identity.
     const QString name = QFileInfo(originalPathHint.isEmpty() ? privateCopy : originalPathHint)

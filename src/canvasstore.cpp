@@ -78,6 +78,7 @@ QJsonObject CanvasObject::toJson() const
     if (!sourcePath.isEmpty()) o.insert(QStringLiteral("source_path"), sourcePath);
     if (sourceSha256.size() == 32) o.insert(QStringLiteral("source_sha256"), shaToHex(sourceSha256));
     if (!sourceId.isEmpty()) o.insert(QStringLiteral("source_id"), sourceId);
+    if (!sourceRelatedId.isEmpty()) o.insert(QStringLiteral("source_related_id"), sourceRelatedId);
     if (!sourceKind.isEmpty()) o.insert(QStringLiteral("source_kind"), sourceKind);
     if (!sourceRevision.isEmpty()) o.insert(QStringLiteral("source_revision"), sourceRevision);
     if (!sourceRect.isNull() && sourceRect.width() > 0 && sourceRect.height() > 0) {
@@ -121,6 +122,7 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.sourcePath = json.value(QStringLiteral("source_path")).toString();
     o.sourceSha256 = shaFromHex(json.value(QStringLiteral("source_sha256")));
     o.sourceId = json.value(QStringLiteral("source_id")).toString();
+    o.sourceRelatedId = json.value(QStringLiteral("source_related_id")).toString();
     o.sourceKind = json.value(QStringLiteral("source_kind")).toString();
     o.sourceRevision = json.value(QStringLiteral("source_revision")).toString();
     o.page = qMax(0, json.value(QStringLiteral("page")).toInt());

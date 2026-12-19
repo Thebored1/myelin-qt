@@ -13,15 +13,17 @@ namespace SourceIdentityBinder {
 
 struct KnownSource
 {
-    QString path;      // a known private copy path
-    SourceInfo info;   // SourceInfo recorded for that copy
+    QString path;        // a known private copy path
+    SourceInfo info;     // SourceInfo recorded for that copy
+    QByteArray sha256;   // recorded revision hash when available (empty = hash path)
 };
 
 struct Binding
 {
-    SourceInfo info;   // resolved SourceInfo (known binding or detected identity)
-    QByteArray sha256; // actual bytes of the private copy (never metadata cache)
-    QString revision;  // immutable revision id (sha256 hex)
+    SourceInfo info;       // resolved SourceInfo (only when actual bytes match a known revision, or detected)
+    QByteArray sha256;     // actual bytes of the private copy (never metadata cache)
+    QString revision;      // immutable revision id (sha256 hex)
+    QString relatedLibraryId; // known-library relationship hint when a path matched but bytes differ
 };
 
 // Bind `privateCopy` to a known SourceIdentity by path or actual bytes, or

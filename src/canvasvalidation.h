@@ -47,4 +47,45 @@ QString evidenceStatusSuffix(const CanvasLink &link);
 bool verifyCuratedSnapshot(const QByteArray &raw, const QString &kind,
                            const AnchorLookup &anchorLookup, QStringList *errors = nullptr);
 
+struct CuratedSnapshotInput
+{
+    QString kind;  // "stage" | "alternative"
+    QString label;
+    QByteArray raw;
+};
+
+struct PublicationResult
+{
+    QStringList structuralErrors;
+    QStringList sourceErrors;
+    QStringList evidenceErrors;
+    QStringList routeErrors;
+    QStringList assetErrors;
+    bool ok() const
+    {
+        return structuralErrors.isEmpty() && sourceErrors.isEmpty() && evidenceErrors.isEmpty()
+            && routeErrors.isEmpty() && assetErrors.isEmpty();
+    }
+    QStringList allErrors() const
+    {
+        QStringList out;
+        for (const auto &[phase, list] : QVector<QPair<QString, const QStringList *>>{
+                 {QStringLiteral("structure"), &structuralErrors},
+                 {QStringLiteral("source"), &sourceErrors},
+                 {QStringLiteral("evidence"), &evidenceErrors},
+                 {QStringLiteral("route"), &routeErrors},
+                 {QStringLiteral("asset"), &assetErrors}}) {
+            for (const QString &message : *list) out.append(phase + QStringLiteral(": ") + message);
+        }
+        return out;
+    }
+};
+
+// One publication entry point: structural validity, Source bytes, evidence
+// resolution, route status and asset completeness, each returned in its own
+// phase bucket. Export/storage callers do not sequence individual services.
+PublicationResult checkPublication(const CanvasWork &work, const AnchorLookup &anchorLookup,
+                                   const QVector<CuratedSnapshotInput> &curated = {},
+                                   const QStringList &publishedAssets = {});
+
 } // namespace CanvasValidation

@@ -10,9 +10,12 @@ headless modules that enforce it.
 - `CanvasWork` JSON carries `schema_version` (`CanvasMigrations::kCurrentSchemaVersion`).
 - Older Works migrate deterministically through pure `N → N+1` steps in
   `canvasmigrations.cpp` (no file, registry, UI or widget access).
-- Migrations are validated structurally at load, save, import and export
-  boundaries (`CanvasMigrations::validate`); unsupported future versions fail
-  loudly. Golden fixtures live in `tests/fixtures/`.
+- Migrations are validated at load, save, import and export boundaries
+  (`CanvasMigrations::validate`): allowed object kinds, finite positive
+  geometry, Source revision/manifest identity, view target references, group
+  member/link references, evidence locator shape, and absence of persisted
+  derived route state. Unsupported future versions fail loudly. Golden fixtures
+  live in `tests/fixtures/`; a legacy fixture load/save round-trip is golden-tested.
 - Derived route warnings (`frameBroken`, `sceneChanged`, `stale`, `staleReason`)
   are **not persisted**. Only intent and signatures are stored; diagnostics are
   derived by `CanvasRoute::evaluate`.
@@ -38,15 +41,21 @@ headless modules that enforce it.
     deterministic `sha256:<hex>`);
   - `source_revision` — immutable revision hash (bytes SHA-256 hex);
   - optional `source_kind` from `SourceInfo`.
-- `SourceIdentityBinder::bindSource()` owns binding policy: match known note
-  `SourceInfo` by actual bytes/path, otherwise detect arXiv/DOI identity from
-  the original file name / first page. MainWindow only gathers inputs and shows
-  failures. Identical revisions are bound consistently and deduplicate within a
-  canvas private-source folder by revision hash.
+- `SourceIdentityBinder::bindSource()` owns binding policy: a known note
+  `SourceInfo` is inherited only when actual bytes hash identically (path is a
+  locator hint, never identity); a path match with different bytes records a
+  separate `relatedLibraryId` relationship. Otherwise detect arXiv/DOI identity
+  from the original file name / first page. MainWindow only gathers inputs and
+  shows failures. Identical revisions are bound consistently and deduplicate
+  within a canvas private-source folder by revision hash.
 - One headless verification service (`CanvasValidation`) owns
   `verifyWorkSources`, `verifySourceObjects`, `verifyEvidence`,
-  `verifyAllEvidence` and `verifyCuratedSnapshot`. It never uses the
-  size/mtime hash cache; actual bytes are read and verified.
+  `verifyAllEvidence`, `verifyCuratedSnapshot` and the single publication
+  entry point `checkPublication()` returning separate phases: structural,
+  Source bytes, evidence, routes and asset completeness. <!-- -->
+  Export/storage call `checkPublication()` instead of sequencing individual
+  services. It never uses the size/mtime hash cache; actual bytes are read and
+  verified.
 - Verification failure blocks export and is surfaced inside the Canvas.
 - `CanvasWidget::setCanvas()` verifies Sources **asynchronously** with explicit
   `Verifying / Verified / Failed` state; no whole-file hashing runs on the

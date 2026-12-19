@@ -782,10 +782,16 @@ int main(int argc, char **argv)
         CanvasStore store;
         CanvasWork work = store.createCanvas();
         work.title = QStringLiteral("Composition regression");
+        const QString compositionSource = sandbox.filePath(QStringLiteral("composition-source.txt"));
+        QFile compositionFile(compositionSource);
+        compositionFile.open(QIODevice::WriteOnly);
+        compositionFile.write("composition source bytes\n");
+        compositionFile.close();
+        const QString compositionCopy = store.importSource(work.id, compositionSource);
         CanvasObject source;
         source.id = QStringLiteral("src1");
         source.kind = QStringLiteral("source");
-        source.sourcePath = QStringLiteral("/tmp/source.pdf");
+        source.sourcePath = compositionCopy;
         source.page = 2;
         source.sourceRect = QRectF(10, 20, 300, 200);
         source.opacity = 0.65;
@@ -823,6 +829,7 @@ int main(int argc, char **argv)
                         {QStringLiteral("label"), QStringLiteral("Milestone")}}}}};
         visual.recipe = QJsonObject{{QStringLiteral("axis"), QStringLiteral("Year")}};
         work.objects = {source, shape, label, connector, visual};
+        work.sources = {compositionCopy};
         CanvasGroup group;
         group.id = QStringLiteral("group1");
         group.name = QStringLiteral("Plate detail");
