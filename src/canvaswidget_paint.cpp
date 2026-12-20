@@ -305,7 +305,12 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
 {
     if (object.strokes.isEmpty()) return;
     if (object.w <= 1 || object.h <= 1) return;
-    const qreal scale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
+    // Cache at half-step resolution and reuse a higher-resolution cache when
+    // zooming out. Route scrolling interpolates zoom every frame, so keying
+    // the cache on the exact live scale would repaint every stroke each frame.
+    const qreal requiredScale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
+    const qreal renderScale = qMin<qreal>(4.0,
+        qMax<qreal>(0.75, std::ceil(requiredScale * 2.0) / 2.0));
     int pointCount = 0;
     for (const CanvasStroke &stroke : object.strokes) pointCount += int(stroke.points.size());
     const CanvasStroke &first = object.strokes.first();
@@ -316,19 +321,19 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
     const bool valid = !entry.image.isNull()
         && entry.visualKind == QLatin1String("drawing-native")
         && qFuzzyCompare(entry.w, object.w) && qFuzzyCompare(entry.h, object.h)
-        && qFuzzyCompare(entry.scale, scale)
+        && entry.scale + 0.01 >= requiredScale
         && entry.strokeCount == object.strokes.size()
         && entry.pointCount == pointCount
         && entry.firstColor == first.color && entry.firstWidth == first.width
         && entry.firstOpacity == first.opacity
         && entry.firstPoint == firstPoint && entry.lastPoint == lastPoint;
     if (!valid) {
-        const int pw = qMax(1, qCeil(object.w * scale));
-        const int ph = qMax(1, qCeil(object.h * scale));
+        const int pw = qMax(1, qCeil(object.w * renderScale));
+        const int ph = qMax(1, qCeil(object.h * renderScale));
         QImage image(pw, ph, QImage::Format_ARGB32_Premultiplied);
         image.fill(Qt::transparent);
         QPainter cachePainter(&image);
-        cachePainter.scale(scale, scale);
+        cachePainter.scale(renderScale, renderScale);
         CanvasObject local = object;
         local.x = 0;
         local.y = 0;
@@ -337,7 +342,7 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
         entry.visualKind = QStringLiteral("drawing-native");
         entry.w = object.w;
         entry.h = object.h;
-        entry.scale = scale;
+        entry.scale = renderScale;
         entry.image = std::move(image);
         entry.strokeCount = int(object.strokes.size());
         entry.pointCount = pointCount;
