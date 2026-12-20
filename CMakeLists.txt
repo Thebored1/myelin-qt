@@ -272,6 +272,11 @@ target_link_libraries(myelin-notes PRIVATE myelin-core)
 
 # Performance budgets. Performance is the key requirement (see CLAUDE.md):
 # `ctest` fails if any hot path gets slower than its budget.
+# Optional local evaluation harness for tools/ocr_eval.cpp. Not built by
+# default; used to produce docs/ocr-evaluation-manifest.tsv and the empty-OCR
+# audit against a user's screenshot folder.
+option(MYELIN_BUILD_OCR_EVAL "Build the screenshot OCR evaluation harness" OFF)
+
 option(MYELIN_BUILD_BENCH "Build the performance benchmark" ON)
 if(MYELIN_BUILD_BENCH)
     find_package(Qt6 REQUIRED COMPONENTS Test)
@@ -323,6 +328,11 @@ if(MYELIN_BUILD_BENCH)
     set_tests_properties(performance PROPERTIES TIMEOUT 300)
     set_tests_properties(network-dialog formatting semantic selection regression fundamentals canvas-contract ocr
         PROPERTIES TIMEOUT 120)
+endif()
+
+if(MYELIN_BUILD_OCR_EVAL)
+    qt_add_executable(ocr-eval tools/ocr_eval.cpp)
+    target_link_libraries(ocr-eval PRIVATE myelin-core)
 endif()
 
 include(GNUInstallDirs)

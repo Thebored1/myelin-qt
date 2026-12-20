@@ -333,21 +333,6 @@ QVector<SourceBlock> SourceBlockStore::activeAll(const QByteArray &docSha) const
     sqlite3_bind_int(stmt, 4, int(ocr));
     while (sqlite3_step(stmt) == SQLITE_ROW) blocks.append(readBlock(stmt));
     sqlite3_finalize(stmt);
-    // A mixed page that now has OCR blocks is represented by the OCR
-    // recipe; shadow any stale native text blocks for that page.
-    QSet<int> ocrPages;
-    for (const SourceBlock &block : std::as_const(blocks)) {
-        if (block.recipe == QLatin1String("ocr")) ocrPages.insert(block.page);
-    }
-    if (!ocrPages.isEmpty()) {
-        QVector<SourceBlock> filtered;
-        filtered.reserve(blocks.size());
-        for (const SourceBlock &block : std::as_const(blocks)) {
-            if (block.recipe == QLatin1String("text") && ocrPages.contains(block.page)) continue;
-            filtered.append(block);
-        }
-        blocks = std::move(filtered);
-    }
     return blocks;
 }
 

@@ -280,17 +280,18 @@ void SourceExcursionDialog::showEvidenceAnchor(const Anchor &anchor)
 
 
 void SourceExcursionDialog::showSearchHit(const QString &path, int page, const QString &query,
-                                          int start, int end)
+                                          int start, int end, bool ocrDerived)
 {
     m_pendingSearchPath = path;
     m_pendingSearchPage = page;
     m_pendingSearchQuery = query;
     m_pendingSearchStart = start;
     m_pendingSearchEnd = end;
+    m_pendingSearchDerived = ocrDerived;
     m_hasPendingSearch = true;
     if (!m_sourcePane) return;
     SourcePane *pane = m_sourcePane;
-    QTimer::singleShot(0, pane, [pane, path, page, query, start, end] {
-        pane->showSearchHit(path, page, query, start, end);
+    QTimer::singleShot(0, pane, [pane, path, page, query, start, end, ocrDerived] {
+        pane->showSearchHit(path, page, query, start, end, ocrDerived);
     });
 }

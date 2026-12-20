@@ -53,6 +53,7 @@ public:
         if (sha.size() != 32) {
             emitFinished(path, sha);
         } else if (suffix == QLatin1String("pdf")) {
+            const QString recipe = Ocr::recipe();
             const Pdfium::Api *pdf = Pdfium::api();
             FPDF_DOCUMENT document = nullptr;
             if (pdf) {
@@ -68,7 +69,7 @@ public:
                 for (int page = 0; page < pages; ++page) {
                     if (m_stop.load()) break;
                     emitProgress(path, page, pages);
-                    if (OcrCache::instance().checked(sha, page)) continue;
+                    if (OcrCache::instance().checked(sha, page, recipe)) continue;
                     bool nativePage = false;
                     QImage full;
                     QSizeF pageSize;
@@ -154,7 +155,7 @@ public:
                         pdf->ClosePage(pdfPage);
                     }
                     if (nativePage) {
-                        OcrCache::instance().storeSkipped(sha, page);
+                        OcrCache::instance().storeSkipped(sha, page, recipe);
                         continue;
                     }
                     if (full.isNull()) continue; // render failed; retry later
@@ -164,7 +165,7 @@ public:
                         OcrCache::instance().storePage(sha, result);
                         emitPageReady(path, sha, page);
                     } else if (result.status == OcrStatus::CompletedEmpty) {
-                        OcrCache::instance().storeSkipped(sha, page);
+                        OcrCache::instance().storeSkipped(sha, page, recipe);
                     } else if (result.status == OcrStatus::Cancelled) {
                         break; // never cache cancelled work
                     }
@@ -178,7 +179,8 @@ public:
             emitFinished(path, sha);
         } else if (Ocr::isImagePath(path)) {
             emitProgress(path, 0, 1);
-            if (!OcrCache::instance().checked(sha, 0)) {
+            const QString recipe = Ocr::recipe();
+            if (!OcrCache::instance().checked(sha, 0, recipe)) {
                 QImage image;
                 QString imageError;
                 image = Ocr::loadImage(path, nullptr, &imageError);
@@ -190,7 +192,7 @@ public:
                         OcrCache::instance().storePage(sha, result);
                         emitPageReady(path, sha, 0);
                     } else if (result.status == OcrStatus::CompletedEmpty) {
-                        OcrCache::instance().storeSkipped(sha, 0);
+                        OcrCache::instance().storeSkipped(sha, 0, recipe);
                     }
                     // Cancelled/Failed images write nothing and retry later.
                 }

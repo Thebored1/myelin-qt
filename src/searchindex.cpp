@@ -223,16 +223,25 @@ public:
             QPdfDocument doc;
             if (doc.load(path) != QPdfDocument::Error::None) return;
             const QByteArray docSha = AnchorResolver::fileSha256(path);
+            const QString recipe = Ocr::recipe();
+            const bool hasOcr = OcrCache::instance().hasOcrPages(docSha, recipe);
             pages.reserve(doc.pageCount());
             for (int p = 0; p < doc.pageCount(); ++p) {
                 if (m_stop.load() || QThread::currentThread()->isInterruptionRequested()) return;
                 reportProgress(path, p, doc.pageCount());
-                QString text = doc.getAllText(p).text();
+                const QString native = doc.getAllText(p).text();
+                QString text = native;
                 OcrPage ocr;
-                if (OcrCache::instance().page(docSha, p, &ocr) && ocr.valid()) {
-                    text = ocr.text;
-                } else if (Ocr::needsOcr(text)
-                           && !OcrCache::instance().checked(docSha, p)) {
+                if (hasOcr && OcrCache::instance().page(docSha, p, &ocr, recipe) && ocr.valid()) {
+                    // Mixed pages preserve exact native text and add OCR text
+                    // for raster regions; a full scan has no native text.
+                    if (!native.trimmed().isEmpty() && !ocr.text.trimmed().isEmpty()) {
+                        text = native + QStringLiteral("\n") + ocr.text;
+                    } else if (!ocr.text.trimmed().isEmpty()) {
+                        text = ocr.text;
+                    }
+                } else if (Ocr::needsOcr(native)
+                           && !OcrCache::instance().checked(docSha, p, recipe)) {
                     ocrPending = true;
                     text.clear();
                 }
@@ -246,11 +255,12 @@ public:
         } else if (Ocr::isImagePath(path)) {
             reportProgress(path, 0, 1);
             const QByteArray docSha = AnchorResolver::fileSha256(path);
+            const QString recipe = Ocr::recipe();
             OcrPage ocr;
-            if (OcrCache::instance().page(docSha, 0, &ocr) && ocr.valid()) {
+            if (OcrCache::instance().page(docSha, 0, &ocr, recipe) && ocr.valid()) {
                 pages.append(ocr.text);
             } else {
-                if (!OcrCache::instance().checked(docSha, 0)) ocrPending = true;
+                if (!OcrCache::instance().checked(docSha, 0, recipe)) ocrPending = true;
                 pages.append(QString());
             }
         } else {

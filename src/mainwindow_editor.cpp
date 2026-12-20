@@ -285,7 +285,8 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
         showNoteScreen();
         SourceExcursionDialog dialog(hit.path, QImage(), QSizeF(), QRectF(),
                                      qMax(0, hit.page), m_history, this);
-        dialog.showSearchHit(hit.path, qMax(0, hit.page), QString(), hit.start, hit.end);
+        dialog.showSearchHit(hit.path, qMax(0, hit.page), QString(), hit.start, hit.end,
+                             hit.ocrDerived);
         dialog.exec();
         return;
     }
@@ -296,7 +297,7 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
         loadPendingSources(); // the hit's source must be loaded before it is shown
     }
     showNoteScreen();
-    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
+    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end, hit.ocrDerived);
     m_sources->setFocus();
 }
 
@@ -328,7 +329,7 @@ void MainWindow::previewParagraph(const ParagraphHit &hit)
     }
     // No switchToNote, no focus change: the editor caret stays exactly where
     // it was while the PDF follows the highlighted result.
-    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end);
+    m_sources->showParagraph(hit.path, hit.page, hit.start, hit.end, hit.ocrDerived);
 }
 
 void MainWindow::insertCitation(const ParagraphHit &hit)

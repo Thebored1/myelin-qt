@@ -15,6 +15,12 @@
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
 #include <QStandardPaths>
+#ifdef Q_OS_LINUX
+#include <sys/inotify.h>
+#include <unistd.h>
+#include <cerrno>
+#include <poll.h>
+#endif
 
 #include <sqlite3.h>
 
@@ -240,61 +246,113 @@ bool available(QString *error)
 
 QString trainedDataDigest(const QString &dataDir, const QString &lang)
 {
-    // Identify the exact language bytes. Replacing a system/AppData
-    // eng.traineddata must invalidate cached OCR even if the engine version,
-    // language, DPI and PSM are unchanged. The digest is memoised by file
-    // path/size/mtime and reads actual bytes whenever that cheap identity
-    // changes.
-    struct Entry
-    {
-        qint64 size = -1;
-        qint64 mtime = 0;
-        QByteArray digest;
-    };
+    // Identity of the exact language bytes. Never trust path/size/mtime.
+    // On Linux an inotify watch on the tessdata directory invalidates the
+    // memoized digest whenever any file there changes (including an in-place
+    // overwrite with restored mtime/size); otherwise the bytes are re-read on
+    // every call. A cached digest is therefore always backed by a verified
+    // file snapshot, not metadata.
     static QMutex cacheMutex;
-    static QHash<QString, Entry> cache;
-    QCryptographicHash combined(QCryptographicHash::Sha256);
+    static QHash<QString, QByteArray> digestCache;
+#ifdef Q_OS_LINUX
+    static int inotifyFd = -2;
+    static QHash<QString, int> dirWatches;
+    static QHash<int, QString> watchDirs;
+#endif
+
     const QStringList languages = lang.split(QLatin1Char('+'), Qt::SkipEmptyParts);
-    for (const QString &component : languages) {
-        const QString filePath = dataDir + QLatin1Char('/') + component
-            + QStringLiteral(".traineddata");
-        const QFileInfo info(filePath);
-        QByteArray digest;
-        if (!info.isFile()) {
-            digest = QByteArrayLiteral("missing");
-        } else {
-            const qint64 size = info.size();
-            const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-            bool found = false;
-            {
-                QMutexLocker lock(&cacheMutex);
-                const auto it = cache.constFind(filePath);
-                if (it != cache.cend() && it->size == size && it->mtime == mtime) {
-                    digest = it->digest;
-                    found = true;
-                }
-            }
-            if (!found) {
-                QFile file(filePath);
-                QCryptographicHash hash(QCryptographicHash::Sha256);
-                if (file.open(QIODevice::ReadOnly) && hash.addData(&file)) {
-                    digest = hash.result();
-                } else {
-                    digest = QByteArrayLiteral("unreadable");
-                }
-                QMutexLocker lock(&cacheMutex);
-                cache.insert(filePath, {size, mtime, digest});
-            }
+    QByteArray combinedDigest;
+    {
+        QMutexLocker lock(&cacheMutex);
+#ifdef Q_OS_LINUX
+        auto invalidateAll = [&] {
+            digestCache.clear();
+        };
+        if (inotifyFd == -2) {
+            inotifyFd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
         }
-        const QByteArray nameBytes = component.toUtf8();
-        combined.addData(QByteArrayLiteral("lang:"));
-        combined.addData(QByteArray::number(nameBytes.size()));
-        combined.addData(QByteArrayLiteral(":"));
-        combined.addData(nameBytes);
-        combined.addData(QByteArrayLiteral("|digest:"));
-        combined.addData(digest);
+        if (inotifyFd >= 0) {
+            // Drain pending events before trusting any cached digest.
+            for (;;) {
+                alignas(struct inotify_event) char buffer[4096];
+                const ssize_t n = ::read(inotifyFd, buffer, sizeof(buffer));
+                if (n <= 0) break;
+                invalidateAll();
+                for (ssize_t off = 0; off + ssize_t(sizeof(struct inotify_event)) <= n;) {
+                    const auto *event = reinterpret_cast<const struct inotify_event *>(buffer + off);
+                    if (event->mask & IN_IGNORED) {
+                        const QString dropped = watchDirs.take(event->wd);
+                        if (!dropped.isEmpty()) dirWatches.remove(dropped);
+                    }
+                    off += ssize_t(sizeof(struct inotify_event)) + event->len;
+                }
+            }
+            // Watch the tessdata directory currently used. A watch already
+            // in place receives every modification; IN_IGNORED above drops it
+            // if the directory is replaced so it is re-armed next call.
+            if (!dataDir.isEmpty() && !dirWatches.contains(dataDir)) {
+                const QByteArray dirBytes = QFile::encodeName(dataDir);
+                const int wd = inotify_add_watch(
+                    inotifyFd, dirBytes.constData(),
+                    IN_MODIFY | IN_CLOSE_WRITE | IN_ATTRIB | IN_CREATE | IN_DELETE
+                        | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF);
+                if (wd >= 0) {
+                    dirWatches.insert(dataDir, wd);
+                    watchDirs.insert(wd, dataDir);
+                    invalidateAll();
+                } else {
+                    invalidateAll();
+                }
+            }
+        } else {
+            // No inotify (restricted sandbox): never risk a metadata cache.
+            invalidateAll();
+        }
+#endif
+        QCryptographicHash combined(QCryptographicHash::Sha256);
+        for (const QString &component : languages) {
+            const QString filePath = dataDir + QLatin1Char('/') + component
+                + QStringLiteral(".traineddata");
+            QByteArray digest;
+            bool cached = false;
+#ifndef Q_OS_LINUX
+            // No reliable kernel change notification: hash actual bytes.
+#else
+            const auto cachedIt = digestCache.constFind(filePath);
+            if (cachedIt != digestCache.cend()) {
+                digest = cachedIt.value();
+                cached = true;
+            }
+#endif
+            if (!cached) {
+                QFile file(filePath);
+                if (!file.open(QIODevice::ReadOnly)) {
+                    digest = QByteArrayLiteral("unreadable");
+                } else {
+                    QCryptographicHash hash(QCryptographicHash::Sha256);
+                    if (hash.addData(&file)) digest = hash.result();
+                    else digest = QByteArrayLiteral("unreadable");
+                }
+                digestCache.insert(filePath, digest);
+            }
+            const QByteArray nameBytes = component.toUtf8();
+            combined.addData(QByteArrayLiteral("lang:"));
+            combined.addData(QByteArray::number(nameBytes.size()));
+            combined.addData(QByteArrayLiteral(":"));
+            combined.addData(nameBytes);
+            combined.addData(QByteArrayLiteral("|digest:"));
+            combined.addData(digest);
+        }
+        combinedDigest = combined.result();
     }
-    return QString::fromLatin1(combined.result().toHex());
+    return QString::fromLatin1(combinedDigest.toHex());
+}
+
+QString recipeForDigest(const QString &lang, const QString &dataHash)
+{
+    return QStringLiteral("tesseract|engine=%1|lang=%2|data=%3|dpi=%4|psm=auto|pre=gray8-alpha-white-autoinvert|pre_v=%5|orient=exif-auto+pdf-page-rotation|v=%6")
+        .arg(engineVersion(), lang, dataHash).arg(kRenderDpi)
+        .arg(kPreprocessVersion).arg(kRecipeVersion);
 }
 
 QString recipe()
@@ -303,13 +361,7 @@ QString recipe()
     const QByteArray env = qgetenv("MYELIN_OCR_LANG");
     if (!env.isEmpty()) lang = QString::fromLocal8Bit(env);
     const QString dataDir = tessdataPath();
-    const QString dataHash = trainedDataDigest(dataDir, lang);
-    // Bump kPreprocessVersion when flattening/grayscale/rotation handling
-    // changes; orientation is recorded explicitly (EXIF auto-transform for
-    // images, native page rotation for PDFs).
-    return QStringLiteral("tesseract|engine=%1|lang=%2|data=%3|dpi=%4|psm=auto|pre=gray8-alpha-white-autoinvert|pre_v=%5|orient=exif-auto+pdf-page-rotation|v=%6")
-        .arg(engineVersion(), lang, dataHash).arg(kRenderDpi)
-        .arg(kPreprocessVersion).arg(kRecipeVersion);
+    return recipeForDigest(lang, trainedDataDigest(dataDir, lang));
 }
 
 bool isImagePath(const QString &path)
@@ -381,11 +433,15 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
     result.page = pageIndex;
     result.pageSize = pageSize;
     result.engine = engineVersion();
-    result.recipe = recipe();
     if (image.isNull() || image.width() <= 0 || image.height() <= 0) return result;
 
     const QString dataDir = tessdataPath();
     if (dataDir.isEmpty()) return result;
+    QString lang = QStringLiteral("eng");
+    const QByteArray langEnv = qgetenv("MYELIN_OCR_LANG");
+    if (!langEnv.isEmpty()) lang = QString::fromLocal8Bit(langEnv);
+    const QString dataDigest = trainedDataDigest(dataDir, lang);
+    result.recipe = recipeForDigest(lang, dataDigest);
 
     // Flatten alpha onto white and convert to 8-bit grayscale; Tesseract's
     // raw-image API expects one byte per pixel.
@@ -420,10 +476,6 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         if (count > 0 && sum / count < 128) flattened.invertPixels();
     }
 
-    QString lang = QStringLiteral("eng");
-    const QByteArray env = qgetenv("MYELIN_OCR_LANG");
-    if (!env.isEmpty()) lang = QString::fromLocal8Bit(env);
-
     // TessBaseAPI instances are not shared across threads. A thread-local
     // instance avoids paying the init cost for every page; access from
     // OcrCache is additionally serialized by its recognition mutex.
@@ -432,15 +484,19 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         std::unique_ptr<tesseract::TessBaseAPI> api;
         QString dataDir;
         QString lang;
+        QString dataDigest;
     };
     static thread_local Engine engine;
-    if (!engine.api || engine.dataDir != dataDir || engine.lang != lang) {
+    if (!engine.api || engine.dataDir != dataDir || engine.lang != lang
+        || engine.dataDigest != dataDigest) {
+        if (engine.api) {
+            engine.api->End();
+            engine.api.reset();
+        }
         engine.api.reset(new tesseract::TessBaseAPI());
         if (engine.api->Init(dataDir.toUtf8().constData(), lang.toUtf8().constData(),
                              tesseract::OEM_LSTM_ONLY) != 0) {
             engine.api.reset();
-            engine.dataDir = dataDir;
-            engine.lang = lang;
             return result;
         }
         engine.api->SetPageSegMode(tesseract::PSM_AUTO);
@@ -450,6 +506,7 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         engine.api->SetVariable("tessedit_parallelize", "0");
         engine.dataDir = dataDir;
         engine.lang = lang;
+        engine.dataDigest = dataDigest;
     }
     tesseract::TessBaseAPI *api = engine.api.get();
 #ifdef MYELIN_OCR_SINGLE_THREAD
@@ -756,10 +813,11 @@ void OcrCache::closeLocked() const
     m_db = nullptr;
 }
 
-bool OcrCache::page(const QByteArray &docSha, int pageNumber, OcrPage *out) const
+bool OcrCache::page(const QByteArray &docSha, int pageNumber, OcrPage *out,
+                    const QString &recipe) const
 {
     if (!out || docSha.size() != 32 || pageNumber < 0) return false;
-    const QString currentRecipe = Ocr::recipe();
+    const QString currentRecipe = recipe.isEmpty() ? Ocr::recipe() : recipe;
     QMutexLocker lock(m_mutex);
     if (!openLocked()) return false;
     sqlite3_stmt *stmt = nullptr;
@@ -792,10 +850,11 @@ bool OcrCache::page(const QByteArray &docSha, int pageNumber, OcrPage *out) cons
     return found;
 }
 
-bool OcrCache::checked(const QByteArray &docSha, int pageNumber) const
+bool OcrCache::checked(const QByteArray &docSha, int pageNumber,
+                       const QString &recipe) const
 {
     if (docSha.size() != 32 || pageNumber < 0) return false;
-    const QString currentRecipe = Ocr::recipe();
+    const QString currentRecipe = recipe.isEmpty() ? Ocr::recipe() : recipe;
     QMutexLocker lock(m_mutex);
     if (!openLocked()) return false;
     sqlite3_stmt *stmt = nullptr;
@@ -811,9 +870,27 @@ bool OcrCache::checked(const QByteArray &docSha, int pageNumber) const
     return found;
 }
 
-bool OcrCache::storeSkipped(const QByteArray &docSha, int pageNumber)
+bool OcrCache::hasOcrPages(const QByteArray &docSha, const QString &recipe) const
+{
+    if (docSha.size() != 32) return false;
+    const QString currentRecipe = recipe.isEmpty() ? Ocr::recipe() : recipe;
+    QMutexLocker lock(m_mutex);
+    if (!openLocked()) return false;
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(m_db,
+        "SELECT 1 FROM ocr_docs WHERE doc_sha = ?1 AND recipe = ?2 LIMIT 1", -1, &stmt, nullptr);
+    if (!stmt) return false;
+    sqlite3_bind_blob(stmt, 1, docSha.constData(), int(docSha.size()), SQLITE_TRANSIENT);
+    appendUtf8(stmt, 2, currentRecipe.toUtf8());
+    const bool found = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return found;
+}
+
+bool OcrCache::storeSkipped(const QByteArray &docSha, int pageNumber, const QString &recipe)
 {
     if (docSha.size() != 32 || pageNumber < 0) return false;
+    const QString currentRecipe = recipe.isEmpty() ? Ocr::recipe() : recipe;
     QMutexLocker lock(m_mutex);
     if (!openLocked()) return false;
     sqlite3_stmt *stmt = nullptr;
@@ -823,7 +900,7 @@ bool OcrCache::storeSkipped(const QByteArray &docSha, int pageNumber)
     if (!stmt) return false;
     sqlite3_bind_blob(stmt, 1, docSha.constData(), int(docSha.size()), SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 2, pageNumber);
-    appendUtf8(stmt, 3, Ocr::recipe().toUtf8());
+    appendUtf8(stmt, 3, currentRecipe.toUtf8());
     sqlite3_bind_text(stmt, 4, "", 0, SQLITE_STATIC);
     const bool ok = sqlite3_step(stmt) == SQLITE_DONE;
     sqlite3_finalize(stmt);
@@ -836,7 +913,7 @@ bool OcrCache::storePage(const QByteArray &docSha, const OcrPage &pageData, QStr
     QMutexLocker lock(m_mutex);
     if (!openLocked(error)) return false;
     const QByteArray json = QJsonDocument(pageData.toJson()).toJson(QJsonDocument::Compact);
-    const QString currentRecipe = Ocr::recipe();
+    const QString currentRecipe = pageData.recipe.isEmpty() ? Ocr::recipe() : pageData.recipe;
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db,
         "INSERT OR REPLACE INTO ocr_pages(doc_sha, page, recipe, data) VALUES (?1, ?2, ?3, ?4)",
@@ -895,7 +972,7 @@ OcrPage OcrCache::ensurePdfPage(QPdfDocument &document, const QString &path,
             if (error) *error = storeError;
         }
     } else if (result.status == OcrStatus::CompletedEmpty) {
-        storeSkipped(docSha, pageNumber);
+        storeSkipped(docSha, pageNumber, result.recipe);
     } else {
         // Cancelled / failed: write nothing; the page must be retried.
         if (error) *error = result.status == OcrStatus::Cancelled
@@ -928,7 +1005,7 @@ OcrPage OcrCache::ensureImagePage(const QString &path, const QByteArray &docSha,
             if (error) *error = storeError;
         }
     } else if (result.status == OcrStatus::CompletedEmpty) {
-        storeSkipped(docSha, 0);
+        storeSkipped(docSha, 0, result.recipe);
     } else {
         if (error) *error = result.status == OcrStatus::Cancelled
             ? QStringLiteral("OCR was cancelled.") : QStringLiteral("OCR failed.");

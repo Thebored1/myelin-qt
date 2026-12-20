@@ -92,6 +92,7 @@ enum Role {
     StartRole,
     EndRole,
     SemanticRole,
+    DerivedRole,
     QueryRole,
     KindRole,
     SnippetRole,
@@ -104,6 +105,7 @@ struct Item
     int start = -1;
     int end = -1;
     bool semantic = false;
+    bool ocrDerived = false;
     QString query;
     QString title;
     QString kind;

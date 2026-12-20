@@ -85,51 +85,61 @@ public:
             m_path = path;
             m_sha = AnchorResolver::fileSha256(path);
             m_texts.clear();
+            m_ocrTexts.clear();
             m_document.reset(new QPdfDocument);
             m_document->load(path);
             m_texts = QVector<QString>(qMax(0, m_document->pageCount()));
+            m_ocrTexts = QVector<QString>(m_texts.size());
         }
+        const QString recipe = Ocr::recipe();
+        const bool hasOcr = OcrCache::instance().hasOcrPages(m_sha, recipe);
         QVector<int> batch;
         QElapsedTimer sent;
         sent.start();
         for (int page = 0; page < m_texts.size(); ++page) {
             if (m_latest->load() != serial) return; // a newer query took over
-            QString text = m_texts.at(page);
-            if (text.isNull()) {
-                QString fresh = m_document->getAllText(page).text();
-                bool cacheable = true;
-                OcrPage ocr;
-                if (OcrCache::instance().page(m_sha, page, &ocr) && ocr.valid()) {
-                    fresh = ocr.text;
-                } else if (Ocr::needsOcr(fresh)
-                           && !OcrCache::instance().checked(m_sha, page)) {
+            QString native = m_texts.at(page);
+            if (native.isNull()) {
+                native = m_document->getAllText(page).text();
+                if (Ocr::needsOcr(native) && !OcrCache::instance().checked(m_sha, page, recipe)) {
                     // OCR is still running: do not cache an empty page so a
                     // later scan sees the OCR result.
-                    cacheable = false;
-                    fresh.clear();
-                }
-                if (fresh.isNull()) fresh = QStringLiteral("");
-                if (cacheable) {
-                    m_texts[page] = fresh;
-                    text = fresh;
+                    m_texts[page] = QString();
                 } else {
-                    text = fresh;
+                    if (native.isNull()) native = QStringLiteral("");
+                    m_texts[page] = native;
                 }
                 // QtPdf serialises all its documents on one lock: step aside
                 // between pages so the GUI (rendering, the first match's
                 // geometry) is never starved by back-to-back page reads.
                 QThread::usleep(500);
             }
-            for (qsizetype at = text.indexOf(query, 0, Qt::CaseInsensitive);
-                 at >= 0 && batch.size() < 15000;
-                 at = text.indexOf(query, at + query.size(), Qt::CaseInsensitive)) {
-                batch << page << int(at) << int(query.size());
+            QString ocrText = m_ocrTexts.at(page);
+            if (hasOcr && ocrText.isNull()) {
+                OcrPage ocr;
+                if (OcrCache::instance().page(m_sha, page, &ocr, recipe) && ocr.valid()) {
+                    ocrText = ocr.text;
+                    m_ocrTexts[page] = ocrText;
+                } else if (OcrCache::instance().checked(m_sha, page, recipe)) {
+                    ocrText = QStringLiteral("");
+                    m_ocrTexts[page] = ocrText;
+                }
             }
+            const auto appendHits = [&](const QString &text, bool derived) {
+                if (text.isEmpty()) return;
+                for (qsizetype at = text.indexOf(query, 0, Qt::CaseInsensitive);
+                     at >= 0 && batch.size() < 16000;
+                     at = text.indexOf(query, at + query.size(), Qt::CaseInsensitive)) {
+                    batch << page << int(at) << int(query.size()) << (derived ? 1 : 0);
+                }
+            };
+            appendHits(native, false);
+            appendHits(ocrText, true);
             // Report early and then every ~50 ms: the first match shows at
             // once, the count grows as the scan goes.
             if (!batch.isEmpty() && (sent.elapsed() > 50 || m_reported == 0)) {
                 emit hits(serial, batch, false);
-                m_reported += batch.size();
+                m_reported += batch.size() / 4;
                 batch.clear();
                 sent.restart();
             }
@@ -148,11 +158,12 @@ public:
             m_texts.clear();
         }
         OcrPage ocr;
-        const bool have = OcrCache::instance().page(m_sha, 0, &ocr) && ocr.valid();
-        scanText(serial, have ? ocr.text : QString(), query);
+        const bool have = OcrCache::instance().page(m_sha, 0, &ocr, Ocr::recipe()) && ocr.valid();
+        scanText(serial, have ? ocr.text : QString(), query, true);
     }
 
-    void scanText(quint64 serial, const QString &text, const QString &query)
+    void scanText(quint64 serial, const QString &text, const QString &query,
+                  bool derived = false)
     {
         if (m_latest->load() != serial || query.isEmpty()) return;
         QVector<int> batch;
@@ -165,12 +176,12 @@ public:
              at >= 0 && matched < 5000;
              at = text.indexOf(query, at + step, Qt::CaseInsensitive)) {
             if (m_latest->load() != serial) return;
-            batch << 0 << int(at) << int(query.size());
+            batch << 0 << int(at) << int(query.size()) << (derived ? 1 : 0);
             ++matched;
             // First match immediately, then progress batches every ~50 ms.
-            if (reported == 0 || batch.size() >= 15000 || sent.elapsed() > 50) {
+            if (reported == 0 || batch.size() >= 16000 || sent.elapsed() > 50) {
                 emit hits(serial, batch, false);
-                reported += batch.size() / 3;
+                reported += batch.size() / 4;
                 batch.clear();
                 sent.restart();
             }
@@ -186,6 +197,7 @@ private:
     QByteArray m_sha;
     std::unique_ptr<QPdfDocument> m_document;
     QVector<QString> m_texts;
+    QVector<QString> m_ocrTexts;
     qsizetype m_reported = 0;
 };
 
@@ -355,8 +367,9 @@ void SourcePane::onFindHits(quint64 serial, const QVector<int> &triples, bool do
 {
     if (serial != m_findSerial || m_findQuery.isEmpty()) return; // stale scan
     if (m_findPath != m_loadedPath) return; // source changed under the scan
-    for (int k = 0; k + 2 < triples.size(); k += 3) {
-        m_findHits.append({triples.at(k), triples.at(k + 1), triples.at(k + 2)});
+    for (int k = 0; k + 3 < triples.size(); k += 4) {
+        m_findHits.append({triples.at(k), triples.at(k + 1), triples.at(k + 2),
+                           triples.at(k + 3) != 0});
     }
     m_findSearching = !done;
     if (m_findIndex < 0 && !m_findHits.isEmpty()) {
@@ -400,16 +413,19 @@ void SourcePane::showFindHit()
     }
     QColor color = Theme::Warning;
     color.setAlpha(150);
-    if (applyOcrHighlights(hit.page, hit.start, hit.length, color, true)) {
-        if (m_imageShown) return;
-        if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
-            const OcrPage ocr = ocrPageFor(m_paths.at(m_index), hit.page);
-            const QVector<QRectF> boxes = ocr.boxesForRange(hit.start, hit.start + hit.length);
-            const QPointF location = boxes.isEmpty()
-                ? QPointF() : QPointF(0, qMax<qreal>(0, boxes.first().top() - 80));
-            navigator->jump(hit.page, location);
+    if (m_imageShown || hit.ocr) {
+        if (applyOcrHighlights(hit.page, hit.start, hit.length, color, true)) {
+            if (m_imageShown) return;
+            if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
+                const OcrPage ocr = ocrPageFor(m_paths.at(m_index), hit.page);
+                const QVector<QRectF> boxes = ocr.boxesForRange(hit.start, hit.start + hit.length);
+                const QPointF location = boxes.isEmpty()
+                    ? QPointF() : QPointF(0, qMax<qreal>(0, boxes.first().top() - 80));
+                navigator->jump(hit.page, location);
+            }
+            return;
         }
-        return;
+        if (m_imageShown) return;
     }
     m_pdfView->setHighlight(hit.page, hit.start, hit.length, color, true);
     m_pdfView->selectSpan(hit.page, hit.start, hit.length);

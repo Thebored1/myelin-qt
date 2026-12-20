@@ -208,6 +208,7 @@ void SourcePane::prefetchBlocksForCurrent()
     m_currentBlocks.clear();
     m_blockIndexById.clear();
     m_blocksByPage.clear();
+    m_ocrBlocksByPage.clear();
     if (sha.isEmpty()) {
         m_blockRequestedPath.clear();
         return;
@@ -229,7 +230,8 @@ void SourcePane::applyLiquidTarget(bool scroll)
         const SourceBlock &block = m_currentBlocks.at(m_blockIndexById.value(t.blockId));
         const int start = qBound(0, t.blockStart, int(block.text.size()));
         const int end = qBound(start, t.blockEnd, int(block.text.size()));
-        if (block.recipe == QLatin1String("text") && end > start
+        const QString recipe = t.derived ? QStringLiteral("ocr") : QStringLiteral("text");
+        if (block.recipe == recipe && end > start
             && QStringView(block.text).mid(start, end - start) == t.quote) {
             marks.append({block.id, start, end, t.color});
         }
@@ -238,7 +240,8 @@ void SourcePane::applyLiquidTarget(bool scroll)
     // an old anchor (or a paragraph that breaks across blocks) highlight
     // exactly like the PDF view's one-selection overlay.
     if (marks.isEmpty() && t.page >= 0 && t.start >= 0) {
-        for (int index : m_blocksByPage.value(t.page)) {
+        const auto &pageMap = t.derived ? m_ocrBlocksByPage : m_blocksByPage;
+        for (int index : pageMap.value(t.page)) {
             const SourceBlock &block = m_currentBlocks.at(index);
             const int start = qMax(t.start, block.textStart);
             const int end = qMin(t.end, block.textEnd);
@@ -269,17 +272,22 @@ void SourcePane::onBlocksReady(const QString &path, const QByteArray &docSha,
     m_currentBlocks = blocks;
     m_blockIndexById.clear();
     m_blocksByPage.clear();
+    m_ocrBlocksByPage.clear();
     for (int i = 0; i < m_currentBlocks.size(); ++i) {
         const SourceBlock &block = m_currentBlocks.at(i);
         m_blockIndexById.insert(block.id, i);
-        if (SourceBlockRules::isTextRecipe(block.recipe) && block.textStart >= 0) {
+        if (block.recipe == QLatin1String("text") && block.textStart >= 0) {
             m_blocksByPage[block.page].append(i);
+        } else if (block.recipe == QLatin1String("ocr") && block.textStart >= 0) {
+            m_ocrBlocksByPage[block.page].append(i);
         }
     }
-    for (QVector<int> &indices : m_blocksByPage) {
-        std::sort(indices.begin(), indices.end(), [this](int a, int b) {
-            return m_currentBlocks.at(a).textStart < m_currentBlocks.at(b).textStart;
-        });
+    for (auto *maps : {&m_blocksByPage, &m_ocrBlocksByPage}) {
+        for (QVector<int> &indices : *maps) {
+            std::sort(indices.begin(), indices.end(), [this](int a, int b) {
+                return m_currentBlocks.at(a).textStart < m_currentBlocks.at(b).textStart;
+            });
+        }
     }
     if (m_blockRequestedPath == path) m_blockRequestedPath.clear();
     if (m_liquidMode && m_index >= 0 && m_index < m_paths.size() && m_paths.at(m_index) == path) {
@@ -496,7 +504,7 @@ void SourcePane::refreshOcrSource(const QString &path)
 }
 
 bool SourcePane::showSearchHit(const QString &path, int page, const QString &query,
-                               int start, int end)
+                               int start, int end, bool ocrDerived)
 {
     const int index = m_paths.indexOf(path);
     if (index < 0) return false;
@@ -505,28 +513,20 @@ bool SourcePane::showSearchHit(const QString &path, int page, const QString &que
                                                        Qt::CaseInsensitive) == 0;
     const bool isImage = Ocr::isImagePath(path);
     if (start >= 0 && end > start) {
-        return showParagraph(path, page, start, end);
+        return showParagraph(path, page, start, end, ocrDerived);
     }
     if (isImage) page = 0;
-    QString text;
-    if (isPdf) {
-        text = pageTextFor(path, page);
-    } else if (isImage) {
-        text = imageOcrText(path);
-    } else {
-        text = loadedText();
-        page = 0;
-    }
-    if (!query.trimmed().isEmpty() && !text.isEmpty()) {
+    auto findQuery = [](const QString &text, const QString &query, qsizetype *at,
+                        qsizetype *length) {
         const QString trimmed = query.trimmed();
-        qsizetype at = text.indexOf(trimmed, 0, Qt::CaseInsensitive);
-        qsizetype matchLength = trimmed.size();
-        if (at < 0) {
+        if (trimmed.isEmpty() || text.isEmpty()) return false;
+        qsizetype found = text.indexOf(trimmed, 0, Qt::CaseInsensitive);
+        qsizetype matchedLength = trimmed.size();
+        if (found < 0) {
             // FTS tokens split identifiers/punctuation differently from the
             // literal query (JAVA_HOME vs JAVA HOME, multi-word terms broken
             // by a line wrap). Highlight the longest query token that is
-            // actually present on the page; never highlight an unrelated
-            // first word.
+            // actually present on the page.
             static const QRegularExpression tokenPattern(QStringLiteral("[\\p{L}\\p{N}]+"));
             QStringList tokens;
             for (const QRegularExpressionMatch &m : tokenPattern.globalMatch(trimmed)) {
@@ -537,26 +537,53 @@ bool SourcePane::showSearchHit(const QString &path, int page, const QString &que
                 return a.size() > b.size();
             });
             for (const QString &token : std::as_const(tokens)) {
-                at = text.indexOf(token, 0, Qt::CaseInsensitive);
-                if (at >= 0) {
-                    matchLength = token.size();
+                found = text.indexOf(token, 0, Qt::CaseInsensitive);
+                if (found >= 0) {
+                    matchedLength = token.size();
                     break;
                 }
             }
-            if (at < 0) {
+            if (found < 0) {
                 const QStringList words = trimmed.split(QRegularExpression(QStringLiteral("\\s+")),
                                                         Qt::SkipEmptyParts);
                 for (const QString &word : words) {
                     if (word.size() < 2) continue;
-                    at = text.indexOf(word, 0, Qt::CaseInsensitive);
-                    if (at >= 0) {
-                        matchLength = word.size();
+                    found = text.indexOf(word, 0, Qt::CaseInsensitive);
+                    if (found >= 0) {
+                        matchedLength = word.size();
                         break;
                     }
                 }
             }
         }
-        if (at >= 0) return showParagraph(path, page, int(at), int(at + matchLength));
+        if (found < 0) return false;
+        if (at) *at = found;
+        if (length) *length = matchedLength;
+        return true;
+    };
+    if (isPdf) {
+        qsizetype at = -1;
+        qsizetype length = 0;
+        const QString native = nativePageTextFor(path, page);
+        if (findQuery(native, query, &at, &length)) {
+            return showParagraph(path, page, int(at), int(at + length), false);
+        }
+        const QString ocr = ocrPageFor(path, page).text;
+        if (findQuery(ocr, query, &at, &length)) {
+            return showParagraph(path, page, int(at), int(at + length), true);
+        }
+    } else if (isImage) {
+        qsizetype at = -1;
+        qsizetype length = 0;
+        if (findQuery(imageOcrText(path), query, &at, &length)) {
+            return showParagraph(path, page, int(at), int(at + length), true);
+        }
+    } else {
+        qsizetype at = -1;
+        qsizetype length = 0;
+        if (findQuery(loadedText(), query, &at, &length)) {
+            return showParagraph(path, 0, int(at), int(at + length), false);
+        }
     }
     // No exact term on this page (FTS prefix/snippet can differ): still take
     // the reader to the page.
@@ -568,7 +595,8 @@ bool SourcePane::showSearchHit(const QString &path, int page, const QString &que
     return true;
 }
 
-bool SourcePane::showParagraph(const QString &path, int page, int start, int end)
+bool SourcePane::showParagraph(const QString &path, int page, int start, int end,
+                               bool ocrDerived)
 {
     const int index = m_paths.indexOf(path);
     if (index < 0) {
@@ -581,6 +609,7 @@ bool SourcePane::showParagraph(const QString &path, int page, int start, int end
         QColor color = Theme::Violet;
         color.setAlpha(110);
         m_liquidTarget = {};
+        m_liquidTarget.derived = ocrDerived;
         m_liquidTarget.page = page;
         m_liquidTarget.start = start;
         m_liquidTarget.end = end;
@@ -611,7 +640,8 @@ bool SourcePane::showParagraph(const QString &path, int page, int start, int end
         if (length <= 0) {
             return false;
         }
-        if (applyOcrHighlights(page, start, length, color, true)) {
+        if (ocrDerived) {
+            if (!applyOcrHighlights(page, start, length, color, true)) return false;
             m_paragraphHighlightActive = true;
             if (QPdfPageNavigator *navigator = m_pdfView->pageNavigator()) {
                 const OcrPage ocr = ocrPageFor(path, page);

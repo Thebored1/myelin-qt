@@ -826,6 +826,7 @@ void MainWindow::runHomeSearch()
                     item.end = hit.end;
                     item.query = query;
                     item.semantic = true;
+                    item.ocrDerived = hit.ocrDerived;
                     const QString work = workTitle(hit.noteId);
                     const QString file = QFileInfo(hit.path).fileName();
                     item.title = work.isEmpty() ? file
@@ -895,6 +896,7 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
     const int start = entry->data(HomeSearch::StartRole).toInt();
     const int end = entry->data(HomeSearch::EndRole).toInt();
     const bool semantic = entry->data(HomeSearch::SemanticRole).toBool();
+    const bool ocrDerived = entry->data(HomeSearch::DerivedRole).toBool();
     const QString query = entry->data(HomeSearch::QueryRole).toString();
     if (workId.isEmpty()) return;
     if (m_search) {
@@ -913,7 +915,8 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
             SourceExcursionDialog dialog(path, QImage(), QSizeF(), QRectF(),
                                          qMax(0, page), m_history, this);
             dialog.showSearchHit(path, qMax(0, page), query,
-                                 semantic ? start : -1, semantic ? end : -1);
+                                 semantic ? start : -1, semantic ? end : -1,
+                                 semantic && ocrDerived);
             dialog.exec();
         }
         return;
@@ -930,7 +933,8 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
     showNoteScreen();
     if (!path.isEmpty()) {
         m_sources->showSearchHit(path, qMax(0, page), query,
-                                 semantic ? start : -1, semantic ? end : -1);
+                                 semantic ? start : -1, semantic ? end : -1,
+                                 semantic && ocrDerived);
     } else if (!isDocument && m_body) {
         m_body->setFocus();
     }

@@ -24,6 +24,7 @@ struct ParagraphHit
     int end = 0;
     QString text;
     QByteArray blockId;   // the content-addressed block this hit is
+    bool ocrDerived = false; // block recipe is derived OCR, not native text
     float score = 0.0f;
 };
 

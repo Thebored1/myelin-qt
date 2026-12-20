@@ -40,6 +40,10 @@
 #include <QThread>
 #include <cstdio>
 #include <memory>
+#ifdef Q_OS_LINUX
+#include <sys/stat.h>
+#include <fcntl.h>
+#endif
 
 static int failures = 0;
 
@@ -556,7 +560,9 @@ int main(int argc, char **argv)
                       && baseRecipe.contains(QStringLiteral("pre="))
                       && baseRecipe.contains(QStringLiteral("orient=")),
                   "OCR recipe records traineddata hash and preprocessing/orientation");
-            const QString sourceData = Ocr::tessdataPath() + QStringLiteral("/eng.traineddata");
+            const QString systemTess = Ocr::tessdataPath();
+            const QString sourceData = systemTess + QStringLiteral("/eng.traineddata");
+            const QString alternateData = systemTess + QStringLiteral("/osd.traineddata");
             QTemporaryDir tessDir;
             const QString copyData = tessDir.filePath(QStringLiteral("eng.traineddata"));
             check(QFile::copy(sourceData, copyData), "traineddata copy is writable");
@@ -571,14 +577,35 @@ int main(int argc, char **argv)
             recipePage.page = 0;
             check(OcrCache::instance().storePage(recipeSha, recipePage),
                   "recipe test page is cached");
+            // Replace one byte while preserving size and mtime exactly: the
+            // digest must still change (no metadata-based memoization).
             {
-                QFile append(copyData);
-                check(append.open(QIODevice::Append), "traineddata copy can change");
-                append.write("x");
+                QFileInfo beforeInfo(copyData);
+                const qint64 beforeSize = beforeInfo.size();
+                const qint64 beforeMtime = beforeInfo.lastModified().toMSecsSinceEpoch();
+#ifdef Q_OS_LINUX
+                struct stat st {};
+                stat(QFile::encodeName(copyData).constData(), &st);
+#endif
+                QFile mutate(copyData);
+                check(mutate.open(QIODevice::ReadWrite), "traineddata copy opens for same-meta edit");
+                mutate.seek(100);
+                const char oldByte = mutate.read(1).at(0);
+                mutate.seek(100);
+                mutate.write(QByteArray(1, char(uchar(oldByte) ^ 0x5A)));
+                mutate.close();
+#ifdef Q_OS_LINUX
+                const struct timespec times[2] = {st.st_atim, st.st_mtim};
+                utimensat(AT_FDCWD, QFile::encodeName(copyData).constData(), times, 0);
+#endif
+                const QFileInfo afterInfo(copyData);
+                check(afterInfo.size() == beforeSize
+                          && afterInfo.lastModified().toMSecsSinceEpoch() == beforeMtime,
+                      "traineddata replacement preserves size and mtime");
             }
             const QString changedRecipe = Ocr::recipe();
             check(changedRecipe != baseRecipe,
-                  "changed traineddata bytes change the OCR recipe");
+                  "same-metadata traineddata byte change changes the OCR recipe");
             OcrPage afterChange;
             check(!OcrCache::instance().page(recipeSha, 0, &afterChange),
                   "traineddata change invalidates cached OCR lookup");
@@ -588,6 +615,37 @@ int main(int argc, char **argv)
                   "restoring traineddata restores the recipe identity");
             check(OcrCache::instance().page(recipeSha, 0, &afterChange),
                   "old cached page is readable again for identical bytes");
+
+            // The loaded Tesseract engine must follow the digest as well, not
+            // just the cache key: replace with a different model and verify
+            // the old model is no longer used, then restore and recognize.
+            const QImage reloadImage = textImage(QStringLiteral(
+                "Engine reloadword verification phrase for Tesseract."));
+            const OcrPage engineBefore = Ocr::recognize(
+                reloadImage, QSizeF(reloadImage.width(), reloadImage.height()), 0);
+            check(engineBefore.valid()
+                      && engineBefore.text.contains(QStringLiteral("reloadword"),
+                                                    Qt::CaseInsensitive),
+                  "engine recognizes with the original traineddata");
+            QFile::remove(copyData);
+            check(QFile::copy(alternateData, copyData),
+                  "alternate traineddata replaces the language file");
+            const OcrPage engineReplaced = Ocr::recognize(
+                reloadImage, QSizeF(reloadImage.width(), reloadImage.height()), 0);
+            check(engineReplaced.recipe != engineBefore.recipe
+                      && !(engineReplaced.valid()
+                           && engineReplaced.text.contains(QStringLiteral("reloadword"),
+                                                           Qt::CaseInsensitive)),
+                  "engine reinitializes after traineddata digest changes");
+            QFile::remove(copyData);
+            check(QFile::copy(sourceData, copyData), "original traineddata restores");
+            const OcrPage engineRestored = Ocr::recognize(
+                reloadImage, QSizeF(reloadImage.width(), reloadImage.height()), 0);
+            check(engineRestored.recipe == engineBefore.recipe && engineRestored.valid()
+                      && engineRestored.text.contains(QStringLiteral("reloadword"),
+                                                      Qt::CaseInsensitive),
+                  "engine reinitializes when the original traineddata returns");
+
             qputenv("MYELIN_OCR_LANG", "osd");
             check(Ocr::recipe() != baseRecipe, "language changes invalidate the OCR recipe");
             qunsetenv("MYELIN_OCR_LANG");
@@ -601,7 +659,8 @@ int main(int argc, char **argv)
         // native verified anchor.
         {
             const QString mixedPdf = sandbox.filePath(QStringLiteral("mixed-scan.pdf"));
-            QString nativeHeader;
+            const QString nativeToken = QStringLiteral("NVHDR7391");
+            QString nativeHeader = nativeToken + QLatin1Char(' ');
             for (int i = 0; i < 60; ++i) {
                 nativeHeader += QStringLiteral("Native Header Text ");
             }
@@ -629,8 +688,9 @@ int main(int argc, char **argv)
             const QString nativeText = nativeDoc.getAllText(0).text();
             check(!Ocr::needsOcr(nativeText),
                   "mixed fixture native header crosses the text-only threshold");
-            check(!nativeText.contains(QStringLiteral("mixedbodyword")),
-                  "mixed fixture native layer does not contain the body text");
+            check(nativeText.contains(nativeToken)
+                      && !nativeText.contains(QStringLiteral("mixedbodyword")),
+                  "mixed fixture native layer has the exact header but not the body text");
             const QByteArray mixedSha = AnchorResolver::fileSha256(mixedPdf);
             {
                 OcrIndex mixedOcr;
@@ -656,21 +716,77 @@ int main(int argc, char **argv)
             SearchIndex mixedIndex(sandbox.filePath(QStringLiteral("mixed-search.sqlite")));
             mixedIndex.indexSource(QStringLiteral("mixed-doc"), mixedPdf);
             mixedIndex.flush();
-            bool mixedHit = false;
+            bool mixedBodyHit = false;
             for (const SearchIndex::Hit &hit : mixedIndex.search(QStringLiteral("mixedbodyword"), 5)) {
-                if (hit.kind == SearchIndex::Hit::Page && hit.path == mixedPdf) mixedHit = true;
+                if (hit.kind == SearchIndex::Hit::Page && hit.path == mixedPdf) mixedBodyHit = true;
             }
-            check(mixedHit, "mixed PDF body is searchable");
+            check(mixedBodyHit, "mixed PDF body is searchable");
+            bool mixedHeaderHit = false;
+            for (const SearchIndex::Hit &hit : mixedIndex.search(nativeToken, 5)) {
+                if (hit.kind == SearchIndex::Hit::Page && hit.path == mixedPdf) mixedHeaderHit = true;
+            }
+            check(mixedHeaderHit, "mixed PDF exact native header remains searchable");
             const QVector<SourceBlock> mixedBlocks = SourceBlockExtractor::extract(
                 mixedPdf, mixedSha, {}, nullptr);
+            const SourceBlock *nativeBlock = nullptr;
             bool mixedOcrBlock = false;
             for (const SourceBlock &block : mixedBlocks) {
+                if (block.recipe == QLatin1String("text")
+                    && block.text.contains(nativeToken)) {
+                    nativeBlock = &block;
+                }
                 if (block.recipe == QLatin1String("ocr")
                     && block.text.contains(QStringLiteral("mixedbodyword"), Qt::CaseInsensitive)) {
                     mixedOcrBlock = true;
                 }
             }
-            check(mixedOcrBlock, "mixed PDF extraction uses OCR blocks for the scanned page");
+            check(nativeBlock != nullptr,
+                  "mixed PDF extraction preserves the exact native header block");
+            check(mixedOcrBlock,
+                  "mixed PDF extraction keeps OCR blocks for the scanned body only");
+            if (nativeBlock) {
+                const int headerAt = int(nativeText.indexOf(nativeToken));
+                Anchor nativeAnchor = AnchorResolver::make(
+                    nativeText, 0, headerAt, headerAt + nativeToken.size(), mixedSha, mixedPdf);
+                nativeAnchor.blockId = nativeBlock->id;
+                nativeAnchor.blockStart = quint32(headerAt - nativeBlock->textStart);
+                nativeAnchor.blockEnd = quint32(headerAt + nativeToken.size() - nativeBlock->textStart);
+                const ResolveResult nativeResolved = AnchorResolver::resolvePdf(
+                    nativeAnchor, &nativeDoc, mixedSha);
+                check(nativeResolved.status == AnchorStatus::Exact,
+                      "native header anchor still resolves exactly on the mixed page");
+
+                SourcePane mixedPane;
+                mixedPane.resize(900, 700);
+                mixedPane.show();
+                mixedPane.loadNoteDocuments({mixedPdf}, false);
+                mixedPane.setLiquidMode(true);
+                LiquidView *mixedLiquid = mixedPane.findChild<LiquidView *>();
+                QElapsedTimer liquidTimer;
+                liquidTimer.start();
+                while (mixedLiquid && mixedLiquid->blocks().isEmpty()
+                       && liquidTimer.elapsed() < 15000) {
+                    QApplication::processEvents(QEventLoop::AllEvents, 10);
+                    QThread::msleep(5);
+                }
+                bool liquidNative = false;
+                bool liquidOcr = false;
+                if (mixedLiquid) {
+                    for (const SourceBlock &block : mixedLiquid->blocks()) {
+                        if (block.recipe == QLatin1String("text")
+                            && block.text.contains(nativeToken)) liquidNative = true;
+                        if (block.recipe == QLatin1String("ocr")
+                            && block.text.contains(QStringLiteral("mixedbodyword"),
+                                                   Qt::CaseInsensitive)) liquidOcr = true;
+                    }
+                    mixedPane.showAnchor(nativeAnchor, AnchorStatus::Exact, 1);
+                    QApplication::processEvents();
+                    check(mixedLiquid->highlightCount() > 0,
+                          "native header anchor appears in Liquid on the mixed page");
+                }
+                check(liquidNative && liquidOcr,
+                      "mixed Liquid view carries both exact native text and OCR body blocks");
+            }
             if (mixedPage.valid()) {
                 const int at = int(mixedPage.text.indexOf(QStringLiteral("mixedbodyword")));
                 if (at >= 0) {

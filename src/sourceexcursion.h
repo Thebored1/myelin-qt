@@ -31,7 +31,7 @@ public:
     // Global/Home search result: open the source and mark the matching term
     // or semantic paragraph span.
     void showSearchHit(const QString &path, int page, const QString &query,
-                       int start = -1, int end = -1);
+                       int start = -1, int end = -1, bool ocrDerived = false);
 
 private:
     QString m_path;
@@ -42,5 +42,6 @@ private:
     int m_pendingSearchPage = 0;
     int m_pendingSearchStart = -1;
     int m_pendingSearchEnd = -1;
+    bool m_pendingSearchDerived = false;
     bool m_hasPendingSearch = false;
 };

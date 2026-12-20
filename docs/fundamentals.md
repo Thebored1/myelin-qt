@@ -127,8 +127,9 @@ behavioral round-trips.
   (engine/lang/DPI/traineddata hash/preprocessing) and is used for search,
   annotation and Liquid on pages without a usable native text layer. Figures/
   tables/equations remain visual crops, OCR runs on a low-priority background
-  worker off the GUI path, and OCR text is never an ordinary verified anchor
-  or evidence locator.
+  worker off the GUI path, mixed pages keep exact native blocks beside OCR body
+  blocks rather than substituting one for the other, and OCR text is never an
+  ordinary verified anchor or evidence locator.
 
 
 ---

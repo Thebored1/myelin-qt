@@ -23,8 +23,10 @@ version, language-data hash, language, DPI, preprocessing/orientation).
 Standalone images are always eligible (no dark/light appearance gate); dark
 screenshots are auto-inverted for recognition. Mixed native/scanned PDF pages
 are classified with image-coverage + native-text checks, not a 24-character
-header threshold. Pages with substantial native text stay native;
-diagrams/tables/equations remain visual crops. OCR blocks use their own
+header threshold. A mixed page keeps its exact native text blocks (search,
+Liquid and verified anchors resolve against native text) and adds OCR blocks
+only for the raster body; duplicate OCR regions over native text are dropped.
+Diagrams/tables/equations remain visual crops. OCR blocks use their own
 content-addressed recipe and feed Liquid, FTS and paragraph embeddings, but
 they are derived text: ordinary anchors and verified evidence always resolve
 against native page text, never OCR text. See `docs/ocr-evaluation.md` for

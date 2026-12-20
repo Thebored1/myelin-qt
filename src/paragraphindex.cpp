@@ -302,6 +302,7 @@ public:
             }
             seen.insert(cached.blockId);
             ParagraphHit hit;
+            hit.ocrDerived = cached.ocrDerived;
             hit.noteId = cached.noteId;
             hit.path = cached.path;
             hit.page = cached.page;
@@ -342,6 +343,7 @@ private:
         int start = 0;
         int end = 0;
         QString text;
+        bool ocrDerived = false;
     };
 
     void publish(ParagraphStatus status, const QString &message, int done = 0, int total = 0)
@@ -719,6 +721,7 @@ private:
                 cached.start = block.textStart;
                 cached.end = block.textEnd;
                 cached.text = block.text;
+                cached.ocrDerived = block.recipe == QLatin1String("ocr");
                 m_cache.append(cached);
                 m_matrix.append(vector.value());
             }

@@ -80,12 +80,13 @@ public:
     // Highlight a semantic-search paragraph (page-local offsets) and scroll
     // to it. Used by the "find the paragraph I remember" palette. The
     // highlight is transient: the next click outside it clears it.
-    bool showParagraph(const QString &path, int page, int start, int end);
+    bool showParagraph(const QString &path, int page, int start, int end,
+                       bool ocrDerived = false);
     // Global/Home search result: jump to a page and mark the matching term
     // (or use an explicit semantic paragraph span). OCR pages highlight the
     // OCR word boxes; native pages stay on QtPdf selection geometry.
     bool showSearchHit(const QString &path, int page, const QString &query,
-                       int start = -1, int end = -1);
+                       int start = -1, int end = -1, bool ocrDerived = false);
     // Background OCR finished for a source: if it is the current source,
     // re-extract blocks (the pending placeholder blocks are not current) and
     // re-run an active find query that had no OCR text yet.
@@ -183,6 +184,7 @@ private:
         int page = 0;
         int start = 0;
         int length = 0;
+        bool ocr = false;
     };
     void onFindHits(quint64 serial, const QVector<int> &triples, bool done);
     void showFindHit();
@@ -310,10 +312,12 @@ private:
     // Block lookups for the active set (built once per load, O(1)/O(log n)
     // per query): id -> index, page -> indices sorted by textStart.
     QHash<QByteArray, int> m_blockIndexById;
-    QHash<int, QVector<int>> m_blocksByPage;
+    QHash<int, QVector<int>> m_blocksByPage;      // native text recipe
+    QHash<int, QVector<int>> m_ocrBlocksByPage;   // derived OCR recipe
     // What the liquid view should highlight once its blocks are loaded.
     struct LiquidTarget
     {
+        bool derived = false; // OCR text offsets vs native page offsets
         int page = -1;
         int start = -1;
         int end = -1;

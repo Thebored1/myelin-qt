@@ -94,12 +94,19 @@ public:
     ~OcrCache();
 
     void setDatabasePath(const QString &path);
-    bool page(const QByteArray &docSha, int page, OcrPage *out) const;
+    // `recipe`, when supplied, must be the actual current recipe identity
+    // computed by Ocr::recipe(); callers that read many pages compute it once.
+    bool page(const QByteArray &docSha, int page, OcrPage *out,
+              const QString &recipe = {}) const;
     // True when this page+recipe has already been looked at (a successful
     // OCR page, or a page/image that was skipped as non-text/blank).
-    bool checked(const QByteArray &docSha, int page) const;
+    bool checked(const QByteArray &docSha, int page, const QString &recipe = {}) const;
+    // True when at least one page for this source/revision has recognized OCR
+    // content under the current recipe. Used to skip per-page OCR lookups for
+    // plain native-text PDFs.
+    bool hasOcrPages(const QByteArray &docSha, const QString &recipe = {}) const;
     bool storePage(const QByteArray &docSha, const OcrPage &page, QString *error = nullptr);
-    bool storeSkipped(const QByteArray &docSha, int page);
+    bool storeSkipped(const QByteArray &docSha, int page, const QString &recipe = {});
     OcrPage ensurePdfPage(QPdfDocument &document, const QString &path, const QByteArray &docSha,
                           int page, const QSizeF &pageSize, QString *error = nullptr);
     OcrPage ensureImagePage(const QString &path, const QByteArray &docSha, QString *error = nullptr);

@@ -264,6 +264,7 @@ void SourcePane::clearView()
     m_currentBlocks.clear();
     m_blockIndexById.clear();
     m_blocksByPage.clear();
+    m_ocrBlocksByPage.clear();
     m_liquidTarget = {};
     m_pendingLiquidPage = m_pendingLiquidOffset = -1;
     m_liquidView->setPdfDocument(nullptr);

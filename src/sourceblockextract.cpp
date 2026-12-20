@@ -1019,6 +1019,73 @@ QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &do
     return out;
 }
 
+QVector<SourceBlock> mergeMixedPageBlocks(const QVector<SourceBlock> &native,
+                                            const QVector<SourceBlock> &ocr)
+{
+    // A mixed page has an exact native text layer (header/footer/body) and a
+    // scanned/raster body. Keep native text blocks exactly as extracted, add
+    // OCR text blocks for the scanned regions, and drop only duplicates.
+    QVector<const SourceBlock *> nativeText;
+    QVector<const SourceBlock *> nativeVisual;
+    QVector<const SourceBlock *> ocrText;
+    QVector<const SourceBlock *> ocrVisual;
+    for (const SourceBlock &block : native) {
+        if (block.recipe == QLatin1String("text")) nativeText.append(&block);
+        else if (block.recipe == QLatin1String("visual")) nativeVisual.append(&block);
+    }
+    for (const SourceBlock &block : ocr) {
+        if (block.recipe == QLatin1String("ocr")) ocrText.append(&block);
+        else if (block.recipe == QLatin1String("visual")) ocrVisual.append(&block);
+    }
+    auto intersectionArea = [](const QRectF &a, const QRectF &b) {
+        const QRectF i = a.intersected(b);
+        return i.width() > 0 && i.height() > 0 ? i.width() * i.height() : 0.0;
+    };
+    QVector<const SourceBlock *> keptOcrText;
+    for (const SourceBlock *block : std::as_const(ocrText)) {
+        const qreal area = block->box.width() * block->box.height();
+        bool duplicate = false;
+        if (area > 0) {
+            for (const SourceBlock *nativeBlock : std::as_const(nativeText)) {
+                if (intersectionArea(block->box, nativeBlock->box) > area * 0.5) {
+                    duplicate = true; // this OCR region is already exact native text
+                    break;
+                }
+            }
+        }
+        if (!duplicate) keptOcrText.append(block);
+    }
+    QVector<const SourceBlock *> keptNativeVisual;
+    for (const SourceBlock *visual : std::as_const(nativeVisual)) {
+        bool covered = false;
+        for (const SourceBlock *text : std::as_const(keptOcrText)) {
+            if (visual->box.contains(text->box.center())) {
+                covered = true; // raster scan now represented by OCR text blocks
+                break;
+            }
+        }
+        if (!covered) keptNativeVisual.append(visual);
+    }
+    QVector<SourceBlock> out;
+    out.reserve(nativeText.size() + keptNativeVisual.size() + keptOcrText.size()
+                + ocrVisual.size());
+    for (const SourceBlock *block : std::as_const(nativeText)) out.append(*block);
+    for (const SourceBlock *block : std::as_const(keptNativeVisual)) out.append(*block);
+    for (const SourceBlock *block : std::as_const(keptOcrText)) out.append(*block);
+    for (const SourceBlock *block : std::as_const(ocrVisual)) out.append(*block);
+    std::stable_sort(out.begin(), out.end(), [](const SourceBlock &a, const SourceBlock &b) {
+        if (a.page != b.page) return a.page < b.page;
+        if (qAbs(a.box.top() - b.box.top()) > 1.0) return a.box.top() < b.box.top();
+        if (qAbs(a.box.left() - b.box.left()) > 1.0) return a.box.left() < b.box.left();
+        // Native exact text first when boxes coincide.
+        const bool an = a.recipe == QLatin1String("text");
+        const bool bn = b.recipe == QLatin1String("text");
+        return an && !bn;
+    });
+    for (int i = 0; i < out.size(); ++i) out[i].order = i;
+    return out;
+}
+
 } // namespace
 
 QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText)
@@ -1048,6 +1115,8 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
             doc = pdf->LoadDocument(QFile::encodeName(path).constData(), nullptr);
         }
         const int pages = document.pageCount();
+        const QString recipe = Ocr::recipe();
+        const bool hasOcr = OcrCache::instance().hasOcrPages(docSha, recipe);
         QVector<SourceBlock> all;
         for (int page = 0; page < pages; ++page) {
             if (QThread::currentThread()->isInterruptionRequested()) {
@@ -1059,10 +1128,20 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
             const QSizeF pageSize = document.pagePointSize(page);
             QVector<SourceBlock> blocks;
             OcrPage ocr;
-            if (OcrCache::instance().page(docSha, page, &ocr) && ocr.valid()) {
-                blocks = blocksFromOcrPage(ocr, docSha);
+            if (hasOcr
+                && OcrCache::instance().page(docSha, page, &ocr, recipe) && ocr.valid()) {
+                const QVector<SourceBlock> ocrBlocks = blocksFromOcrPage(ocr, docSha);
+                if (!text.trimmed().isEmpty()) {
+                    // Mixed page: preserve exact native text blocks and add
+                    // OCR blocks for the scanned body only.
+                    const QVector<SourceBlock> nativeBlocks =
+                        pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
+                    blocks = mergeMixedPageBlocks(nativeBlocks, ocrBlocks);
+                } else {
+                    blocks = ocrBlocks;
+                }
             } else if (Ocr::needsOcr(text)) {
-                if (OcrCache::instance().checked(docSha, page)) {
+                if (OcrCache::instance().checked(docSha, page, recipe)) {
                     // OCR finished and found no text (diagram/blank): keep the
                     // native fallback/visual scan.
                     blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
@@ -1086,10 +1165,11 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
     if (Ocr::isImagePath(path)) {
         if (progress) progress(0, 1);
         OcrPage ocr;
+        const QString imageRecipe = Ocr::recipe();
         QVector<SourceBlock> blocks;
-        if (OcrCache::instance().page(docSha, 0, &ocr) && ocr.valid()) {
+        if (OcrCache::instance().page(docSha, 0, &ocr, imageRecipe) && ocr.valid()) {
             blocks = blocksFromOcrPage(ocr, docSha);
-        } else if (!OcrCache::instance().checked(docSha, 0)) {
+        } else if (!OcrCache::instance().checked(docSha, 0, imageRecipe)) {
             if (ocrPending) *ocrPending = true;
             return {};
         } else {

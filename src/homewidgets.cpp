@@ -639,6 +639,7 @@ void HomeSearchList::setSearchItems(const QVector<HomeSearch::Item> &items)
         item->setData(HomeSearch::StartRole, entry.start);
         item->setData(HomeSearch::EndRole, entry.end);
         item->setData(HomeSearch::SemanticRole, entry.semantic);
+        item->setData(HomeSearch::DerivedRole, entry.ocrDerived);
         item->setData(HomeSearch::QueryRole, entry.query);
         item->setData(HomeSearch::KindRole, entry.kind);
         item->setData(HomeSearch::SnippetRole, entry.snippet);
