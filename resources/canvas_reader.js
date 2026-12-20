@@ -495,6 +495,62 @@
     }
     ctx.restore();
   }
+  function drawDrawingObject(o) {
+    const b = objectBox(o);
+    const strokes = Array.isArray(o.strokes) ? o.strokes : [];
+    if (!strokes.length || b.w <= 0 || b.h <= 0) return;
+    const worldPoint = p => [b.x + (p[0] || 0) * b.w, b.y + (p[1] || 0) * b.h];
+    for (const stroke of strokes) {
+      const points = Array.isArray(stroke.points) ? stroke.points : [];
+      if (!points.length) continue;
+      const color = parseColor(stroke.color, '#b4c2dc') || '#b4c2dc';
+      const width = Math.max(0.5, stroke.width || 4);
+      const opacity = stroke.opacity === undefined ? 1 : Math.max(0, Math.min(1, stroke.opacity));
+      if (opacity <= 0) continue;
+      const pressures = Array.isArray(stroke.pressures) && stroke.pressures.length === points.length
+        ? stroke.pressures : null;
+      ctx.save();
+      ctx.globalAlpha *= opacity;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (points.length === 1) {
+        const p = worldPoint(points[0]);
+        const pressure = pressures ? Math.max(0.15, pressures[0]) : 1;
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], width * pressure / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+      const varying = pressures && pressures.some(p => Math.abs(p - 1) > 0.02);
+      if (varying) {
+        for (let i = 1; i < points.length; ++i) {
+          const a = worldPoint(points[i - 1]), c = worldPoint(points[i]);
+          const pressure = Math.max(0.15, (pressures[i - 1] + pressures[i]) / 2);
+          ctx.lineWidth = Math.max(0.5, width * pressure);
+          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.stroke();
+        }
+      } else {
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        const first = worldPoint(points[0]);
+        ctx.moveTo(first[0], first[1]);
+        for (let i = 1; i < points.length; ++i) {
+          const p = worldPoint(points[i]);
+          if (i + 1 < points.length) {
+            const next = worldPoint(points[i + 1]);
+            ctx.quadraticCurveTo(p[0], p[1], (p[0] + next[0]) / 2, (p[1] + next[1]) / 2);
+          } else {
+            ctx.lineTo(p[0], p[1]);
+          }
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
   function drawSourceObject(o) {
     const b = objectBox(o);
     const source = sources[o.source_path];
@@ -601,6 +657,7 @@
       else if (o.kind === 'shape') drawShapeObject(o);
       else if (o.kind === 'connector') drawConnectorObject(o, boxes);
       else if (o.kind === 'visual') drawVisualObject(o);
+      else if (o.kind === 'drawing') drawDrawingObject(o);
       context.restore();
     }
     // Shared link curves.
@@ -1295,6 +1352,7 @@
       else if (o.kind === 'source') { title = `Live source · ${(sources[o.source_path] || {}).name || o.source_path}`; detail = `page ${(o.page || 0) + 1}` + (o.source_rect ? ` · region ${o.source_rect.join(', ')}` : ' · whole source') + (o.mask && o.mask !== 'none' ? ' · mask ' + o.mask : '') + (o.grayscale ? ' · grayscale' : ''); }
       else if (o.kind === 'visual') { title = `Structured visual · ${o.visual_kind}`; detail = `data: ${Object.keys(o.data || {}).join(', ')} · recipe: ${Object.keys(o.recipe || {}).join(', ')}`; }
       else if (o.kind === 'shape') { title = `Vector shape · ${o.shape}`; detail += o.stroke_width ? ` · stroke ${o.stroke_width}` : ''; }
+      else if (o.kind === 'drawing') { title = `Native drawing · ${(o.strokes || []).length} strokes`; }
       else if (o.kind === 'connector') { title = 'Connector'; detail = o.from_id ? `${o.from_id} → ${o.to_id}` : 'free points'; }
       button.textContent = title;
       const small = document.createElement('small');

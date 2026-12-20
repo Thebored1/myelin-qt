@@ -42,6 +42,7 @@
 #include <QUrlQuery>
 #include <QJsonObject>
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -302,6 +303,9 @@ void MainWindow::buildUi()
     m_canvasViewsButton = canvasButton(tr("Views"),
         tr("Show the views list in the left sidebar and drag over the canvas to capture views"));
     m_canvasViewsButton->setCheckable(true);
+    m_canvasDrawButton = canvasButton(tr("Draw"),
+        tr("Native illustration: brush and eraser edit vector strokes on the canvas"));
+    m_canvasDrawButton->setCheckable(true);
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
@@ -332,6 +336,7 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(composeButton);
     canvasHeader->addWidget(curateButton);
     canvasHeader->addWidget(m_canvasViewsButton);
+    canvasHeader->addWidget(m_canvasDrawButton);
     canvasHeader->addWidget(editDivider);
     canvasHeader->addWidget(undoButton);
     canvasHeader->addWidget(redoButton);
@@ -342,8 +347,8 @@ void MainWindow::buildUi()
     canvasHeader->addWidget(modeDivider);
     canvasHeader->addWidget(m_canvasModeButton);
     m_canvasEditChrome = {addSourceButton, insertButton, composeButton, curateButton,
-                          m_canvasViewsButton, editDivider, undoButton, redoButton,
-                          canvasHistoryButton};
+                          m_canvasViewsButton, m_canvasDrawButton, editDivider, undoButton,
+                          redoButton, canvasHistoryButton};
     m_canvasReadChrome = {m_canvasRouteButton, m_canvasProcessButton};
     auto *canvasBody = new QHBoxLayout;
     canvasBody->setContentsMargins(0, 0, 0, 0);
@@ -440,6 +445,76 @@ void MainWindow::buildUi()
     viewButtons->addWidget(removeViewButton);
     viewsLayout->addLayout(viewButtons);
     m_canvasSidebarStack->addWidget(viewsPage);
+
+    auto *drawPage = new QWidget(m_canvasSidebarStack);
+    auto *drawLayout = new QVBoxLayout(drawPage);
+    drawLayout->setContentsMargins(10, 10, 10, 10);
+    drawLayout->setSpacing(6);
+    auto *drawTitle = new QLabel(tr("DRAW · NATIVE ILLUSTRATION"), drawPage);
+    drawTitle->setObjectName(QStringLiteral("Section"));
+    drawLayout->addWidget(drawTitle);
+    auto *drawHint = new QLabel(
+        tr("Brush strokes and erasing stay editable vector objects on the canvas — "
+           "move, resize or clear them later. With a drawing selected the brush adds "
+           "to it; otherwise the first stroke starts a new drawing."), drawPage);
+    drawHint->setWordWrap(true);
+    QPalette drawHintPal = drawHint->palette();
+    drawHintPal.setColor(QPalette::WindowText, Theme::TextMuted);
+    drawHint->setPalette(drawHintPal);
+    drawLayout->addWidget(drawHint);
+    auto *drawTools = new QHBoxLayout;
+    drawTools->setSpacing(4);
+    m_canvasBrushButton = canvasButton(tr("Brush"), tr("Draw freehand strokes (pressure-sensitive tablets supported)"));
+    m_canvasBrushButton->setCheckable(true);
+    m_canvasBrushButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_canvasEraserButton = canvasButton(tr("Eraser"), tr("Erase individual strokes under the pointer"));
+    m_canvasEraserButton->setCheckable(true);
+    m_canvasEraserButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    drawTools->addWidget(m_canvasBrushButton);
+    drawTools->addWidget(m_canvasEraserButton);
+    drawLayout->addLayout(drawTools);
+    auto *colorButton = canvasButton(
+        tr("Colour · %1").arg(Theme::AccentInk.name()), tr("Choose the brush colour"));
+    colorButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    drawLayout->addWidget(colorButton);
+    auto *widthRow = new QHBoxLayout;
+    widthRow->setSpacing(6);
+    auto *widthLabel = new QLabel(tr("Size"), drawPage);
+    QPalette dim = widthLabel->palette();
+    dim.setColor(QPalette::WindowText, Theme::TextDim);
+    widthLabel->setPalette(dim);
+    m_canvasBrushWidth = new QDoubleSpinBox(drawPage);
+    m_canvasBrushWidth->setRange(0.5, 64.0);
+    m_canvasBrushWidth->setDecimals(1);
+    m_canvasBrushWidth->setSingleStep(0.5);
+    m_canvasBrushWidth->setSuffix(QStringLiteral(" u"));
+    m_canvasBrushWidth->setValue(4.0);
+    widthRow->addWidget(widthLabel);
+    widthRow->addWidget(m_canvasBrushWidth, 1);
+    drawLayout->addLayout(widthRow);
+    auto *opacityRow = new QHBoxLayout;
+    opacityRow->setSpacing(6);
+    auto *opacityLabel = new QLabel(tr("Opacity"), drawPage);
+    opacityLabel->setPalette(dim);
+    auto *opacitySpin = new QDoubleSpinBox(drawPage);
+    opacitySpin->setRange(5.0, 100.0);
+    opacitySpin->setDecimals(0);
+    opacitySpin->setSingleStep(5.0);
+    opacitySpin->setSuffix(QStringLiteral(" %"));
+    opacitySpin->setValue(100.0);
+    opacityRow->addWidget(opacityLabel);
+    opacityRow->addWidget(opacitySpin, 1);
+    drawLayout->addLayout(opacityRow);
+    auto *newDrawingButton = canvasButton(
+        tr("New drawing object"), tr("Add a blank native drawing object at the viewport centre"));
+    newDrawingButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    drawLayout->addWidget(newDrawingButton);
+    auto *clearStrokesButton = canvasButton(
+        tr("Clear selected strokes"), tr("Clear strokes from the selected drawing object"));
+    clearStrokesButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    drawLayout->addWidget(clearStrokesButton);
+    drawLayout->addStretch(1);
+    m_canvasSidebarStack->addWidget(drawPage);
     canvasBody->addWidget(selectionSidebar);
 
     m_canvas = new CanvasWidget(canvasPane);
@@ -496,6 +571,15 @@ void MainWindow::buildUi()
     connect(m_canvasViewsButton, &QPushButton::toggled, this, [this](bool on) {
         if (!m_canvas) return;
         const bool allowed = on && m_canvas->mode() == CanvasWidget::Mode::Edit;
+        if (allowed) {
+            if (m_canvasDrawButton && m_canvasDrawButton->isChecked()) {
+                QSignalBlocker block(m_canvasDrawButton);
+                m_canvasDrawButton->setChecked(false);
+            }
+            if (m_canvas->tool() != CanvasWidget::Tool::Select) {
+                m_canvas->setTool(CanvasWidget::Tool::Select);
+            }
+        }
         if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(allowed ? 1 : 0);
         if (allowed) {
             refreshCanvasViews();
@@ -515,8 +599,95 @@ void MainWindow::buildUi()
             QSignalBlocker block(m_canvasViewsButton);
             m_canvasViewsButton->setChecked(enabled);
         }
-        if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(enabled ? 1 : 0);
+        if (m_canvasSidebarStack && (!m_canvas || m_canvas->tool() == CanvasWidget::Tool::Select)) {
+            m_canvasSidebarStack->setCurrentIndex(enabled ? 1 : 0);
+        }
         updateCanvasActions();
+    });
+    connect(m_canvasDrawButton, &QPushButton::toggled, this, [this](bool on) {
+        if (!m_canvas) return;
+        const bool allowed = on && m_canvas->mode() == CanvasWidget::Mode::Edit;
+        if (allowed) {
+            if (m_canvasViewsButton && m_canvasViewsButton->isChecked()) {
+                QSignalBlocker block(m_canvasViewsButton);
+                m_canvasViewsButton->setChecked(false);
+            }
+            if (m_canvas->viewCaptureEnabled()) m_canvas->setViewCaptureEnabled(false);
+            m_canvas->setTool(CanvasWidget::Tool::Draw);
+            if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(2);
+            m_canvas->setFocus();
+        } else {
+            if (m_canvas->tool() != CanvasWidget::Tool::Select) {
+                m_canvas->setTool(CanvasWidget::Tool::Select);
+            }
+            if (on) {
+                QSignalBlocker block(m_canvasDrawButton);
+                m_canvasDrawButton->setChecked(false);
+            }
+        }
+        updateCanvasActions();
+    });
+    connect(m_canvas, &CanvasWidget::toolChanged, this, [this](int tool) {
+        const auto active = static_cast<CanvasWidget::Tool>(tool);
+        if (m_canvasDrawButton) {
+            QSignalBlocker block(m_canvasDrawButton);
+            m_canvasDrawButton->setChecked(active != CanvasWidget::Tool::Select);
+        }
+        if (m_canvasBrushButton) {
+            QSignalBlocker block(m_canvasBrushButton);
+            m_canvasBrushButton->setChecked(active == CanvasWidget::Tool::Draw);
+        }
+        if (m_canvasEraserButton) {
+            QSignalBlocker block(m_canvasEraserButton);
+            m_canvasEraserButton->setChecked(active == CanvasWidget::Tool::Erase);
+        }
+        if (!m_canvas || !m_canvasSidebarStack) return;
+        if (active != CanvasWidget::Tool::Select) {
+            m_canvasSidebarStack->setCurrentIndex(2);
+        } else if (m_canvasSidebarStack->currentIndex() == 2) {
+            m_canvasSidebarStack->setCurrentIndex(m_canvas->viewCaptureEnabled() ? 1 : 0);
+        }
+        updateCanvasActions();
+    });
+    connect(m_canvasBrushButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas) return;
+        if (m_canvas->tool() != CanvasWidget::Tool::Draw) m_canvas->setTool(CanvasWidget::Tool::Draw);
+        else { QSignalBlocker block(m_canvasBrushButton); m_canvasBrushButton->setChecked(true); }
+        m_canvas->setFocus();
+    });
+    connect(m_canvasEraserButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas) return;
+        if (m_canvas->tool() != CanvasWidget::Tool::Erase) m_canvas->setTool(CanvasWidget::Tool::Erase);
+        else { QSignalBlocker block(m_canvasEraserButton); m_canvasEraserButton->setChecked(true); }
+        m_canvas->setFocus();
+    });
+    connect(colorButton, &QPushButton::clicked, this, [this, colorButton, widthSpin = m_canvasBrushWidth,
+                                                           opacitySpin]() {
+        if (!m_canvas) return;
+        const QColor picked = QColorDialog::getColor(m_canvas->brushColor(), this,
+                                                      tr("Brush colour"));
+        if (!picked.isValid()) return;
+        colorButton->setText(tr("Colour · %1").arg(picked.name()));
+        m_canvas->setBrush(picked, widthSpin->value(), opacitySpin->value() / 100.0);
+        m_canvas->setFocus();
+    });
+    connect(m_canvasBrushWidth, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+            [this, opacitySpin](double value) {
+        if (m_canvas) m_canvas->setBrush(m_canvas->brushColor(), value, opacitySpin->value() / 100.0);
+    });
+    connect(opacitySpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+            [this](double value) {
+        if (m_canvas) m_canvas->setBrush(m_canvas->brushColor(), m_canvas->brushWidth(), value / 100.0);
+    });
+    connect(newDrawingButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas) return;
+        m_canvas->addDrawingObject();
+        m_canvas->setFocus();
+    });
+    connect(clearStrokesButton, &QPushButton::clicked, this, [this] {
+        if (!m_canvas) return;
+        m_canvas->clearSelectedStrokes();
+        m_canvas->setFocus();
     });
     connect(removeViewButton, &QPushButton::clicked, this, [this] {
         m_canvas->removeView(m_canvasViews->currentRow());

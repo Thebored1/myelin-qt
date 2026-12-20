@@ -45,6 +45,7 @@ class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QSplitter;
+class QDoubleSpinBox;
 class QTimer;
 class QThreadPool;
 
@@ -229,6 +230,10 @@ private:
     QPushButton *m_canvasRouteButton = nullptr;
     QPushButton *m_canvasProcessButton = nullptr;
     QPushButton *m_canvasViewsButton = nullptr;
+    QPushButton *m_canvasDrawButton = nullptr;
+    QPushButton *m_canvasBrushButton = nullptr;
+    QPushButton *m_canvasEraserButton = nullptr;
+    QDoubleSpinBox *m_canvasBrushWidth = nullptr;
     class QStackedWidget *m_canvasSidebarStack = nullptr;
     QWidget *m_canvasViewsHint = nullptr;
     QVector<QWidget *> m_canvasEditChrome; // shown only while composing

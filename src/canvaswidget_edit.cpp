@@ -247,6 +247,42 @@ void CanvasWidget::addVisualObject(const QString &visualKind)
     emit edited();
 }
 
+void CanvasWidget::addDrawingObject()
+{
+    CanvasObject object;
+    object.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    object.kind = QStringLiteral("drawing");
+    object.w = 360;
+    object.h = 220;
+    const QPointF center = viewportToWorld(QPointF(width() / 2.0, height() / 2.0));
+    object.x = qBound<qreal>(0, center.x() - object.w / 2, CanvasWork::kWidth - object.w);
+    object.y = qMax<qreal>(0, center.y() - object.h / 2);
+    clampObjectToSheet(object);
+    pushUndoSnapshot(QStringLiteral("Add drawing"));
+    m_canvas.objects.append(object);
+    const int index = m_canvas.objects.size() - 1;
+    m_objectIndexById.insert(object.id, index);
+    indexObject(index, objectBounds(index));
+    recomputeContentHeight();
+    selectOnly(index);
+    emit edited();
+}
+
+void CanvasWidget::clearSelectedStrokes()
+{
+    const int index = primaryIndex();
+    if (index < 0 || m_canvas.objects.at(index).kind != QLatin1String("drawing")
+        || m_canvas.objects.at(index).strokes.isEmpty()) {
+        return;
+    }
+    pushUndoSnapshot(QStringLiteral("Clear strokes"));
+    m_canvas.objects[index].strokes.clear();
+    clearVisualCache(m_canvas.objects.at(index).id);
+    emit selectionChanged();
+    emit edited();
+    update();
+}
+
 bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info,
                                    const QString &relatedLibraryId)
 {

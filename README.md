@@ -20,8 +20,9 @@ Notes are one kind of work, not the only one.
 - Each note is a workspace bound to a small set of source documents
 - A source pane sits to the left of the note or document: PDF, EPUB, HTML, text and image files
 - **Canvas works**: a 1080-logical-unit-wide sheet with free placement, placed text and
-  live source windows (PDF page regions and images), plus an ordered view path whose
-  camera positions the reader scrolls through in Read mode
+  live source windows (PDF page regions and images), native vector drawings and
+  storyboard panels, groups, curated stages and alternatives, plus an ordered view path
+  whose camera positions the reader scrolls through in Read mode
 - **Liquid** reflows any source into a responsive reading column using
   deterministic content-addressed blocks: columns, paragraphs, headings,
   footnotes and figures (as page crops) come from real PDF geometry (pdfium).
@@ -62,14 +63,15 @@ note.
 **+ New work → Create canvas** opens a 1080-unit-wide canvas (height grows with the work).
 Objects are placed freely: **+ Source** imports a PDF, image or other source file
 (survey, measurements, model) as a private copy and places a window onto it; **+ Insert**
-adds text, a numbered callout label, a vector shape or a structured visual. Drag to move,
-drag the lower-right handle to resize, and **Edit** (F2, or double-click a non-source
-object) sets text content/font/alignment or a source's page and crop rectangle (PDF
-points, or image pixels; width/height 0 means the whole source).
+adds text, a numbered callout label, a vector shape, a structured visual or a blank native
+drawing. Drag to move, drag the lower-right handle to resize, and **Edit** (F2, or
+double-click a non-source object) sets text content/font/alignment, a drawing's stroke
+properties or a source's page and crop rectangle (PDF points, or image pixels; width/height
+0 means the whole source).
 
 The canvas header is mode-aware. Composing shows **+ Source**, **+ Insert**, **Compose**
-(group, align, distribute, order, mask), **Curate** (stages and alternatives), undo/redo
-and **History**; **Edit** and **Link** appear only while something is selected. Reading
+(group, align, distribute, order, mask), **Curate** (stages and alternatives), **Draw**
+(native illustration brush/eraser), undo/redo and **History**; **Edit** and **Link** appear only while something is selected. Reading
 shows only **Overview**, **Free inspect** / **Return to route** and **Process**.
 Right-click an object for its actions (edit, link/unlink, group, align, order, mask,
 retain as alternative, delete) or empty canvas to insert, add a view or capture a stage.
@@ -86,11 +88,11 @@ modified; other file types sit as live source cards that open in their own appli
 
 Selection editing lives inline in a permanent left rail (**SELECTION**): selecting an
 object shows its editable properties directly in the sidebar — text/font/alignment,
-shape/connector geometry and colours, structured visual data+recipe JSON, or Source
-page/crop/mask/opacity/grayscale — with **Link**, **Unlink** and **Delete** actions
-below. No modal edit window is opened for object properties. The header keeps the
-global Insert / Compose / Curate / source / history / reading controls and the view
-path stays on the right.
+shape/connector geometry and colours, structured visual data+recipe JSON, native drawing
+stroke count/colour/width/opacity, or Source page/crop/mask/opacity/grayscale — with
+**Link**, **Unlink** and **Delete** actions below. No modal edit window is opened for
+object properties. The header keeps the global Insert / Compose / Curate / source /
+history / reading controls and the view path stays on the right.
 
 **Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
 full-screen source excursion: images open at native full resolution, PDFs render a
@@ -125,18 +127,31 @@ for the selected object. In Read mode, clicking a linked object frames that exac
 (observation + decision), highlights the relation, and pauses the route; returning to
 the route keeps the reader's place. Deleting an object removes links that referenced it.
 
+**Native illustration and storyboards.** Click **Draw** in the composing header to
+open the **DRAW · NATIVE ILLUSTRATION** sidebar and draw freehand with the brush or
+remove individual strokes with the eraser. Choose colour, size and opacity; pressure-
+sensitive tablet input keeps per-point pressure samples. A selected drawing receives
+new strokes; with no drawing selected the first stroke starts a new one, and **New
+drawing object** makes a blank one. Strokes live as normalized vector points inside a
+`drawing` object, so moving/resizing transforms them non-destructively and erasing or
+clearing remains undoable and persistent in local history. Combine drawings with live
+source stills, real text, vector frames, groups, views, curated stages and retained
+alternatives to build editable illustration and storyboard Works; Esc or toggling
+**Draw** off returns to selection. Nothing is rasterized or flattened.
+
 **Editable visual composition, not a flattened image.** The canvas is a composition
-tool with a deliberately small set of primitives: live source windows with crop
-rectangles and rectangular/elliptical/polygon masks; vector frames, fills, rectangles,
-ellipses, lines, arrows, polygon shapes and anchored connectors; real text and
-numbered callout labels; opacity and grayscale treatment; editable groups with
-layering, alignment, distribution and snapping. **+ Visual** adds structured objects
-(timeline, matrix, radar chart, map, relational diagram) that render from editable
-`data` + `recipe` JSON — they are never arbitrary drawing surfaces or flattened crops.
-Nothing created on the canvas turns into a PNG placed back on the canvas: a plate
-remains a group of details (source identity + region + transformation), labels (real
-text), shapes (vector geometry), visuals (data + recipe) and groups (objects +
-relationships). Flattening belongs to export only.
+tool with native primitives: live source windows with crop rectangles and
+rectangular/elliptical/polygon masks; vector frames, fills, rectangles, ellipses,
+lines, arrows, polygon shapes and anchored connectors; real text and numbered callout
+labels; native freehand drawing objects with vector strokes and optional pressure;
+opacity and grayscale treatment; editable groups with layering, alignment,
+distribution and snapping. **+ Visual** adds structured objects (timeline, matrix,
+radar chart, map, relational diagram) that render from editable `data` + `recipe` JSON.
+Nothing created on the canvas turns into a PNG placed back on the canvas: a plate or
+storyboard panel remains a group of details (source identity + region + transform),
+labels (real text), shapes (vector geometry), drawings (vector strokes + pressure),
+visuals (data + recipe) and groups (objects + relationships). Flattening belongs to
+export only.
 
 ### Curated stages, rejected alternatives and the process view
 

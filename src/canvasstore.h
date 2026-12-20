@@ -13,17 +13,35 @@
 
 #include "canvasmigrations.h"
 
+// One freehand brush stroke inside a drawing object. Points are normalized to
+// the owning object's bounds (0..1), so moving/resizing the Drawing transforms
+// the whole illustration without rasterizing it. Pressures are optional
+// per-point pen values (0..1) for pressure-sensitive input; empty means 1.0.
+struct CanvasStroke
+{
+    QString id;
+    QVector<QPointF> points;
+    QVector<qreal> pressures;
+    QString color = QStringLiteral("#b4c2dc");
+    qreal width = 4.0;
+    qreal opacity = 1.0;
+
+    QJsonObject toJson() const;
+    static CanvasStroke fromJson(const QJsonObject &json);
+};
+
 // A placed object on a Canvas Work. Coordinates are logical canvas units on
 // a 1080-wide sheet; height is unlimited. Every object kind stays editable:
 //  - text/label: real text (+ optional numbered callout badge)
 //  - source: live source identity + crop region + mask + treatment
 //  - shape/connector: vector geometry
 //  - visual: structured data + visual recipe (timeline/matrix/radar/map/relations)
+//  - drawing: native freehand brush strokes (illustration / storyboard panels)
 // Nothing native is ever flattened into a bitmap.
 struct CanvasObject
 {
     QString id;
-    QString kind;            // "text" | "label" | "source" | "shape" | "connector" | "visual"
+    QString kind;            // "text" | "label" | "source" | "shape" | "connector" | "visual" | "drawing"
     qreal x = 0;
     qreal y = 0;
     qreal w = 360;
@@ -59,6 +77,7 @@ struct CanvasObject
     QString visualKind;      // timeline | matrix | radar | map | relations
     QJsonObject data;        // structured input records
     QJsonObject recipe;      // visual recipe (axes, columns, palette, ...)
+    QVector<CanvasStroke> strokes; // native drawing payload (drawing objects)
 
     bool isTextLike() const
     {

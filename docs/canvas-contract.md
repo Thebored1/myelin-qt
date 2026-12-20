@@ -9,7 +9,9 @@ headless modules that enforce it.
 
 - `CanvasWork` JSON carries `schema_version` (`CanvasMigrations::kCurrentSchemaVersion`).
 - Older Works migrate deterministically through pure `N → N+1` steps in
-  `canvasmigrations.cpp` (no file, registry, UI or widget access).
+  `canvasmigrations.cpp` (no file, registry, UI or widget access). Schema v3 adds
+  native `drawing` objects with structured brush strokes; v2 legacy records migrate
+  purely to v3.
 - Migrations are validated at load, save, import and export boundaries
   (`CanvasMigrations::validate`): allowed object kinds, finite positive
   geometry, Source revision/manifest identity, view target references, group
@@ -23,9 +25,16 @@ headless modules that enforce it.
 ## Native editable content
 
 - `CanvasObject` keeps identity, transform and common appearance separate from
-  content payloads: text, Source placement + identity/crop, vector shapes and
-  structured visual data+recipe. Illustration-specific payloads are expected
-  to be added as their own native representation, not unrelated common fields.
+  content payloads: text, Source placement + identity/crop, vector shapes,
+  structured visual data+recipe and native illustration (`kind: "drawing"`).
+- A `drawing` carries a `strokes` array of native brush strokes. Each stroke keeps
+  its own id, normalized points (`0..1` relative to the drawing bounds), optional
+  per-point pressures (`0..1`), colour, width and opacity; points and pressures
+  must have matching counts when pressures are present. Moving or resizing the
+  drawing transforms the normalized vector geometry without rasterization. Erasing
+  removes individual strokes; clearing is undoable/history-persisted. The schema
+  rejects strokes on non-drawing objects and invalid/duplicate stroke data. The
+  desktop CanvasWidget and exported web reader paint the same stroke geometry.
 - Nothing created on Canvas is flattened into a bitmap; flattening belongs to
   explicit export only.
 - Structured visual calculations live in one C++ display-list layer
@@ -116,10 +125,12 @@ headless modules that enforce it.
 ## Behavior test
 
 `tests/canvas_contract_test.cpp` (ctest `canvas-contract`) covers schema
-migration/golden fixtures, actual-byte source verification, exact anchor
+migration/golden v1 and v2 fixtures, native drawing stroke validation/round-trip/
+curated/export preservation, actual-byte source verification, exact anchor
 resolution and export blocking, consistent source binding, frame/scene route
 policy, curated survival, reader incompleteness, and a publication-check test
 that violates one independent condition per phase (structure, source,
 evidence, route, asset) and verifies `allErrors()` preserves all five concrete
 phase-labelled failures. UI interaction smoke tests stay separate in
-`tests/regression_test.cpp`.
+`tests/regression_test.cpp`, including brush/eraser/clear undo/redo, tablet
+pressure samples, Draw-tile toggling, and drawing history across restarts.

@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "canvas-v2-legacy",
+  "title": "Legacy v2 fixture",
+  "created": "2026-01-01T00:00:00.000",
+  "modified": "2026-01-01T00:00:00.000",
+  "objects": [
+    {
+      "id": "legacy-text",
+      "kind": "text",
+      "x": 40,
+      "y": 40,
+      "w": 320,
+      "h": 80,
+      "text": "Legacy v2 object"
+    }
+  ],
+  "groups": [],
+  "views": [],
+  "links": [],
+  "sources": [],
+  "source_hashes": {}
+}

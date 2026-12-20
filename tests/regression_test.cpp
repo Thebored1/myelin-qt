@@ -44,6 +44,7 @@
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QString>
+#include <QTabletEvent>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextBlock>
@@ -545,6 +546,46 @@ int main(int argc, char **argv)
                     check(qAbs(canvas->cameraCenter().y() - canvas->views().at(1).centerY) < 0.5,
                           "left-clicking a view flies to it");
                 }
+
+                // Draw tile: native brush strokes on the canvas, inline
+                // drawing inspector, and returning to selection on toggle off.
+                QPushButton *drawButton = button(QStringLiteral("Draw"));
+                check(drawButton != nullptr, "Draw tile exists in the composing header");
+                if (drawButton) {
+                    canvas->fitWorldRect(QRectF(0, 0, 1080, 600));
+                    drawButton->click();
+                    settle(10);
+                    check(drawButton->isChecked()
+                              && canvas->tool() == CanvasWidget::Tool::Draw,
+                          "Draw activates native illustration tool");
+                    const QPointF fromF = canvas->worldToViewport(QPointF(160, 150));
+                    const QPointF toF = canvas->worldToViewport(QPointF(300, 220));
+                    const QPoint from = fromF.toPoint(), to = toF.toPoint();
+                    QTest::mousePress(canvas, Qt::LeftButton, {}, from);
+                    QMouseEvent drawMove(QEvent::MouseMove, toF, canvas->mapToGlobal(toF),
+                                         Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(canvas, &drawMove);
+                    QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
+                    settle(20);
+                    bool foundDrawing = false;
+                    for (const CanvasObject &object : canvas->canvas().objects) {
+                        if (object.kind == QLatin1String("drawing")
+                            && !object.strokes.isEmpty()) foundDrawing = true;
+                    }
+                    check(foundDrawing, "Draw drag creates a native drawing object with strokes");
+                    if (inspector) {
+                        bool clearButton = false;
+                        for (QPushButton *b : inspector->findChildren<QPushButton *>()) {
+                            if (b->text().contains(QStringLiteral("Clear strokes"))) clearButton = true;
+                        }
+                        check(clearButton, "drawing selection exposes inline stroke editing");
+                    }
+                    drawButton->click();
+                    settle(10);
+                    check(!drawButton->isChecked()
+                              && canvas->tool() == CanvasWidget::Tool::Select,
+                          "Draw toggles off back to the selection tool");
+                }
             }
             window.close();
             settle(50);
@@ -555,8 +596,12 @@ int main(int argc, char **argv)
                 readJsonObjects(canvasesDir, QStringLiteral("json"));
             bool canvasSaved = false;
             for (const QJsonObject &entry : canvases) {
-                if (entry.value(QStringLiteral("objects")).toArray().size() == 1)
-                    canvasSaved = true;
+                bool hasText = false;
+                for (const QJsonValue &value : entry.value(QStringLiteral("objects")).toArray()) {
+                    if (value.toObject().value(QStringLiteral("kind")).toString()
+                        == QLatin1String("text")) hasText = true;
+                }
+                if (hasText) canvasSaved = true;
             }
             check(canvasSaved, "closing the window flushes a dirty canvas");
 
@@ -763,6 +808,56 @@ int main(int argc, char **argv)
             check(firstRevision > 0 && widget.restoreHistoryRevision(firstRevision),
                   "canvas history revision restores");
             check(widget.canvas().objects.isEmpty(), "canvas restore applies selected revision");
+        }
+    }
+
+    // Native drawing strokes persist through HistoryStore restarts too.
+    {
+        const QString historyPath = sandbox.filePath(QStringLiteral("history-drawing.sqlite"));
+        CanvasWork live;
+        {
+            HistoryStore store(historyPath);
+            check(store.open(), "drawing history store opens");
+            CanvasWidget widget;
+            widget.resize(900, 700);
+            widget.show();
+            widget.setHistoryStore(&store);
+            CanvasWork canvas;
+            canvas.id = QStringLiteral("drawing-persist");
+            widget.setCanvas(canvas);
+            widget.fitWorldRect(QRectF(0, 0, 1080, 700));
+            widget.setTool(CanvasWidget::Tool::Draw);
+            const QPointF a = widget.worldToViewport(QPointF(160, 160));
+            const QPointF b = widget.worldToViewport(QPointF(330, 230));
+            QTest::mousePress(&widget, Qt::LeftButton, {}, a.toPoint());
+            QMouseEvent move(QEvent::MouseMove, b, widget.mapToGlobal(b),
+                             Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&widget, &move);
+            QTest::mouseRelease(&widget, Qt::LeftButton, {}, b.toPoint());
+            widget.flushHistory();
+            live = widget.canvas();
+            check(!live.objects.isEmpty() && !live.objects.first().strokes.isEmpty(),
+                  "drawing stroke recorded through canvas history");
+        }
+        {
+            HistoryStore store(historyPath);
+            check(store.open(), "drawing history store reopens");
+            CanvasWidget widget;
+            widget.resize(900, 700);
+            widget.show();
+            widget.setHistoryStore(&store);
+            widget.setCanvas(live);
+            check(!widget.canvas().objects.isEmpty()
+                      && !widget.canvas().objects.first().strokes.isEmpty()
+                      && widget.canUndo(),
+                  "native drawing strokes survive a restart");
+            widget.undo();
+            check(widget.canvas().objects.isEmpty(),
+                  "restored drawing stroke can be undone after restart");
+            widget.redo();
+            check(!widget.canvas().objects.isEmpty()
+                      && widget.canvas().objects.first().strokes.size() == 1,
+                  "restored drawing stroke can be redone after restart");
         }
     }
 
@@ -1004,6 +1099,137 @@ int main(int argc, char **argv)
         check(widget.views().size() == 1, "canvas redo reapplies a view edit");
         const QImage shot = widget.grab().toImage();
         check(!shot.isNull(), "composition canvas paints");
+    }
+
+    // Native illustration: brush/eraser create and edit structured strokes,
+    // pressure samples and normalized geometry survive undo/redo and clearing.
+    {
+        CanvasWidget widget;
+        widget.resize(1080, 700);
+        widget.show();
+        settle(30);
+        CanvasWork work;
+        work.id = QStringLiteral("drawing");
+        widget.setCanvas(work);
+        widget.fitWorldRect(QRectF(0, 0, 1080, 700));
+        auto point = [&widget](const QPointF &world) {
+            return widget.worldToViewport(world);
+        };
+        auto pressAt = [&widget, &point](const QPointF &world) {
+            const QPointF local = point(world);
+            QMouseEvent event(QEvent::MouseButtonPress, local, widget.mapToGlobal(local),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&widget, &event);
+        };
+        auto moveAt = [&widget, &point](const QPointF &world) {
+            const QPointF local = point(world);
+            QMouseEvent event(QEvent::MouseMove, local, widget.mapToGlobal(local),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(&widget, &event);
+        };
+        auto releaseAt = [&widget, &point](const QPointF &world) {
+            const QPointF local = point(world);
+            QMouseEvent event(QEvent::MouseButtonRelease, local, widget.mapToGlobal(local),
+                              Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QApplication::sendEvent(&widget, &event);
+        };
+        auto drag = [&](const QPointF &from, const QPointF &via, const QPointF &to) {
+            pressAt(from); moveAt(via); moveAt(to); releaseAt(to); settle(10);
+        };
+        widget.setTool(CanvasWidget::Tool::Draw);
+        widget.setBrush(QColor(QStringLiteral("#ff8800")), 6.0, 0.8);
+        drag(QPointF(150, 150), QPointF(250, 200), QPointF(320, 160));
+        check(widget.canvas().objects.size() == 1
+                  && widget.canvas().objects.first().kind == QLatin1String("drawing")
+                  && widget.canvas().objects.first().strokes.size() == 1,
+              "brush stroke creates one native drawing object with a stroke");
+        const CanvasObject first = widget.canvas().objects.first();
+        const CanvasStroke &firstStroke = first.strokes.first();
+        check(firstStroke.color == QStringLiteral("#ff8800")
+                  && qAbs(firstStroke.width - 6.0) < 0.001
+                  && qAbs(firstStroke.opacity - 0.8) < 0.001
+                  && firstStroke.points.size() >= 3,
+              "stroke keeps colour, width, opacity and sampled vector points");
+        bool normalized = true;
+        for (const QPointF &p : firstStroke.points) {
+            if (p.x() < 0 || p.x() > 1 || p.y() < 0 || p.y() > 1) normalized = false;
+        }
+        check(normalized, "stroke points are normalized to drawing bounds");
+        widget.undo();
+        check(widget.canvas().objects.isEmpty(), "canvas undo removes the drawn stroke object");
+        widget.redo();
+        check(widget.canvas().objects.size() == 1
+                  && widget.canvas().objects.first().strokes.size() == 1,
+              "canvas redo restores the native drawing");
+        const QString drawingId = widget.canvas().objects.first().id;
+        widget.selectObjects({drawingId});
+        drag(QPointF(560, 420), QPointF(640, 460), QPointF(720, 430));
+        check(widget.canvas().objects.size() == 1
+                  && widget.canvas().objects.first().strokes.size() == 2,
+              "drawing into the selected drawing adds a second native stroke");
+        const CanvasObject expanded = widget.canvas().objects.first();
+        check(expanded.w > first.w && expanded.h > first.h,
+              "drawing bounds expand to contain new strokes");
+        widget.setBrush(QColor(QStringLiteral("#b4c2dc")), 4.0, 1.0);
+        widget.setTool(CanvasWidget::Tool::Erase);
+        pressAt(QPointF(250, 200));
+        releaseAt(QPointF(250, 200));
+        settle(10);
+        check(widget.canvas().objects.first().strokes.size() == 1,
+              "eraser removes the stroke under the pointer");
+        widget.undo();
+        check(widget.canvas().objects.first().strokes.size() == 2,
+              "erasing individual strokes is undoable");
+        widget.redo();
+        check(widget.canvas().objects.first().strokes.size() == 1,
+              "erased strokes stay removed on redo");
+        widget.selectObjects({drawingId});
+        widget.clearSelectedStrokes();
+        check(widget.canvas().objects.first().strokes.isEmpty(),
+              "selected drawing strokes can be cleared");
+        widget.undo();
+        check(widget.canvas().objects.first().strokes.size() == 1,
+              "clearing strokes is undoable");
+        widget.setTool(CanvasWidget::Tool::Draw);
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(&widget, &escape);
+        check(widget.tool() == CanvasWidget::Tool::Select,
+              "Esc finishes the native illustration tool");
+
+        // Pressure-sensitive tablet events keep per-point pressure samples.
+        CanvasWidget tablet;
+        tablet.resize(1080, 700);
+        tablet.show();
+        settle(20);
+        CanvasWork tabletWork;
+        tabletWork.id = QStringLiteral("tablet-drawing");
+        tablet.setCanvas(tabletWork);
+        tablet.fitWorldRect(QRectF(0, 0, 1080, 700));
+        tablet.setTool(CanvasWidget::Tool::Draw);
+        tablet.setBrush(QColor(QStringLiteral("#b4c2dc")), 5.0, 0.9);
+        auto tabletEvent = [&tablet](QEvent::Type type, const QPointF &world, qreal pressure) {
+            const QPointF local = tablet.worldToViewport(world);
+            const Qt::MouseButton button = type == QEvent::TabletRelease
+                ? Qt::NoButton : Qt::LeftButton;
+            const Qt::MouseButtons buttons = type == QEvent::TabletRelease
+                ? Qt::NoButton : Qt::LeftButton;
+            QTabletEvent event(type, QPointingDevice::primaryPointingDevice(),
+                               local, tablet.mapToGlobal(local), pressure,
+                               0.0f, 0.0f, 0.0f, 0.0, 0.0f, Qt::NoModifier,
+                               button, buttons);
+            QApplication::sendEvent(&tablet, &event);
+        };
+        tabletEvent(QEvent::TabletPress, QPointF(180, 180), 0.25);
+        tabletEvent(QEvent::TabletMove, QPointF(260, 230), 0.75);
+        tabletEvent(QEvent::TabletMove, QPointF(340, 190), 0.45);
+        tabletEvent(QEvent::TabletRelease, QPointF(360, 210), 0.30);
+        settle(10);
+        check(tablet.canvas().objects.size() == 1
+                  && tablet.canvas().objects.first().kind == QLatin1String("drawing")
+                  && tablet.canvas().objects.first().strokes.size() == 1
+                  && tablet.canvas().objects.first().strokes.first().pressures.size()
+                         == tablet.canvas().objects.first().strokes.first().points.size(),
+              "pressure-sensitive tablet stroke keeps per-point pressure samples");
     }
 
     // Canvas UX: named/reframed views, route-follow signal, click-to-select

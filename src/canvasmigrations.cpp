@@ -85,6 +85,28 @@ bool migrateV1ToV2(QJsonObject &json, QString *error)
     return true;
 }
 
+bool migrateV2ToV3(QJsonObject &json, QString *error)
+{
+    // v3 adds native drawing objects with freehand strokes. v2 objects have no
+    // drawing payload; drop any stray stroke field deterministically so old
+    // Works normalize to the v3 shape. Drawing kind itself remains invalid if
+    // hand-authored into a v2 record without going through authoring.
+    QJsonArray objects = json.value(QStringLiteral("objects")).toArray();
+    bool changed = false;
+    for (int i = 0; i < objects.size(); ++i) {
+        QJsonObject object = objects.at(i).toObject();
+        if (object.contains(QStringLiteral("strokes"))) {
+            object.remove(QStringLiteral("strokes"));
+            objects[i] = object;
+            changed = true;
+        }
+    }
+    if (changed) json.insert(QStringLiteral("objects"), objects);
+    json.insert(QStringLiteral("schema_version"), 3);
+    Q_UNUSED(error);
+    return true;
+}
+
 } // namespace
 
 namespace CanvasMigrations {
@@ -101,6 +123,8 @@ bool migrate(QJsonObject &json, QString *error)
     while (version < kCurrentSchemaVersion) {
         if (version == 1) {
             if (!migrateV1ToV2(json, error)) return false;
+        } else if (version == 2) {
+            if (!migrateV2ToV3(json, error)) return false;
         }
         ++version;
         json.insert(QStringLiteral("schema_version"), version);
@@ -177,8 +201,12 @@ bool validate(const QJsonObject &json, QString *error)
         const QString kind = object.value(QStringLiteral("kind")).toString();
         static const QSet<QString> kinds{
             QStringLiteral("text"), QStringLiteral("label"), QStringLiteral("source"),
-            QStringLiteral("shape"), QStringLiteral("connector"), QStringLiteral("visual")};
+            QStringLiteral("shape"), QStringLiteral("connector"), QStringLiteral("visual"),
+            QStringLiteral("drawing")};
         if (!kinds.contains(kind)) return fail(error, QStringLiteral("Canvas object %1 has unknown kind %2").arg(id, kind));
+        if (kind != QLatin1String("drawing") && object.contains(QStringLiteral("strokes"))) {
+            return fail(error, QStringLiteral("Canvas object %1 has strokes but is not a drawing").arg(id));
+        }
         for (const char *f : {"x", "y", "w", "h"}) {
             if (!finiteNumber(object.value(QLatin1String(f)))) {
                 return fail(error, QStringLiteral("Canvas object %1 has invalid geometry %2").arg(id, QLatin1String(f)));
@@ -241,6 +269,67 @@ bool validate(const QJsonObject &json, QString *error)
                 || (object.contains(QStringLiteral("recipe"))
                     && !object.value(QStringLiteral("recipe")).isObject())) {
                 return fail(error, QStringLiteral("Canvas visual %1 must keep data and recipe objects").arg(id));
+            }
+        } else if (kind == QLatin1String("drawing")) {
+            if (!object.contains(QStringLiteral("strokes"))
+                || !object.value(QStringLiteral("strokes")).isArray()) {
+                return fail(error, QStringLiteral("Canvas drawing %1 must carry a strokes array").arg(id));
+            }
+            const QJsonArray strokes = object.value(QStringLiteral("strokes")).toArray();
+            if (strokes.size() > 4096) {
+                return fail(error, QStringLiteral("Canvas drawing %1 has too many strokes").arg(id));
+            }
+            QSet<QString> strokeIds;
+            for (const QJsonValue &strokeValue : strokes) {
+                if (!strokeValue.isObject()) {
+                    return fail(error, QStringLiteral("Canvas drawing %1 has a non-object stroke").arg(id));
+                }
+                const QJsonObject stroke = strokeValue.toObject();
+                const QString strokeId = stroke.value(QStringLiteral("id")).toString();
+                if (strokeId.isEmpty() || strokeIds.contains(strokeId)) {
+                    return fail(error, QStringLiteral("Canvas drawing %1 has missing/duplicate stroke id").arg(id));
+                }
+                strokeIds.insert(strokeId);
+                const QJsonValue pointsValue = stroke.value(QStringLiteral("points"));
+                if (!pointsValue.isArray() || !validNormalizedPoints(pointsValue, 1)
+                    || pointsValue.toArray().size() > 8192) {
+                    return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has invalid points")
+                                           .arg(id, strokeId));
+                }
+                const int pointCount = pointsValue.toArray().size();
+                if (stroke.contains(QStringLiteral("pressures"))) {
+                    const QJsonArray pressures = stroke.value(QStringLiteral("pressures")).toArray();
+                    if (!stroke.value(QStringLiteral("pressures")).isArray()
+                        || pressures.size() != pointCount) {
+                        return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has mismatched pressures")
+                                               .arg(id, strokeId));
+                    }
+                    for (const QJsonValue &pressure : pressures) {
+                        if (!finiteNumber(pressure) || pressure.toDouble() < 0.0
+                            || pressure.toDouble() > 1.0) {
+                            return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has invalid pressure")
+                                                   .arg(id, strokeId));
+                        }
+                    }
+                }
+                const QJsonValue color = stroke.value(QStringLiteral("color"));
+                if (!color.isString() || color.toString().isEmpty() || color.toString().size() > 64) {
+                    return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has invalid color")
+                                           .arg(id, strokeId));
+                }
+                const QJsonValue width = stroke.value(QStringLiteral("width"));
+                if (!finiteNumber(width) || width.toDouble() <= 0.0 || width.toDouble() > 512.0) {
+                    return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has invalid width")
+                                           .arg(id, strokeId));
+                }
+                if (stroke.contains(QStringLiteral("opacity"))) {
+                    const QJsonValue opacity = stroke.value(QStringLiteral("opacity"));
+                    if (!finiteNumber(opacity) || opacity.toDouble() < 0.0
+                        || opacity.toDouble() > 1.0) {
+                        return fail(error, QStringLiteral("Canvas drawing %1 stroke %2 has invalid opacity")
+                                               .arg(id, strokeId));
+                    }
+                }
             }
         }
         if (kind == QLatin1String("text") || kind == QLatin1String("label")) {

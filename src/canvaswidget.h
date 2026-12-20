@@ -3,6 +3,7 @@
 #include "canvasstore.h"
 #include "anchor.h"
 
+#include <QColor>
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
@@ -16,6 +17,7 @@
 #include <memory>
 
 class HistoryStore;
+class QTabletEvent;
 class QPdfDocument;
 class QPdfPageRenderer;
 class QTextLayout;
@@ -29,6 +31,7 @@ class CanvasWidget : public QWidget
     Q_OBJECT
 public:
     enum class Mode { Edit, Read };
+    enum class Tool { Select, Draw, Erase };
 
     explicit CanvasWidget(QWidget *parent = nullptr);
     ~CanvasWidget() override;
@@ -39,6 +42,15 @@ public:
     void setMode(Mode mode);
     Mode mode() const { return m_mode; }
 
+    // Native illustration tools: freehand brush strokes are stored as vector
+    // strokes inside Drawing objects; erasing removes individual strokes.
+    void setTool(Tool tool);
+    Tool tool() const { return m_tool; }
+    void setBrush(const QColor &color, qreal width, qreal opacity = 1.0);
+    QColor brushColor() const { return m_brushColor; }
+    qreal brushWidth() const { return m_brushWidth; }
+    qreal brushOpacity() const { return m_brushOpacity; }
+
     bool hasSelection() const;
     CanvasObject selectedObject() const;
     QVector<int> selectionIndices() const; // editable multi-selection
@@ -48,6 +60,8 @@ public:
     void addLabelObject();
     void addShapeObject(const QString &shape);
     void addVisualObject(const QString &visualKind);
+    void addDrawingObject();
+    void clearSelectedStrokes();
     bool addSourceObject(const QString &path, const SourceInfo &info = SourceInfo(),
                          const QString &relatedLibraryId = {});
     void removeSelectedObject();
@@ -158,6 +172,7 @@ signals:
     void followSourceRequested(const QString &path, int page, const QRectF &sourceRect);
     void evidenceLinkActivated(const CanvasLink &link);
     void viewCaptureChanged(bool enabled);
+    void toolChanged(int tool);
     void exploringChanged(bool exploring);
     // Emitted only when the nearest route view changes (not per scroll step).
     void routeViewChanged(int index);
@@ -176,6 +191,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void tabletEvent(QTabletEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
@@ -232,6 +248,8 @@ private:
     void paintShapeObject(QPainter &painter, const CanvasObject &object);
     void paintConnectorObject(QPainter &painter, const CanvasObject &object);
     void paintVisualObject(QPainter &painter, const CanvasObject &object);
+    void paintDrawingObject(QPainter &painter, const CanvasObject &object);
+    void paintDraftStroke(QPainter &painter);
     void clearVisualCache(const QString &id = {});
     void paintSelection(QPainter &painter);
     void paintCalloutBadge(QPainter &painter, const QRectF &bounds, int number) const;
@@ -301,6 +319,14 @@ private:
         qreal h = 0;
         qreal scale = 0;
         QImage image;
+        // Cheap invalidation key for cached native drawing strokes.
+        int strokeCount = 0;
+        int pointCount = 0;
+        QString firstColor;
+        qreal firstWidth = 0;
+        qreal firstOpacity = 0;
+        QPointF firstPoint;
+        QPointF lastPoint;
     };
     QHash<QString, VisualCacheEntry> m_visualCache;
     QStringList m_sourceProblems;
@@ -319,9 +345,22 @@ private:
     QSet<QString> m_selectionIds; // multi-selection; m_selected is the primary
     QHash<int, QPointF> m_dragStartPositions;
 
-    // Mouse interaction.
-    enum class Drag { None, Pan, MoveObject, ResizeObject };
+    // Mouse / tablet interaction.
+    enum class Drag { None, Pan, MoveObject, ResizeObject, DrawStroke, EraseStroke };
     Drag m_drag = Drag::None;
+    Tool m_tool = Tool::Select;
+    QColor m_brushColor;
+    qreal m_brushWidth = 4.0;
+    qreal m_brushOpacity = 1.0;
+    QVector<QPointF> m_draftStrokePoints; // world coordinates
+    QVector<qreal> m_draftStrokePressures;
+    QString m_drawTargetId;               // selected Drawing receiving the stroke
+    bool m_draftUsesPressure = false;
+    bool m_tabletActive = false;
+    bool beginDraftStroke(const QPointF &world, qreal pressure = 1.0);
+    void extendDraftStroke(const QPointF &world, qreal pressure = 1.0);
+    void endDraftStroke();
+    void eraseStrokeAt(const QPointF &world);
     QPointF m_pressView;
     QPointF m_pressWorld;
     QPointF m_dragStartCenter;

@@ -125,6 +125,10 @@ void MainWindow::setupCanvasMenus(QPushButton *insertButton, QPushButton *compos
             m_canvas->setFocus();
         });
     }
+    insertMenu->addAction(tr("Drawing (blank)"), this, [this] {
+        m_canvas->addDrawingObject();
+        m_canvas->setFocus();
+    });
     insertMenu->addSeparator();
     insertMenu->addAction(tr("Live source…"), this, &MainWindow::addCanvasSource);
     m_canvasMenus.insert(QStringLiteral("insert"), insertMenu);

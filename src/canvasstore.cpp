@@ -59,6 +59,41 @@ QVector<QPointF> pointsFromArray(const QJsonArray &a)
 }
 } // namespace
 
+QJsonObject CanvasStroke::toJson() const
+{
+    QJsonObject json{
+        {QStringLiteral("id"), id},
+        {QStringLiteral("points"), pointArray(points)},
+        {QStringLiteral("color"), color},
+        {QStringLiteral("width"), width},
+    };
+    if (qAbs(opacity - 1.0) > 0.0001) json.insert(QStringLiteral("opacity"), opacity);
+    if (!pressures.isEmpty()) {
+        QJsonArray values;
+        for (qreal pressure : pressures) values.append(qBound<qreal>(0.0, pressure, 1.0));
+        json.insert(QStringLiteral("pressures"), values);
+    }
+    return json;
+}
+
+CanvasStroke CanvasStroke::fromJson(const QJsonObject &json)
+{
+    CanvasStroke stroke;
+    stroke.id = json.value(QStringLiteral("id")).toString();
+    stroke.points = pointsFromArray(json.value(QStringLiteral("points")).toArray());
+    stroke.color = json.value(QStringLiteral("color")).toString(QStringLiteral("#b4c2dc"));
+    stroke.width = qBound<qreal>(0.5, json.value(QStringLiteral("width")).toDouble(4.0), 512.0);
+    stroke.opacity = qBound<qreal>(0.0, json.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
+    const QJsonArray pressures = json.value(QStringLiteral("pressures")).toArray();
+    if (pressures.size() == stroke.points.size()) {
+        stroke.pressures.reserve(pressures.size());
+        for (const QJsonValue &value : pressures) {
+            stroke.pressures.append(qBound<qreal>(0.0, value.toDouble(1.0), 1.0));
+        }
+    }
+    return stroke;
+}
+
 QJsonObject CanvasObject::toJson() const
 {
     QJsonObject o{
@@ -102,6 +137,11 @@ QJsonObject CanvasObject::toJson() const
     if (!visualKind.isEmpty()) o.insert(QStringLiteral("visual_kind"), visualKind);
     if (!data.isEmpty()) o.insert(QStringLiteral("data"), data);
     if (!recipe.isEmpty()) o.insert(QStringLiteral("recipe"), recipe);
+    if (kind == QLatin1String("drawing") || !strokes.isEmpty()) {
+        QJsonArray array;
+        for (const CanvasStroke &stroke : strokes) array.append(stroke.toJson());
+        o.insert(QStringLiteral("strokes"), array);
+    }
     return o;
 }
 
@@ -156,6 +196,9 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.visualKind = json.value(QStringLiteral("visual_kind")).toString();
     o.data = json.value(QStringLiteral("data")).toObject();
     o.recipe = json.value(QStringLiteral("recipe")).toObject();
+    for (const QJsonValue &value : json.value(QStringLiteral("strokes")).toArray()) {
+        o.strokes.append(CanvasStroke::fromJson(value.toObject()));
+    }
     return o;
 }
 
@@ -486,7 +529,7 @@ CanvasWork CanvasWork::fromJson(const QJsonObject &json)
         const bool known = object.kind == QLatin1String("text")
             || object.kind == QLatin1String("label") || object.kind == QLatin1String("source")
             || object.kind == QLatin1String("shape") || object.kind == QLatin1String("connector")
-            || object.kind == QLatin1String("visual");
+            || object.kind == QLatin1String("visual") || object.kind == QLatin1String("drawing");
         if (!known) continue;
         if (object.kind == QLatin1String("source") && object.sourcePath.isEmpty()) continue;
         canvas.objects.append(object);

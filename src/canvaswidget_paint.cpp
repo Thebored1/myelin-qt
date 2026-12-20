@@ -220,6 +220,193 @@ void CanvasWidget::paintVisualObject(QPainter &painter, const CanvasObject &obje
     painter.drawImage(QRectF(object.x, object.y, object.w, object.h), entry.image);
 }
 
+namespace {
+void paintNativeStrokes(QPainter &painter, const CanvasObject &object)
+{
+    if (object.strokes.isEmpty()) return;
+    const QRectF b = object.bounds();
+    if (b.width() <= 0 || b.height() <= 0) return;
+    auto worldPoint = [&b](const QPointF &p) {
+        return QPointF(b.x() + p.x() * b.width(), b.y() + p.y() * b.height());
+    };
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(Qt::NoBrush);
+    for (const CanvasStroke &stroke : object.strokes) {
+        if (stroke.points.isEmpty()) continue;
+        const QColor color = colorOr(stroke.color, Theme::AccentInk);
+        if (color.alpha() <= 0 || stroke.opacity <= 0.0) continue;
+        const qreal opacity = qBound<qreal>(0.0, painter.opacity() * stroke.opacity, 1.0);
+        painter.save();
+        painter.setOpacity(opacity);
+        const qreal width = qMax<qreal>(0.5, stroke.width);
+        if (stroke.points.size() == 1) {
+            const qreal pressure = stroke.pressures.isEmpty()
+                ? 1.0 : qBound<qreal>(0.15, stroke.pressures.first(), 2.0);
+            const qreal radius = qMax<qreal>(0.5, width * pressure / 2.0);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.drawEllipse(worldPoint(stroke.points.first()), radius, radius);
+            painter.restore();
+            continue;
+        }
+        bool varyingPressure = stroke.pressures.size() == stroke.points.size();
+        if (varyingPressure) {
+            varyingPressure = false;
+            for (qreal pressure : stroke.pressures) {
+                if (qAbs(pressure - 1.0) > 0.02) { varyingPressure = true; break; }
+            }
+        }
+        if (varyingPressure) {
+            // Quantize pressure widths into a small set of paths so a quick
+            // tablet stroke stays one/few native draw calls instead of one
+            // pen change per segment.
+            constexpr int kBuckets = 8;
+            QVector<QPainterPath> paths(kBuckets);
+            for (int i = 1; i < stroke.points.size(); ++i) {
+                const QPointF a = worldPoint(stroke.points.at(i - 1));
+                const QPointF c = worldPoint(stroke.points.at(i));
+                const qreal average = (stroke.pressures.at(i - 1) + stroke.pressures.at(i)) / 2.0;
+                const qreal pressure = qBound<qreal>(0.15, average, 2.0);
+                const int bucket = qBound(0, int((pressure - 0.15) / (2.0 - 0.15) * kBuckets),
+                                          kBuckets - 1);
+                paths[bucket].moveTo(a);
+                paths[bucket].lineTo(c);
+            }
+            for (int bucket = 0; bucket < kBuckets; ++bucket) {
+                if (paths.at(bucket).isEmpty()) continue;
+                const qreal pressure = 0.15 + (bucket + 0.5) / kBuckets * (2.0 - 0.15);
+                painter.setPen(QPen(color, qMax<qreal>(0.5, width * pressure),
+                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPath(paths.at(bucket));
+            }
+        } else {
+            QPainterPath path;
+            path.moveTo(worldPoint(stroke.points.first()));
+            for (int i = 1; i < stroke.points.size(); ++i) {
+                const QPointF point = worldPoint(stroke.points.at(i));
+                if (i + 1 < stroke.points.size()) {
+                    const QPointF next = worldPoint(stroke.points.at(i + 1));
+                    path.quadTo(point, (point + next) / 2.0);
+                } else {
+                    path.lineTo(point);
+                }
+            }
+            painter.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawPath(path);
+        }
+        painter.restore();
+    }
+    painter.restore();
+}
+} // namespace
+
+void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &object)
+{
+    if (object.strokes.isEmpty()) return;
+    if (object.w <= 1 || object.h <= 1) return;
+    const qreal scale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
+    int pointCount = 0;
+    for (const CanvasStroke &stroke : object.strokes) pointCount += int(stroke.points.size());
+    const CanvasStroke &first = object.strokes.first();
+    const CanvasStroke &last = object.strokes.last();
+    const QPointF firstPoint = first.points.isEmpty() ? QPointF() : first.points.first();
+    const QPointF lastPoint = last.points.isEmpty() ? QPointF() : last.points.last();
+    VisualCacheEntry &entry = m_visualCache[object.id];
+    const bool valid = !entry.image.isNull()
+        && entry.visualKind == QLatin1String("drawing-native")
+        && qFuzzyCompare(entry.w, object.w) && qFuzzyCompare(entry.h, object.h)
+        && qFuzzyCompare(entry.scale, scale)
+        && entry.strokeCount == object.strokes.size()
+        && entry.pointCount == pointCount
+        && entry.firstColor == first.color && entry.firstWidth == first.width
+        && entry.firstOpacity == first.opacity
+        && entry.firstPoint == firstPoint && entry.lastPoint == lastPoint;
+    if (!valid) {
+        const int pw = qMax(1, qCeil(object.w * scale));
+        const int ph = qMax(1, qCeil(object.h * scale));
+        QImage image(pw, ph, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter cachePainter(&image);
+        cachePainter.scale(scale, scale);
+        CanvasObject local = object;
+        local.x = 0;
+        local.y = 0;
+        paintNativeStrokes(cachePainter, local);
+        cachePainter.end();
+        entry.visualKind = QStringLiteral("drawing-native");
+        entry.w = object.w;
+        entry.h = object.h;
+        entry.scale = scale;
+        entry.image = std::move(image);
+        entry.strokeCount = int(object.strokes.size());
+        entry.pointCount = pointCount;
+        entry.firstColor = first.color;
+        entry.firstWidth = first.width;
+        entry.firstOpacity = first.opacity;
+        entry.firstPoint = firstPoint;
+        entry.lastPoint = lastPoint;
+        if (m_visualCache.size() > 128) {
+            QString oldest;
+            for (auto it = m_visualCache.cbegin(); it != m_visualCache.cend(); ++it) {
+                if (it.key() != object.id) { oldest = it.key(); break; }
+            }
+            if (!oldest.isEmpty()) m_visualCache.remove(oldest);
+        }
+    }
+    painter.drawImage(QRectF(object.x, object.y, object.w, object.h), entry.image);
+}
+
+void CanvasWidget::paintDraftStroke(QPainter &painter)
+{
+    if (m_draftStrokePoints.isEmpty()) return;
+    const qreal s = currentScale();
+    const QColor color = m_brushColor;
+    if (color.alpha() <= 0 || m_brushOpacity <= 0.0) return;
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    QColor paintColor = color;
+    paintColor.setAlphaF(paintColor.alphaF() * m_brushOpacity);
+    auto viewPoint = [this](const QPointF &world) { return worldToViewport(world); };
+    if (m_draftStrokePoints.size() == 1) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(paintColor);
+        const qreal radius = qMax<qreal>(0.5, m_brushWidth * s / 2.0);
+        painter.drawEllipse(viewPoint(m_draftStrokePoints.first()), radius, radius);
+        painter.restore();
+        return;
+    }
+    const bool varying = m_draftUsesPressure
+        && m_draftStrokePressures.size() == m_draftStrokePoints.size();
+    if (varying) {
+        for (int i = 1; i < m_draftStrokePoints.size(); ++i) {
+            const QPointF a = viewPoint(m_draftStrokePoints.at(i - 1));
+            const QPointF c = viewPoint(m_draftStrokePoints.at(i));
+            const qreal pressure = qBound<qreal>(
+                0.15, (m_draftStrokePressures.at(i - 1) + m_draftStrokePressures.at(i)) / 2.0, 2.0);
+            painter.setPen(QPen(paintColor, qMax<qreal>(0.5, m_brushWidth * s * pressure),
+                                Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+            painter.drawLine(a, c);
+        }
+    } else {
+        QPainterPath path;
+        path.moveTo(viewPoint(m_draftStrokePoints.first()));
+        for (int i = 1; i < m_draftStrokePoints.size(); ++i) {
+            const QPointF point = viewPoint(m_draftStrokePoints.at(i));
+            if (i + 1 < m_draftStrokePoints.size()) {
+                const QPointF next = viewPoint(m_draftStrokePoints.at(i + 1));
+                path.quadTo(point, (point + next) / 2.0);
+            } else {
+                path.lineTo(point);
+            }
+        }
+        painter.setPen(QPen(paintColor, qMax<qreal>(0.5, m_brushWidth * s),
+                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.drawPath(path);
+    }
+    painter.restore();
+}
+
 void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &object)
 {
     const QRectF target(object.x, object.y, object.w, object.h);
@@ -443,7 +630,28 @@ void CanvasWidget::paintSelection(QPainter &painter)
 
 void CanvasWidget::paintRouteHud(QPainter &painter)
 {
-    if (m_mode != Mode::Read) return;
+    if (m_mode != Mode::Read) {
+        if (m_tool != Tool::Select) {
+            const QString hint = m_tool == Tool::Draw
+                ? tr("Brush · drag to draw strokes · Esc finishes")
+                : tr("Eraser · drag over strokes · Esc finishes");
+            QFont font(Theme::InterfaceMonoFamily);
+            font.setPixelSize(11);
+            painter.save();
+            painter.setFont(font);
+            const QFontMetrics fm(font);
+            const QSize size(fm.horizontalAdvance(hint) + 24, fm.height() + 14);
+            const QRectF pill(16, 16, size.width(), size.height());
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(QPen(Theme::BorderHi, 1));
+            painter.setBrush(QColor(20, 20, 20, 225));
+            painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
+            painter.setPen(Theme::TextDim);
+            painter.drawText(pill, Qt::AlignCenter, hint);
+            painter.restore();
+        }
+        return;
+    }
     QString label;
     const int n = int(m_canvas.views.size());
     if (n == 0) {
@@ -560,11 +768,14 @@ void CanvasWidget::paintEvent(QPaintEvent *)
             paintConnectorObject(painter, object);
         } else if (object.kind == QLatin1String("visual")) {
             paintVisualObject(painter, object);
+        } else if (object.kind == QLatin1String("drawing")) {
+            paintDrawingObject(painter, object);
         }
         painter.restore();
     }
     painter.restore();
 
+    if (m_tool == Tool::Draw && m_drag == Drag::DrawStroke) paintDraftStroke(painter);
     paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);

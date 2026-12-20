@@ -55,7 +55,8 @@ bool isKnownKind(const QString &kind)
 {
     return kind == QLatin1String("text") || kind == QLatin1String("label")
         || kind == QLatin1String("source") || kind == QLatin1String("shape")
-        || kind == QLatin1String("connector") || kind == QLatin1String("visual");
+        || kind == QLatin1String("connector") || kind == QLatin1String("visual")
+        || kind == QLatin1String("drawing");
 }
 
 class PreviewCanvasWidget : public CanvasWidget
@@ -354,6 +355,11 @@ QString objectSummary(const CanvasObject &object)
                   .arg(object.visualKind)
                   .arg(object.data.keys().join(QStringLiteral(", ")))
                   .arg(object.recipe.keys().join(QStringLiteral(", ")));
+    } else if (object.kind == QLatin1String("drawing")) {
+        out = QStringLiteral("Native drawing: %1 brush strokes · %2×%3 at (%4, %5)")
+                  .arg(object.strokes.size())
+                  .arg(qRound(object.w)).arg(qRound(object.h))
+                  .arg(qRound(object.x)).arg(qRound(object.y));
     }
     return out;
 }
@@ -644,6 +650,8 @@ CanvasProcessDialog::CanvasProcessDialog(
                       .arg(QFileInfo(object.sourcePath).fileName()).arg(object.page + 1)
             : object.kind == QLatin1String("visual")
                 ? tr("      %1 visual").arg(capitalized(object.visualKind))
+            : object.kind == QLatin1String("drawing")
+                ? tr("      Native drawing — %1 strokes").arg(object.strokes.size())
             : object.kind == QLatin1String("connector")
                 ? tr("      Connector")
                 : QStringLiteral("      %1").arg(capitalized(object.shape.isEmpty() ? object.kind

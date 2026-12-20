@@ -58,6 +58,8 @@ CanvasWidget::CanvasWidget(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     setAttribute(Qt::WA_OpaquePaintEvent, false);
+    setAttribute(Qt::WA_TabletTracking, true);
+    m_brushColor = Theme::AccentInk;
     m_animTimer->setInterval(16);
     connect(m_animTimer, &QTimer::timeout, this, &CanvasWidget::tickCameraAnimation);
 }
@@ -152,6 +154,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     stopCameraAnimation();
     clearSourceCaches();
     m_canvas = canvas;
+    if (m_tool != Tool::Select) setTool(Tool::Select);
     if (m_canvasStore) m_canvasStore->ensureSourceHashes(m_canvas);
     m_undoHistory.clear();
     m_redoHistory.clear();
@@ -232,6 +235,11 @@ void CanvasWidget::setMode(Mode mode)
     m_selected = -1;
     m_selectionIds.clear(); // a stale multi-selection must not survive Read
     m_drag = Drag::None;
+    if (m_tool != Tool::Select) setTool(Tool::Select);
+    m_draftStrokePoints.clear();
+    m_draftStrokePressures.clear();
+    m_draftUsesPressure = false;
+    m_drawTargetId.clear();
     m_exploring = false;
     m_focusedLinkObject.clear();
     emit selectionChanged();
@@ -242,6 +250,34 @@ void CanvasWidget::setMode(Mode mode)
     } else {
         update();
     }
+}
+
+void CanvasWidget::setTool(Tool tool)
+{
+    if (m_mode != Mode::Edit && tool != Tool::Select) return;
+    if (m_tool == tool) return;
+    if (tool != Tool::Select && m_captureView) setViewCaptureEnabled(false);
+    if (m_drag == Drag::DrawStroke || m_drag == Drag::EraseStroke) {
+        m_drag = Drag::None;
+        m_dragChanged = false;
+    }
+    m_draftStrokePoints.clear();
+    m_draftStrokePressures.clear();
+    m_draftUsesPressure = false;
+    m_drawTargetId.clear();
+    m_tool = tool;
+    if (m_tool == Tool::Select) unsetCursor();
+    else setCursor(Qt::CrossCursor);
+    emit toolChanged(int(m_tool));
+    update();
+}
+
+void CanvasWidget::setBrush(const QColor &color, qreal width, qreal opacity)
+{
+    m_brushColor = color.isValid() ? color : Theme::AccentInk;
+    m_brushWidth = qBound<qreal>(0.5, width, 64.0);
+    m_brushOpacity = qBound<qreal>(0.0, opacity, 1.0);
+    update();
 }
 
 bool CanvasWidget::hasSelection() const

@@ -15,7 +15,9 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QPushButton>
 #include <QSpinBox>
+#include <QColor>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -179,6 +181,7 @@ void CanvasInspector::refresh()
                                     : object.isTextLike() ? tr("Text object")
                                     : object.kind == QLatin1String("visual") ? tr("Structured visual")
                                     : object.kind == QLatin1String("connector") ? tr("Connector")
+                                    : object.kind == QLatin1String("drawing") ? tr("Native drawing")
                                     : tr("Shape"),
                                 m_content);
     typeLabel->setObjectName(QStringLiteral("Section"));
@@ -305,6 +308,70 @@ void CanvasInspector::refresh()
                 if (!m_loading) apply([value = toCombo->currentData().toString()](CanvasObject &o) { o.toId = value; });
             });
         }
+    } else if (object.kind == QLatin1String("drawing")) {
+        auto *strokesLabel = new QLabel(
+            object.strokes.isEmpty() ? tr("No strokes yet")
+                                     : tr("%1 native brush stroke(s)").arg(object.strokes.size()),
+            m_content);
+        strokesLabel->setWordWrap(true);
+        const CanvasStroke first = object.strokes.value(0);
+        auto *color = new QLineEdit(object.strokes.isEmpty() ? Theme::AccentInk.name()
+                                                             : first.color, m_content);
+        color->setPlaceholderText(QStringLiteral("#b4c2dc"));
+        auto *width = new QDoubleSpinBox(m_content);
+        width->setRange(0.5, 64);
+        width->setDecimals(1);
+        width->setSingleStep(0.5);
+        width->setSuffix(QStringLiteral(" u"));
+        width->setValue(object.strokes.isEmpty() ? 4.0 : first.width);
+        auto *strokeOpacity = new QDoubleSpinBox(m_content);
+        strokeOpacity->setRange(0, 100);
+        strokeOpacity->setDecimals(0);
+        strokeOpacity->setSuffix(QStringLiteral(" %"));
+        strokeOpacity->setValue((object.strokes.isEmpty() ? 1.0 : first.opacity) * 100.0);
+        auto *clear = new QPushButton(tr("Clear strokes"), m_content);
+        auto *hint = new QLabel(
+            tr("Strokes stay native vector points. Move, resize, erase or edit them; "
+               "nothing is flattened."), m_content);
+        hint->setWordWrap(true);
+        QPalette hp = hint->palette();
+        hp.setColor(QPalette::WindowText, Theme::TextMuted);
+        hint->setPalette(hp);
+        form->addRow(tr("Drawing"), strokesLabel);
+        form->addRow(tr("Colour"), color);
+        form->addRow(tr("Width"), width);
+        form->addRow(tr("Stroke opacity"), strokeOpacity);
+        form->addRow(QString(), clear);
+        form->addRow(QString(), hint);
+        connect(color, &QLineEdit::editingFinished, this, [=, this] {
+            if (m_loading) return;
+            const QString value = color->text().trimmed();
+            if (value.isEmpty() || !QColor(value).isValid()) {
+                color->setText(object.strokes.isEmpty() ? Theme::AccentInk.name() : first.color);
+                return;
+            }
+            apply([value](CanvasObject &o) {
+                for (CanvasStroke &stroke : o.strokes) stroke.color = value;
+            });
+        });
+        connect(width, &QDoubleSpinBox::editingFinished, this, [=, this] {
+            if (m_loading) return;
+            const qreal value = width->value();
+            apply([value](CanvasObject &o) {
+                for (CanvasStroke &stroke : o.strokes) stroke.width = value;
+            });
+        });
+        connect(strokeOpacity, &QDoubleSpinBox::editingFinished, this, [=, this] {
+            if (m_loading) return;
+            const qreal value = strokeOpacity->value() / 100.0;
+            apply([value](CanvasObject &o) {
+                for (CanvasStroke &stroke : o.strokes) stroke.opacity = value;
+            });
+        });
+        connect(clear, &QPushButton::clicked, this, [=, this] {
+            apply([](CanvasObject &o) { o.strokes.clear(); });
+            QTimer::singleShot(0, this, &CanvasInspector::refresh);
+        });
     } else if (object.kind == QLatin1String("visual")) {
         auto *kind = new QComboBox(m_content);
         for (const auto &[label, value] : QVector<QPair<QString, QString>>{

@@ -1126,6 +1126,50 @@ int main(int argc, char **argv)
         }), 8});
     }
 
+    // 8e. Native illustration: freehand vector strokes with pressure samples
+    // paint on the same canvas path as shapes and visuals.
+    {
+        CanvasWork work;
+        work.id = QStringLiteral("bench-drawing");
+        work.title = QStringLiteral("Bench native drawing");
+        work.created = work.modified = QDateTime::currentDateTime();
+        CanvasObject drawing;
+        drawing.id = QStringLiteral("drawing-1");
+        drawing.kind = QStringLiteral("drawing");
+        drawing.x = 40;
+        drawing.y = 40;
+        drawing.w = 1000;
+        drawing.h = 1200;
+        for (int s = 0; s < 40; ++s) {
+            CanvasStroke stroke;
+            stroke.id = QStringLiteral("stroke-%1").arg(s);
+            stroke.color = (s % 2) ? QStringLiteral("#f0c36b") : QStringLiteral("#9fb4d8");
+            stroke.width = 2.0 + (s % 5) * 1.1;
+            stroke.opacity = 0.85;
+            const qreal cx = 0.15 + (s % 8) * 0.1;
+            const qreal cy = 0.1 + (s / 8) * 0.22;
+            for (int i = 0; i < 64; ++i) {
+                const qreal a = i * 0.19 + s * 0.4;
+                const qreal r = 0.02 + 0.015 * i;
+                stroke.points.append(QPointF(
+                    qBound<qreal>(0.0, cx + std::cos(a) * r, 1.0),
+                    qBound<qreal>(0.0, cy + std::sin(a) * r * 0.7, 1.0)));
+                stroke.pressures.append(0.35 + 0.65 * std::sin(a * 0.5) * std::sin(a * 0.5));
+            }
+            drawing.strokes.append(stroke);
+        }
+        work.objects.append(drawing);
+        CanvasWidget canvas;
+        canvas.resize(900, 700);
+        canvas.show();
+        canvas.setCanvas(work);
+        canvas.fitWorldRect(QRectF(40, 40, 1000, 1200));
+        QApplication::processEvents();
+        results.append({"canvas native drawing paint (40 strokes)", medianMs(30, [&] {
+            canvas.repaint();
+        }), 6});
+    }
+
     // 9. Block extraction (background, once per document, cached forever):
     //    per-page cost on the 66-page benchmark PDF, geometry from pdfium.
     {

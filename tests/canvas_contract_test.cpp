@@ -148,6 +148,112 @@ int main(int argc, char **argv)
               "future schema version is rejected");
     }
 
+    // 1b. v2 golden fixture migrates purely to v3; native drawing strokes
+    // stay structured, editable and validated at persistence/export borders.
+    {
+        QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
+                      QStringLiteral("/tests/fixtures/canvas_v2_legacy.json"));
+        check(fixture.open(QIODevice::ReadOnly), "legacy v2 fixture opens");
+        const QJsonObject raw = QJsonDocument::fromJson(fixture.readAll()).object();
+        QJsonObject migrated = raw;
+        QString error;
+        check(CanvasMigrations::migrateAndValidate(migrated, &error)
+                  && migrated.value(QStringLiteral("schema_version")).toInt()
+                         == CanvasMigrations::kCurrentSchemaVersion,
+              "legacy v2 fixture migrates to current schema");
+        const CanvasWork parsed = CanvasWork::fromJson(raw);
+        check(parsed.id == QStringLiteral("canvas-v2-legacy") && parsed.objects.size() == 1
+                  && parsed.schemaVersion == CanvasMigrations::kCurrentSchemaVersion,
+              "v2 fixture loads into a current CanvasWork");
+
+        CanvasObject drawing;
+        drawing.id = QStringLiteral("drawing");
+        drawing.kind = QStringLiteral("drawing");
+        drawing.x = 100;
+        drawing.y = 80;
+        drawing.w = 240;
+        drawing.h = 160;
+        CanvasStroke stroke;
+        stroke.id = QStringLiteral("stroke-1");
+        stroke.points = {QPointF(0.1, 0.2), QPointF(0.4, 0.6), QPointF(0.9, 0.8)};
+        stroke.pressures = {0.3, 0.7, 1.0};
+        stroke.color = QStringLiteral("#ff8800");
+        stroke.width = 7.5;
+        stroke.opacity = 0.65;
+        drawing.strokes = {stroke};
+        CanvasWork art;
+        art.id = QStringLiteral("drawing-contract");
+        art.objects = {drawing};
+        const QJsonObject serialized = art.toJson();
+        QString drawingError;
+        check(CanvasMigrations::validate(serialized, &drawingError),
+              "native drawing payload validates");
+        const CanvasWork roundTrip = CanvasWork::fromJson(serialized);
+        check(roundTrip.objects.size() == 1 && roundTrip.objects.first().strokes.size() == 1
+                  && roundTrip.objects.first().strokes.first().points.size() == 3
+                  && roundTrip.objects.first().strokes.first().pressures.size() == 3
+                  && qAbs(roundTrip.objects.first().strokes.first().width - 7.5) < 1e-6,
+              "drawing strokes/pressures round-trip as native structured data");
+        const QByteArray curated = CanvasCuration::stageSnapshotBytes(art);
+        const CanvasWork curatedWork = CanvasWork::fromJson(
+            QJsonDocument::fromJson(curated).object());
+        check(curatedWork.objects.size() == 1
+                  && curatedWork.objects.first().strokes.size() == 1
+                  && curatedWork.objects.first().strokes.first().points.size() == 3,
+              "curated stage snapshots preserve native drawing strokes");
+
+        QJsonObject bad = serialized;
+        QJsonArray objects = bad.value(QStringLiteral("objects")).toArray();
+        QJsonObject badObject = objects.at(0).toObject();
+        QJsonArray strokes = badObject.value(QStringLiteral("strokes")).toArray();
+        QJsonObject badStroke = strokes.at(0).toObject();
+        badStroke.insert(QStringLiteral("points"), QJsonArray{QJsonArray{1.4, 0.2}});
+        strokes[0] = badStroke;
+        badObject.insert(QStringLiteral("strokes"), strokes);
+        objects[0] = badObject;
+        bad.insert(QStringLiteral("objects"), objects);
+        check(!CanvasMigrations::validate(bad, nullptr),
+              "normalized stroke points out of bounds are rejected");
+        QJsonObject badPressure = serialized;
+        objects = badPressure.value(QStringLiteral("objects")).toArray();
+        badObject = objects.at(0).toObject();
+        strokes = badObject.value(QStringLiteral("strokes")).toArray();
+        badStroke = strokes.at(0).toObject();
+        badStroke.insert(QStringLiteral("pressures"), QJsonArray{0.5, 0.6});
+        strokes[0] = badStroke; badObject.insert(QStringLiteral("strokes"), strokes);
+        objects[0] = badObject; badPressure.insert(QStringLiteral("objects"), objects);
+        check(!CanvasMigrations::validate(badPressure, nullptr),
+              "mismatched pressure samples are rejected");
+        QJsonObject badKind = serialized;
+        objects = badKind.value(QStringLiteral("objects")).toArray();
+        badObject = objects.at(0).toObject();
+        badObject.insert(QStringLiteral("kind"), QStringLiteral("shape"));
+        badObject.insert(QStringLiteral("shape"), QStringLiteral("rect"));
+        objects[0] = badObject; badKind.insert(QStringLiteral("objects"), objects);
+        check(!CanvasMigrations::validate(badKind, nullptr),
+              "non-drawing objects may not carry stroke payloads");
+
+        const QString out = sandbox.filePath(QStringLiteral("drawing-export"));
+        QDir().mkpath(out);
+        QString exportError;
+        check(exportCanvas(art, sandbox.filePath(QStringLiteral("dc")),
+                           sandbox.filePath(QStringLiteral("dcur")), out, &exportError),
+              "native drawing canvas exports");
+        QFile wf(out + QStringLiteral("/work.json"));
+        check(wf.open(QIODevice::ReadOnly), "drawing export work.json opens");
+        const QJsonObject workJson = QJsonDocument::fromJson(wf.readAll()).object();
+        const QJsonObject exportedObject = workJson.value(QStringLiteral("work")).toObject()
+            .value(QStringLiteral("objects")).toArray().at(0).toObject();
+        check(exportedObject.value(QStringLiteral("kind")).toString() == QStringLiteral("drawing")
+                  && exportedObject.value(QStringLiteral("strokes")).toArray().size() == 1,
+              "export keeps vector drawing strokes instead of flattening");
+        QFile html(out + QStringLiteral("/work.html"));
+        const QByteArray readerHtml = html.open(QIODevice::ReadOnly) ? html.readAll() : QByteArray();
+        check(readerHtml.contains("function drawDrawingObject")
+                  && readerHtml.contains("drawDrawingObject(o)"),
+              "exported reader carries drawing renderer");
+    }
+
     // Shared text Source used by verification/evidence tests.
     const QString sourcePath = sandbox.filePath(QStringLiteral("evidence.txt"));
     {
