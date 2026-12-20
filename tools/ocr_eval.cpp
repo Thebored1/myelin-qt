@@ -146,7 +146,8 @@ int main(int argc, char **argv)
             for (const SearchIndex::Hit &hit : fts) {
                 if (hit.kind != SearchIndex::Hit::Page) continue;
                 ++rank;
-                QString validation = QStringLiteral("nopage");
+                // Structural check only: exact text slice and in-bounds non-empty boxes.
+                QString validation = QStringLiteral("structural_fail");
                 const QByteArray sha = AnchorResolver::fileSha256(hit.path);
                 OcrPage page;
                 if (OcrCache::instance().page(sha, hit.page, &page) && page.valid()) {
@@ -172,9 +173,9 @@ int main(int argc, char **argv)
                         for (const QRectF &box : boxes) {
                             if (!pageRect.intersects(box) || box.width() <= 0) ok = false;
                         }
-                        validation = ok ? QStringLiteral("boxok") : QStringLiteral("nohitbox");
+                        validation = ok ? QStringLiteral("structural_ok") : QStringLiteral("structural_fail");
                     } else {
-                        validation = QStringLiteral("notoken");
+                        validation = QStringLiteral("structural_fail");
                     }
                 }
                 out.write(QStringLiteral("F\t%1\t%2\t%3\t%4\n")
@@ -185,7 +186,8 @@ int main(int argc, char **argv)
             rank = 0;
             for (const ParagraphHit &hit : sem) {
                 ++rank;
-                QString validation = QStringLiteral("nopage");
+                // Structural check only: exact text slice and in-bounds non-empty boxes.
+                QString validation = QStringLiteral("structural_fail");
                 const QByteArray sha = AnchorResolver::fileSha256(hit.path);
                 OcrPage page;
                 if (OcrCache::instance().page(sha, hit.page, &page) && page.valid()) {
@@ -195,7 +197,7 @@ int main(int argc, char **argv)
                     for (const QRectF &box : boxes) {
                         if (!pageRect.intersects(box) || box.width() <= 0) ok = false;
                     }
-                    validation = ok ? QStringLiteral("spanok") : QStringLiteral("spanbad");
+                    validation = ok ? QStringLiteral("structural_ok") : QStringLiteral("structural_fail");
                 }
                 out.write(QStringLiteral("S\t%1\t%2\t%3\t%4\t%5\n")
                               .arg(rank).arg(QFileInfo(hit.path).fileName())
