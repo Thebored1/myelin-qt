@@ -9,13 +9,11 @@ Notes are one kind of work, not the only one.
 - Open a PDF, EPUB, HTML, Markdown, text or image file as its own **document**, with no note attached
 - **+ New work** opens a screen to choose: create a note, or open a document
 - The Home sidebar lists every **Work** with a dropdown filter (**All work**, **Notes**,
-  **Documents**, **Images**, **Canvases**) and compact media tags (NOTE, PDF, IMG, CANVAS);
-  the main panel shows the matching detailed work table. The segmented media tabs are gone
-- The Home sidebar's **Sources** library lists every source used across your work, grouped
-  by file identity (SHA-256, so each work's private copy of the same paper is one entry),
-  with how many works use it. Click a source to show only the work that uses it (click
-  again or **✕ Show all work** to clear); right-click to open it or copy its hash. Built on
-  a background thread from the cached hashes
+  **Documents**, **Images**, **Canvases**) and compact media tags (NOTE, PDF, IMG, CANVAS).
+  The sidebar has no Sources section; imported source media is filtered from the main
+  segmented tabs (**All**, **Docs**, **Images**, **PDFs**, **Other**) which combine with
+  the sidebar work-kind filter and search to narrow both the sidebar work list and the
+  detailed work table
 - Search across note titles and content, and across every attached or standalone source, including OCR text from scanned PDFs and images
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)

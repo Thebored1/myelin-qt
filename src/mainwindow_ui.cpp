@@ -903,51 +903,7 @@ void MainWindow::buildUi()
         pal.setColor(QPalette::Base, Theme::Canvas);
         m_list->setPalette(pal);
     }
-    sidebarLayout->addWidget(m_list, 2);
-    sidebarLayout->addSpacing(12);
-
-    // Sources library: every source used across the work, by identity.
-    m_librarySection = new QLabel(tr("SOURCES"), sidebar);
-    m_librarySection->setObjectName(QStringLiteral("Section"));
-    m_librarySection->setContentsMargins(10, 0, 0, 6);
-    m_librarySection->setToolTip(tr("Sources used across your notes, documents and canvases, "
-                                    "grouped by file identity (SHA-256). Click one to list the "
-                                    "work that uses it."));
-    sidebarLayout->addWidget(m_librarySection);
-    m_sourceLibrary = new QListWidget(sidebar);
-    m_sourceLibrary->setObjectName(QStringLiteral("SourceLibrary"));
-    m_sourceLibrary->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_sourceLibrary->setFrameShape(QFrame::NoFrame);
-    m_sourceLibrary->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_sourceLibrary->setUniformItemSizes(true);
-    m_sourceLibrary->setMouseTracking(true);
-    m_sourceLibrary->viewport()->setAttribute(Qt::WA_Hover, true);
-    m_sourceLibrary->setItemDelegate(new SourceLibrary::Delegate(m_sourceLibrary));
-    m_sourceLibrary->setContextMenuPolicy(Qt::CustomContextMenu);
-    {
-        QPalette pal = m_sourceLibrary->palette();
-        pal.setColor(QPalette::Base, Theme::Canvas);
-        m_sourceLibrary->setPalette(pal);
-    }
-    sidebarLayout->addWidget(m_sourceLibrary, 1);
-    m_libraryEmpty = new QLabel(tr("Sources you add to notes, documents and canvases "
-                                   "appear here."), sidebar);
-    m_libraryEmpty->setWordWrap(true);
-    m_libraryEmpty->setContentsMargins(10, 0, 10, 0);
-    m_libraryEmpty->setAlignment(Qt::AlignTop | Qt::AlignLeft);
-    {
-        QPalette pal = m_libraryEmpty->palette();
-        pal.setColor(QPalette::WindowText, Theme::TextMuted);
-        m_libraryEmpty->setPalette(pal);
-    }
-    m_libraryEmpty->hide();
-    sidebarLayout->addWidget(m_libraryEmpty, 1);
-    connect(m_sourceLibrary, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
-        const QByteArray sha = item->data(SourceLibrary::ShaRole).toByteArray();
-        setSourceFilter(sha == m_sourceFilterSha ? QByteArray() : sha); // click again to clear
-    });
-    connect(m_sourceLibrary, &QWidget::customContextMenuRequested, this,
-            &MainWindow::showSourceLibraryMenu);
+    sidebarLayout->addWidget(m_list, 1);
     homeLayout->addWidget(sidebar);
 
     // Home panel: breadcrumb, filter tabs, search, actions, the notes table.
@@ -992,6 +948,10 @@ void MainWindow::buildUi()
     auto *toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(16, 4, 16, 12);
     toolRow->setSpacing(8);
+    // Segmented media-source tabs (work types live in the sidebar dropdown).
+    m_homeTabs = new SegmentedTabs({tr("All"), tr("Docs"), tr("Images"),
+                                    tr("PDFs"), tr("Other")}, homeMain);
+    toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
     m_search->setPlaceholderText(tr("Search all media…"));
@@ -1026,13 +986,15 @@ void MainWindow::buildUi()
         openWork(id);
         showNoteScreen();
     };
+    const auto applyHomeFilter = [this] {
+        m_filterCacheValid = false;
+        populateWorkList(true);
+        updateHomeCrumb();
+        rebuildRecent();
+    };
     connect(m_workFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            [this](int) {
-                m_filterCacheValid = false;
-                populateWorkList(true);
-                updateHomeCrumb();
-                rebuildRecent();
-            });
+            [applyHomeFilter](int) { applyHomeFilter(); });
+    m_homeTabs->changed = [applyHomeFilter](int) { applyHomeFilter(); };
 
     // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);

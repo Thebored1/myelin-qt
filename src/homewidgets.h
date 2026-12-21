@@ -65,6 +65,8 @@ class SegmentedTabs : public QWidget
 public:
     SegmentedTabs(const QStringList &labels, QWidget *parent);
     int current() const { return m_current; }
+    int count() const { return int(m_labels.size()); }
+    QString label(int index) const { return m_labels.value(index); }
     void setCurrent(int index);
     std::function<void(int)> changed;
     QSize sizeHint() const override;

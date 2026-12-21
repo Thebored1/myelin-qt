@@ -5,6 +5,7 @@
 //  - background index workers must shut down promptly.
 #include "anchor.h"
 #include "canvasstore.h"
+#include "documentstore.h"
 #include "canvascuration.h"
 #include "canvasinspector.h"
 #include "canvasvalidation.h"
@@ -605,14 +606,23 @@ int main(int argc, char **argv)
             auto *workFilter = window.findChild<QComboBox *>(QStringLiteral("WorkFilter"));
             auto *workList = window.findChild<QListWidget *>(QStringLiteral("WorkList"));
             NotesTable *workTable = nullptr;
-            bool oldTabs = false;
+            SegmentedTabs *homeTabs = nullptr;
+            bool sourcesSidebar = false;
             for (QWidget *widget : window.findChildren<QWidget *>()) {
                 if (auto *table = dynamic_cast<NotesTable *>(widget)) workTable = table;
-                if (dynamic_cast<SegmentedTabs *>(widget)) oldTabs = true;
+                if (auto *tabs = dynamic_cast<SegmentedTabs *>(widget)) homeTabs = tabs;
+                if (widget->objectName() == QLatin1String("SourceLibrary")) sourcesSidebar = true;
             }
-            check(workFilter && workList && workTable,
-                  "Home exposes sidebar work list, dropdown filter and detailed table");
-            check(!oldTabs, "Home no longer shows segmented media tabs");
+            check(workFilter && workList && workTable && homeTabs,
+                  "Home exposes sidebar work list, dropdown filter, media tabs and detailed table");
+            check(!sourcesSidebar, "Sources library is removed from the Home sidebar");
+            check(homeTabs && homeTabs->count() == 5
+                      && homeTabs->label(0) == QStringLiteral("All")
+                      && homeTabs->label(1) == QStringLiteral("Docs")
+                      && homeTabs->label(2) == QStringLiteral("Images")
+                      && homeTabs->label(3) == QStringLiteral("PDFs")
+                      && homeTabs->label(4) == QStringLiteral("Other"),
+                  "segmented tabs classify imported source media (Docs/Images/PDFs/Other)");
             if (workFilter && workList && workTable) {
                 check(workFilter->count() == 5
                           && workFilter->itemText(0) == QStringLiteral("All work")
@@ -652,6 +662,48 @@ int main(int argc, char **argv)
                       "Canvases filter narrows sidebar list and table to canvases");
                 workFilter->setCurrentIndex(0);
                 settle(20);
+                if (homeTabs) {
+                    DocumentStore *documents = window.findChild<DocumentStore *>();
+                    check(documents != nullptr, "MainWindow exposes document store for source tabs");
+                    if (documents) {
+                        const QString imagePath = sandbox.filePath(QStringLiteral("tab-image.png"));
+                        const QString textPath = sandbox.filePath(QStringLiteral("tab-doc.txt"));
+                        QImage image(32, 32, QImage::Format_RGB32);
+                        image.fill(QColor(90, 140, 190));
+                        image.save(imagePath);
+                        QFile text(textPath);
+                        text.open(QIODevice::WriteOnly);
+                        text.write("source tab text\n");
+                        text.close();
+                        documents->createFromFile(imagePath);
+                        documents->createFromFile(textPath);
+                        settle(40);
+                    }
+                    homeTabs->setCurrent(2); // Images
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    QStringList imageTags = tags();
+                    check(imageTags == QStringList{QStringLiteral("IMG")}
+                              && workTable->rowCount() == 1,
+                          "Images tab filters sidebar and table to imported image sources only");
+                    homeTabs->setCurrent(1); // Docs
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    QStringList docTags = tags();
+                    check(docTags == QStringList{QStringLiteral("TXT")}
+                              && workTable->rowCount() == 1,
+                          "Docs tab filters to imported text/document sources only");
+                    homeTabs->setCurrent(3); // PDFs (none in this fixture)
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    check(workList->count() == 0 && workTable->rowCount() == 0,
+                          "PDFs tab hides works without PDF sources");
+                    homeTabs->setCurrent(0);
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    check(workList->count() > 0 && workTable->rowCount() == workList->count(),
+                          "All media tab restores the complete work list");
+                }
             }
             window.close();
             settle(50);

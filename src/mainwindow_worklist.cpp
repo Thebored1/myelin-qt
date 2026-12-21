@@ -124,6 +124,47 @@ bool workMatchesFilter(int filter, const QString &kind, const QString &path = {}
     return false;
 }
 
+// Segmented main tabs classify *imported source media*:
+// 0 all, 1 docs, 2 images, 3 PDFs, 4 other.
+int mediaCategoryForPath(const QString &path)
+{
+    if (isImageDocument(path)) return 2;
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix == QLatin1String("pdf")) return 3;
+    if (suffix == QLatin1String("epub") || suffix == QLatin1String("html")
+        || suffix == QLatin1String("htm") || suffix == QLatin1String("txt")
+        || suffix == QLatin1String("md") || suffix == QLatin1String("markdown")
+        || suffix == QLatin1String("rtf") || suffix == QLatin1String("doc")
+        || suffix == QLatin1String("docx") || suffix == QLatin1String("odt")) {
+        return 1;
+    }
+    return 4;
+}
+
+bool noteHasMedia(const Note &note, int mediaTab)
+{
+    if (mediaTab == 0) return true;
+    for (const QString &path : note.documents) {
+        if (mediaCategoryForPath(path) == mediaTab) return true;
+    }
+    return false;
+}
+
+bool canvasHasMedia(const CanvasWork &canvas, int mediaTab)
+{
+    if (mediaTab == 0) return true;
+    for (const QString &path : canvas.sources) {
+        if (mediaCategoryForPath(path) == mediaTab) return true;
+    }
+    for (const CanvasObject &object : canvas.objects) {
+        if (object.kind == QLatin1String("source") && !object.sourcePath.isEmpty()
+            && mediaCategoryForPath(object.sourcePath) == mediaTab) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 void MainWindow::ensureFilterCache()
@@ -183,15 +224,18 @@ QString MainWindow::populateWorkList(bool selectCurrent)
     entries.reserve(m_store->notes().size() + m_documents->documents().size()
                     + m_canvases->canvases().size());
     const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
+    const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
     for (const Note &note : m_store->notes()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("note"))
+            || !noteHasMedia(note, mediaTab)) continue;
         if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
                         QStringLiteral("note"), note.modified, {}});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)
+            || (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab)) continue;
         if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
@@ -200,7 +244,8 @@ QString MainWindow::populateWorkList(bool selectCurrent)
                         document.modified, document.path});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))
+            || !canvasHasMedia(canvas, mediaTab)) continue;
         if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         entries.append({canvas.id, canvas.displayTitle(),
@@ -397,6 +442,7 @@ void MainWindow::rebuildRecent()
     // Built only while Home is shown (or about to be); rows are plain data.
     const QString filter = m_search->text().trimmed();
     const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
+    const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
     ensureFilterCache();
     QVector<NotesTable::Row> rows;
     rows.reserve(m_store->notes().size() + m_documents->documents().size()
@@ -405,7 +451,8 @@ void MainWindow::rebuildRecent()
     // A sidebar source narrows Home to the works that use those bytes.
     const bool bySource = !m_sourceFilterSha.isEmpty();
     for (const Note &note : m_store->notes()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("note"))
+            || !noteHasMedia(note, mediaTab)) continue;
         if (bySource && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
@@ -414,7 +461,8 @@ void MainWindow::rebuildRecent()
                      int(note.documents.size()), note.modified, false, false});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)
+            || (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab)) continue;
         if (bySource && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
@@ -422,7 +470,8 @@ void MainWindow::rebuildRecent()
                      document.modified, true, false});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))
+            || !canvasHasMedia(canvas, mediaTab)) continue;
         if (bySource && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         int sourceObjects = 0;
