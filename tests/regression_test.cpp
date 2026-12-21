@@ -609,15 +609,23 @@ int main(int argc, char **argv)
             auto *sidebarImport = window.findChild<QWidget *>(QStringLiteral("SidebarImportMedia"));
             NotesTable *workTable = nullptr;
             SegmentedTabs *homeTabs = nullptr;
+            SegmentedTabs *homeScope = nullptr;
             bool sourcesSidebar = false;
             for (QWidget *widget : window.findChildren<QWidget *>()) {
                 if (auto *table = dynamic_cast<NotesTable *>(widget)) workTable = table;
-                if (auto *tabs = dynamic_cast<SegmentedTabs *>(widget)) homeTabs = tabs;
+                if (widget->objectName() == QLatin1String("HomeMediaTabs"))
+                    homeTabs = dynamic_cast<SegmentedTabs *>(widget);
+                if (widget->objectName() == QLatin1String("HomeScope"))
+                    homeScope = dynamic_cast<SegmentedTabs *>(widget);
                 if (widget->objectName() == QLatin1String("SourceLibrary")) sourcesSidebar = true;
             }
-            check(workFilter && workList && workTable && homeTabs && sidebarImport
+            check(workFilter && workList && workTable && homeTabs && homeScope && sidebarImport
                       && sidebarImport->isVisible(),
                   "Home exposes sidebar work list, import action, media tabs and media table");
+            check(homeScope && homeScope->count() == 2
+                      && homeScope->label(0) == QStringLiteral("Works")
+                      && homeScope->label(1) == QStringLiteral("Workspace"),
+                  "Works/Workspace scope selector is present");
             check(!sourcesSidebar, "Sources library is removed from the Home sidebar");
             check(homeTabs && homeTabs->count() == 5
                       && homeTabs->label(0) == QStringLiteral("All")
@@ -685,6 +693,7 @@ int main(int argc, char **argv)
                     text.write("source tab text\n");
                     text.close();
                     documents->createFromFile(imagePath);
+                    documents->createFromFile(imagePath); // second individual copy
                     documents->createFromFile(textPath);
                     for (int attempt = 0; attempt < 100 && workTable->rowCount() != 2; ++attempt) {
                         settle(10);
@@ -719,7 +728,31 @@ int main(int argc, char **argv)
                 homeTabs->changed(homeTabs->current());
                 settle(20);
                 check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
-                      "All media tab restores every imported media row");
+                      "All media tab restores Works-mode grouped identity rows");
+                if (homeScope) {
+                    homeScope->setCurrent(1); // Workspace: individual items only
+                    homeScope->changed(homeScope->current());
+                    settle(20);
+                    check(workTable->rowCount() == 3,
+                          "Workspace mode lists every individual copied item (duplicate images separately)");
+                    homeTabs->setCurrent(2); // Images
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
+                          "Workspace Images shows individual image copies without touching sidebar");
+                    homeTabs->setCurrent(1); // Docs
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    check(workTable->rowCount() == 1,
+                          "Workspace Docs shows individual document items");
+                    homeScope->setCurrent(0); // back to Works
+                    homeScope->changed(homeScope->current());
+                    homeTabs->setCurrent(0);
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+                    check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
+                          "Works scope restores grouped Works rows");
+                }
             }
             window.close();
             settle(50);

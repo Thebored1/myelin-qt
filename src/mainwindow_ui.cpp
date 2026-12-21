@@ -953,9 +953,17 @@ void MainWindow::buildUi()
     auto *toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(16, 4, 16, 12);
     toolRow->setSpacing(8);
-    // Segmented media-source tabs (work types live in the sidebar dropdown).
+    // Scope selector: Works (grouped media with their work associations) vs
+    // Workspace (individual copied items only). Followed by media-source tabs.
+    m_homeScope = new SegmentedTabs({tr("Works"), tr("Workspace")}, homeMain);
+    m_homeScope->setObjectName(QStringLiteral("HomeScope"));
+    m_homeScope->setAccessibleName(tr("Works or Workspace view"));
+    toolRow->addWidget(m_homeScope);
+    toolRow->addSpacing(10);
     m_homeTabs = new SegmentedTabs({tr("All"), tr("Docs"), tr("Images"),
                                     tr("PDFs"), tr("Other")}, homeMain);
+    m_homeTabs->setObjectName(QStringLiteral("HomeMediaTabs"));
+    m_homeTabs->setAccessibleName(tr("Imported media type"));
     toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
@@ -988,6 +996,7 @@ void MainWindow::buildUi()
     m_homeSidebar = sidebar;
     home->installEventFilter(this);
     m_notesTable->activated = [this](const QString &id) {
+        if (id.startsWith(QStringLiteral("workspace:"))) return; // raw item, no work association
         if (id.startsWith(QStringLiteral("media:"))) {
             const QByteArray sha = QByteArray::fromHex(id.mid(6).toLatin1());
             for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
@@ -1019,6 +1028,10 @@ void MainWindow::buildUi()
             [this](int) { populateWorkList(true); });
     // Main media tabs filter only Home's table/search content, never the sidebar.
     m_homeTabs->changed = [this](int) {
+        updateHomeCrumb();
+        rebuildRecent();
+    };
+    m_homeScope->changed = [this](int) {
         updateHomeCrumb();
         rebuildRecent();
     };

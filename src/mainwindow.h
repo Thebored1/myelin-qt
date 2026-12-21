@@ -263,6 +263,7 @@ private:
     std::shared_ptr<std::atomic<bool>> m_libraryCancel; // the latest build's cancel flag
     class NavItem *m_navHome = nullptr;
     class QComboBox *m_workFilter = nullptr;
+    class SegmentedTabs *m_homeScope = nullptr;
     class SegmentedTabs *m_homeTabs = nullptr;
     class NotesTable *m_notesTable = nullptr;
     QLabel *m_crumb = nullptr;

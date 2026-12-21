@@ -444,35 +444,63 @@ void MainWindow::rebuildRecent()
     // the search query. The sidebar Work list stays independent.
     const QString filter = m_search->text().trimmed();
     const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
+    const bool workspaceMode = m_homeScope && m_homeScope->current() == 1;
     QVector<NotesTable::Row> rows;
-    rows.reserve(m_libraryEntries.size());
-    for (const SourceLibrary::Entry &entry : m_libraryEntries) {
-        if (mediaTab != 0 && mediaCategoryForSuffix(entry.suffix) != mediaTab) continue;
-        const QStringList usedBy = entry.workTitles;
-        if (!filter.isEmpty()) {
-            bool matches = entry.name.contains(filter, Qt::CaseInsensitive)
-                || entry.paths.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive)
-                || entry.workTitles.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive);
-            if (!matches) continue;
+    if (!workspaceMode) {
+        rows.reserve(m_libraryEntries.size());
+        for (const SourceLibrary::Entry &entry : m_libraryEntries) {
+            if (mediaTab != 0 && mediaCategoryForSuffix(entry.suffix) != mediaTab) continue;
+            const QStringList usedBy = entry.workTitles;
+            if (!filter.isEmpty()) {
+                bool matches = entry.name.contains(filter, Qt::CaseInsensitive)
+                    || entry.paths.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive)
+                    || entry.workTitles.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive);
+                if (!matches) continue;
+            }
+            QStringList shown;
+            for (int i = 0; i < usedBy.size() && i < 3; ++i) shown.append(usedBy.at(i));
+            QString preview = shown.isEmpty() ? tr("Copied workspace media")
+                                              : tr("Used by %1").arg(shown.join(QStringLiteral(" · ")));
+            if (usedBy.size() > shown.size()) {
+                preview += tr(" · +%1 more").arg(usedBy.size() - shown.size());
+            }
+            const QString primaryPath = entry.paths.value(0);
+            const QString tag = workKindTag(QStringLiteral("document"), primaryPath);
+            const QString thumbnail = mediaCategoryForSuffix(entry.suffix) == 2
+                ? primaryPath : QString();
+            rows.append({QStringLiteral("media:")
+                             + QString::fromLatin1(entry.sha.toHex()),
+                         entry.name,
+                         preview,
+                         int(entry.workIds.size()),
+                         entry.modified.isValid() ? entry.modified : QDateTime::currentDateTime(),
+                         false, false, tag, thumbnail});
         }
-        QStringList shown;
-        for (int i = 0; i < usedBy.size() && i < 3; ++i) shown.append(usedBy.at(i));
-        QString preview = shown.isEmpty() ? tr("Copied workspace media")
-                                          : tr("Used by %1").arg(shown.join(QStringLiteral(" · ")));
-        if (usedBy.size() > shown.size()) {
-            preview += tr(" · +%1 more").arg(usedBy.size() - shown.size());
+    } else {
+        // Workspace view: every private copy is an individual item; no work
+        // grouping, no work association preview, no synthetic relationships.
+        for (const SourceLibrary::Entry &entry : m_libraryEntries) {
+            for (const QString &path : entry.paths) {
+                const QFileInfo info(path);
+                const QString suffix = info.suffix().toLower();
+                const int category = mediaCategoryForSuffix(suffix);
+                if (mediaTab != 0 && category != mediaTab) continue;
+                if (!filter.isEmpty()
+                    && !info.fileName().contains(filter, Qt::CaseInsensitive)
+                    && !path.contains(filter, Qt::CaseInsensitive)) {
+                    continue;
+                }
+                rows.append({QStringLiteral("workspace:") + path,
+                             info.fileName(),
+                             QString(),
+                             0,
+                             info.lastModified().isValid() ? info.lastModified()
+                                                           : entry.modified,
+                             false, false,
+                             workKindTag(QStringLiteral("document"), path),
+                             category == 2 ? path : QString()});
+            }
         }
-        const QString primaryPath = entry.paths.value(0);
-        const QString tag = workKindTag(QStringLiteral("document"), primaryPath);
-        const QString thumbnail = mediaCategoryForSuffix(entry.suffix) == 2
-            ? primaryPath : QString();
-        rows.append({QStringLiteral("media:")
-                         + QString::fromLatin1(entry.sha.toHex()),
-                     entry.name,
-                     preview,
-                     int(entry.workIds.size()),
-                     entry.modified.isValid() ? entry.modified : QDateTime::currentDateTime(),
-                     false, false, tag, thumbnail});
     }
     std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
         if (a.modified != b.modified) return a.modified > b.modified;

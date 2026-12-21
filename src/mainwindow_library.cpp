@@ -126,8 +126,15 @@ void MainWindow::updateHomeCrumb()
         return;
     }
     const int mediaIndex = m_homeTabs ? qBound(0, m_homeTabs->current(), 4) : 0;
+    const bool workspace = m_homeScope && m_homeScope->current() == 1;
     static const char *mediaNames[] = {"All media", "Docs", "Images", "PDFs", "Other"};
-    m_crumb->setText(tr(mediaNames[mediaIndex]));
+    if (!workspace) {
+        m_crumb->setText(tr(mediaNames[mediaIndex]));
+    } else if (mediaIndex == 0) {
+        m_crumb->setText(tr("Workspace"));
+    } else {
+        m_crumb->setText(tr("Workspace · %1").arg(tr(mediaNames[mediaIndex])));
+    }
     m_sourceFilterClear->hide();
 }
 
