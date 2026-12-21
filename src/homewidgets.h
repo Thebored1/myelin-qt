@@ -1,7 +1,10 @@
 #pragma once
 
 #include <QAbstractScrollArea>
+#include <QHash>
+#include <QImage>
 #include <QListWidget>
+#include <QSet>
 #include <QPushButton>
 #include <QStyledItemDelegate>
 #include <QDateTime>
@@ -153,6 +156,7 @@ public:
         bool document = false;
         bool canvas = false;
         QString kindTag; // explicit media tag (PDF/IMG/EPUB/…) for media rows
+        QString thumbnail; // local image path for inline media preview
     };
     explicit NotesTable(QWidget *parent);
     void setRows(const QVector<Row> &rows);
@@ -188,13 +192,19 @@ private:
 
     static constexpr int kHeader = 36;
     static constexpr int kRow = 44;
+    static constexpr int kMediaRow = 104;
     Columns columns(int width) const;
+    void recalcRowTops();
+    void requestThumbnail(const QString &path);
     int rowAt(const QPoint &viewportPoint) const;
     int headerAt(const QPoint &viewportPoint) const;
     void applySort();
     void sortBy(SortColumn column);
     void updateScroll();
     QVector<Row> m_rows;
+    QVector<int> m_rowTops;
+    QHash<QString, QImage> m_thumbnails;
+    QSet<QString> m_thumbPending;
     QString m_currentId;
     SortColumn m_sortColumn = ModifiedColumn;
     bool m_sortAscending = false;

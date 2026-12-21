@@ -17,8 +17,10 @@ Notes are one kind of work, not the only one.
 - Home's segmented tabs filter the workspace **media library**: every copied source across
   standalone documents, notes and canvases, grouped by SHA-256 identity. Tabs are **All**,
   **Docs**, **Images**, **PDFs**, **Other**; rows show media type, used-by works and modified
-  time. Images copied by notes/canvases also appear under Images, and clicking a media row
-  opens it in the source viewer.
+  time. Image rows show an inline cached thumbnail preview in the list (decoded off the GUI
+  thread, are.na-style list cards); images copied by notes/canvases also appear under
+  Images. Clicking an image stays in the main window and opens its containing work or
+  standalone image document instead of opening a modal/new window.
 - Search across note titles and content, and across every attached or standalone source, including OCR text from scanned PDFs and images
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)

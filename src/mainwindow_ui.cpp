@@ -992,6 +992,20 @@ void MainWindow::buildUi()
             const QByteArray sha = QByteArray::fromHex(id.mid(6).toLatin1());
             for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
                 if (entry.sha != sha || entry.paths.isEmpty()) continue;
+                const QString suffix = entry.suffix.toLower();
+                const bool image = suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+                    || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+                    || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif")
+                    || suffix == QLatin1String("tif") || suffix == QLatin1String("tiff");
+                if (image) {
+                    // Image media stays in the app: open its containing Work
+                    // (or standalone image document) instead of a modal window.
+                    if (!entry.workIds.isEmpty()) {
+                        openWork(entry.workIds.first());
+                        showNoteScreen();
+                    }
+                    return;
+                }
                 showSourceExcursion(entry.paths.first(), 0, QRectF());
                 return;
             }

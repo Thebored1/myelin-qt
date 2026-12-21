@@ -464,13 +464,15 @@ void MainWindow::rebuildRecent()
         }
         const QString primaryPath = entry.paths.value(0);
         const QString tag = workKindTag(QStringLiteral("document"), primaryPath);
+        const QString thumbnail = mediaCategoryForSuffix(entry.suffix) == 2
+            ? primaryPath : QString();
         rows.append({QStringLiteral("media:")
                          + QString::fromLatin1(entry.sha.toHex()),
                      entry.name,
                      preview,
                      int(entry.workIds.size()),
                      entry.modified.isValid() ? entry.modified : QDateTime::currentDateTime(),
-                     false, false, tag});
+                     false, false, tag, thumbnail});
     }
     std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
         if (a.modified != b.modified) return a.modified > b.modified;
