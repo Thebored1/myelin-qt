@@ -986,15 +986,14 @@ void MainWindow::buildUi()
         openWork(id);
         showNoteScreen();
     };
-    const auto applyHomeFilter = [this] {
-        m_filterCacheValid = false;
-        populateWorkList(true);
+    // Sidebar work list is independent: its dropdown only filters the sidebar.
+    connect(m_workFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { populateWorkList(true); });
+    // Main media tabs filter only Home's table/search content, never the sidebar.
+    m_homeTabs->changed = [this](int) {
         updateHomeCrumb();
         rebuildRecent();
     };
-    connect(m_workFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            [applyHomeFilter](int) { applyHomeFilter(); });
-    m_homeTabs->changed = [applyHomeFilter](int) { applyHomeFilter(); };
 
     // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);

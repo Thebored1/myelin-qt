@@ -208,8 +208,6 @@ QString MainWindow::populateWorkList(bool selectCurrent)
 {
     const QString preferredId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
         : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
-    const QString filter = m_search->text().trimmed();
-    ensureFilterCache();
 
     struct Entry
     {
@@ -223,31 +221,23 @@ QString MainWindow::populateWorkList(bool selectCurrent)
     QVector<Entry> entries;
     entries.reserve(m_store->notes().size() + m_documents->documents().size()
                     + m_canvases->canvases().size());
+    // The sidebar list is independent of Home's search and media tabs; only
+    // its own work-kind dropdown filters it.
     const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
-    const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
     for (const Note &note : m_store->notes()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("note"))
-            || !noteHasMedia(note, mediaTab)) continue;
-        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(note.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
         entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
                         QStringLiteral("note"), note.modified, {}});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)
-            || (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab)) continue;
-        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(document.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
         const QString name = QFileInfo(document.path).fileName();
         entries.append({document.id, document.displayTitle(),
                         tr("Document · %1").arg(name), QStringLiteral("document"),
                         document.modified, document.path});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))
-            || !canvasHasMedia(canvas, mediaTab)) continue;
-        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(canvas.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
         entries.append({canvas.id, canvas.displayTitle(),
                         tr("Canvas · %1 objects · %2 views").arg(canvas.objects.size())
                             .arg(canvas.views.size()),
@@ -291,13 +281,13 @@ void MainWindow::refreshList()
 {
     flushPendingSave();
     m_filterCacheValid = false;
-    openWork(populateWorkList(false));
+    populateWorkList(true);
     updateEditorState();
 }
 
 void MainWindow::applyWorkFilter()
 {
-    populateWorkList(true);
+    // Home search filters only Home's table/media results, never the sidebar.
     if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
 }
 
@@ -441,7 +431,6 @@ void MainWindow::rebuildRecent()
     // Home's table: filtered by the sidebar dropdown/search, newest first.
     // Built only while Home is shown (or about to be); rows are plain data.
     const QString filter = m_search->text().trimmed();
-    const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
     const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
     ensureFilterCache();
     QVector<NotesTable::Row> rows;
@@ -451,8 +440,7 @@ void MainWindow::rebuildRecent()
     // A sidebar source narrows Home to the works that use those bytes.
     const bool bySource = !m_sourceFilterSha.isEmpty();
     for (const Note &note : m_store->notes()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("note"))
-            || !noteHasMedia(note, mediaTab)) continue;
+        if (mediaTab != 0) continue; // media tabs list standalone imported documents only
         if (bySource && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
@@ -461,8 +449,7 @@ void MainWindow::rebuildRecent()
                      int(note.documents.size()), note.modified, false, false});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)
-            || (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab)) continue;
+        if (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab) continue;
         if (bySource && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
@@ -470,8 +457,7 @@ void MainWindow::rebuildRecent()
                      document.modified, true, false});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))
-            || !canvasHasMedia(canvas, mediaTab)) continue;
+        if (mediaTab != 0) continue; // canvases with images are not image media
         if (bySource && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         int sourceObjects = 0;

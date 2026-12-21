@@ -141,17 +141,9 @@ void MainWindow::updateHomeCrumb()
         m_sourceFilterClear->show();
         return;
     }
-    static const char *names[] = {"All work", "Notes", "Documents", "Images", "Canvases"};
-    const int index = m_workFilter ? qBound(0, m_workFilter->currentIndex(), 4) : 0;
     const int mediaIndex = m_homeTabs ? qBound(0, m_homeTabs->current(), 4) : 0;
-    static const char *mediaNames[] = {"All", "Docs", "Images", "PDFs", "Other"};
-    if (mediaIndex == 0) {
-        m_crumb->setText(tr(names[index]));
-    } else if (index == 0) {
-        m_crumb->setText(tr(mediaNames[mediaIndex]));
-    } else {
-        m_crumb->setText(tr("%1 · %2").arg(tr(names[index]), tr(mediaNames[mediaIndex])));
-    }
+    static const char *mediaNames[] = {"All work", "Docs", "Images", "PDFs", "Other"};
+    m_crumb->setText(tr(mediaNames[mediaIndex]));
     m_sourceFilterClear->hide();
 }
 

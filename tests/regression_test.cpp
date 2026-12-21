@@ -598,9 +598,9 @@ int main(int argc, char **argv)
                 }
             }
 
-            // Home: work list lives in the sidebar with a media-type dropdown;
-            // the old segmented media tabs are gone and the main table follows
-            // the same filter.
+            // Home: work list lives in the sidebar with its own work-kind
+            // dropdown; Home's segmented tabs filter imported standalone media
+            // (Docs/Images/PDFs/Other) without touching the sidebar list.
             window.showHome();
             settle(30);
             auto *workFilter = window.findChild<QComboBox *>(QStringLiteral("WorkFilter"));
@@ -645,21 +645,22 @@ int main(int argc, char **argv)
                 check(tags().contains(QStringLiteral("NOTE"))
                           && tags().contains(QStringLiteral("CANVAS")),
                       "All work list shows Note and Canvas media tags");
+                const int allRows = workTable->rowCount();
                 workFilter->setCurrentIndex(1);
                 settle(20);
                 QStringList noteTags = tags();
                 check(!noteTags.isEmpty() && std::all_of(noteTags.cbegin(), noteTags.cend(),
                                                         [](const QString &t) { return t == QStringLiteral("NOTE"); })
-                          && workTable->rowCount() == noteTags.size(),
-                      "Notes filter narrows sidebar list and table to notes");
+                          && workTable->rowCount() == allRows,
+                      "Notes dropdown filters the sidebar only, independent of Home table");
                 workFilter->setCurrentIndex(4);
                 settle(20);
                 QStringList canvasTags = tags();
                 check(!canvasTags.isEmpty()
                           && std::all_of(canvasTags.cbegin(), canvasTags.cend(),
                                          [](const QString &t) { return t == QStringLiteral("CANVAS"); })
-                          && workTable->rowCount() == canvasTags.size(),
-                      "Canvases filter narrows sidebar list and table to canvases");
+                          && workTable->rowCount() == allRows,
+                      "Canvases dropdown filters the sidebar only, independent of Home table");
                 workFilter->setCurrentIndex(0);
                 settle(20);
                 if (homeTabs) {
@@ -679,30 +680,33 @@ int main(int argc, char **argv)
                         documents->createFromFile(textPath);
                         settle(40);
                     }
+                    const int sidebarAll = workList->count();
                     homeTabs->setCurrent(2); // Images
                     homeTabs->changed(homeTabs->current());
                     settle(20);
-                    QStringList imageTags = tags();
-                    check(imageTags == QStringList{QStringLiteral("IMG")}
-                              && workTable->rowCount() == 1,
-                          "Images tab filters sidebar and table to imported image sources only");
+                    const QStringList sidebarDuringImages = tags();
+                    check(workTable->rowCount() == 1
+                              && sidebarDuringImages.contains(QStringLiteral("IMG"))
+                              && sidebarDuringImages.contains(QStringLiteral("NOTE"))
+                              && sidebarDuringImages.contains(QStringLiteral("CANVAS"))
+                              && workList->count() == sidebarAll,
+                          "Images tab lists only standalone images; sidebar stays independent with all work");
                     homeTabs->setCurrent(1); // Docs
                     homeTabs->changed(homeTabs->current());
                     settle(20);
-                    QStringList docTags = tags();
-                    check(docTags == QStringList{QStringLiteral("TXT")}
-                              && workTable->rowCount() == 1,
-                          "Docs tab filters to imported text/document sources only");
+                    check(workTable->rowCount() == 1 && workList->count() == sidebarAll
+                              && tags().contains(QStringLiteral("NOTE")),
+                          "Docs tab lists only text/document media; sidebar stays unchanged");
                     homeTabs->setCurrent(3); // PDFs (none in this fixture)
                     homeTabs->changed(homeTabs->current());
                     settle(20);
-                    check(workList->count() == 0 && workTable->rowCount() == 0,
-                          "PDFs tab hides works without PDF sources");
+                    check(workList->count() == sidebarAll && workTable->rowCount() == 0,
+                          "PDFs tab hides non-PDF works without filtering the sidebar");
                     homeTabs->setCurrent(0);
                     homeTabs->changed(homeTabs->current());
                     settle(20);
                     check(workList->count() > 0 && workTable->rowCount() == workList->count(),
-                          "All media tab restores the complete work list");
+                          "All media tab restores the complete work table");
                 }
             }
             window.close();
