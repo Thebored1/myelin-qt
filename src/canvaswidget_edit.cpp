@@ -330,6 +330,18 @@ bool CanvasWidget::addSourceObject(const QString &path, const SourceInfo &info,
     return true;
 }
 
+void CanvasWidget::clearCanvasBoard()
+{
+    const int index = canvasBoardIndex();
+    if (index < 0 || m_canvas.objects.at(index).strokes.isEmpty()) return;
+    pushUndoSnapshot(QStringLiteral("Clear canvas ink"));
+    m_canvas.objects[index].strokes.clear();
+    clearVisualCache(m_canvas.objects.at(index).id);
+    if (m_selectionIds.contains(m_canvas.objects.at(index).id)) emit selectionChanged();
+    emit edited();
+    update();
+}
+
 void CanvasWidget::removeSelectedObject()
 {
     const QVector<int> selected = selectionIndices();
@@ -395,6 +407,11 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
     next.id = id;
     next.w = qMax<qreal>(40, next.w);
     next.h = qMax<qreal>(30, next.h);
+    if (next.canvasBoard) {
+        next.x = 0;
+        next.y = 0;
+        next.w = CanvasWork::kWidth;
+    }
     clampObjectToSheet(next);
     next.opacity = qBound<qreal>(0.0, next.opacity, 1.0);
     m_canvas.objects[index] = next;

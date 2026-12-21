@@ -309,8 +309,10 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
     // zooming out. Route scrolling interpolates zoom every frame, so keying
     // the cache on the exact live scale would repaint every stroke each frame.
     const qreal requiredScale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
+    const qreal desiredScale = qMax<qreal>(0.75, std::ceil(requiredScale * 2.0) / 2.0);
+    const qreal dimensionCap = 2048.0 / qMax<qreal>(1.0, qMax(object.w, object.h));
     const qreal renderScale = qMin<qreal>(4.0,
-        qMax<qreal>(0.75, std::ceil(requiredScale * 2.0) / 2.0));
+        qMin(desiredScale, qMax<qreal>(0.1, dimensionCap)));
     int pointCount = 0;
     for (const CanvasStroke &stroke : object.strokes) pointCount += int(stroke.points.size());
     const CanvasStroke &first = object.strokes.first();
@@ -520,6 +522,29 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
     painter.restore();
 }
 
+void CanvasWidget::paintBrushCursor(QPainter &painter)
+{
+    if (m_mode != Mode::Edit || m_tool == Tool::Select || !m_hoverInside) return;
+    const qreal s = currentScale();
+    qreal radius = m_brushWidth * 0.5 * s;
+    if (m_tool == Tool::Erase) radius = qMax<qreal>(8.0, m_brushWidth * 1.8) * s;
+    radius = qMax<qreal>(2.0, radius);
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    if (m_tool == Tool::Draw) {
+        QColor fill = m_brushColor;
+        fill.setAlphaF(qBound<qreal>(0.0, m_brushOpacity * 0.22, 0.5));
+        painter.setBrush(fill);
+    } else {
+        painter.setBrush(Qt::NoBrush);
+    }
+    painter.setPen(QPen(QColor(0, 0, 0, 170), 3.0));
+    painter.drawEllipse(m_hoverView, radius, radius);
+    painter.setPen(QPen(m_tool == Tool::Erase ? Theme::Warning : Theme::Text, 1.3));
+    painter.drawEllipse(m_hoverView, radius, radius);
+    painter.restore();
+}
+
 void CanvasWidget::paintLinks(QPainter &painter)
 {
     QString activeId;
@@ -615,6 +640,7 @@ void CanvasWidget::paintSelection(QPainter &painter)
     painter.setPen(QPen(Theme::AccentInk, 1.5));
     painter.setBrush(Qt::NoBrush);
     for (int index : selected) {
+        if (m_canvas.objects.at(index).canvasBoard) continue;
         const QRectF bounds = objectBounds(index);
         const QPointF tl = worldToViewport(bounds.topLeft());
         const QPointF br = worldToViewport(bounds.bottomRight());
@@ -622,7 +648,8 @@ void CanvasWidget::paintSelection(QPainter &painter)
         painter.drawRect(viewRect.adjusted(-1, -1, 1, 1));
     }
     const int primary = primaryIndex();
-    if (m_mode == Mode::Edit && selected.size() == 1 && primary >= 0) {
+    if (m_mode == Mode::Edit && selected.size() == 1 && primary >= 0
+        && !m_canvas.objects.at(primary).canvasBoard) {
         const QRectF bounds = objectBounds(primary);
         const QPointF br = worldToViewport(bounds.bottomRight());
         painter.setPen(QPen(Theme::Canvas, 1.5));
@@ -638,8 +665,8 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
     if (m_mode != Mode::Read) {
         if (m_tool != Tool::Select) {
             const QString hint = m_tool == Tool::Draw
-                ? tr("Brush · drag to draw strokes · Esc finishes")
-                : tr("Eraser · drag over strokes · Esc finishes");
+                ? tr("Draw on the canvas · Shift constrains straight · Esc finishes")
+                : tr("Eraser · drag over ink · Esc finishes");
             QFont font(Theme::InterfaceMonoFamily);
             font.setPixelSize(11);
             painter.save();
@@ -781,6 +808,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     painter.restore();
 
     if (m_tool == Tool::Draw && m_drag == Drag::DrawStroke) paintDraftStroke(painter);
+    paintBrushCursor(painter);
     paintLinks(painter);
     paintSelection(painter);
     paintRouteHud(painter);

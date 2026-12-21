@@ -45,6 +45,8 @@ class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QSplitter;
+class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QTimer;
 class QThreadPool;
@@ -209,6 +211,7 @@ private:
     QHash<QString, class QPushButton *> m_formatButtons;
     SearchIndex *m_index = nullptr;
     OcrIndex *m_ocr = nullptr;
+    class FormulaIndex *m_formulas = nullptr;
     ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
     class QStackedWidget *m_screens = nullptr;
@@ -234,6 +237,10 @@ private:
     QPushButton *m_canvasBrushButton = nullptr;
     QPushButton *m_canvasEraserButton = nullptr;
     QDoubleSpinBox *m_canvasBrushWidth = nullptr;
+    class QComboBox *m_canvasBrushStyle = nullptr;
+    class QCheckBox *m_canvasPressureBox = nullptr;
+    QDoubleSpinBox *m_canvasPressureMin = nullptr;
+    QDoubleSpinBox *m_canvasSmoothing = nullptr;
     class QStackedWidget *m_canvasSidebarStack = nullptr;
     QWidget *m_canvasViewsHint = nullptr;
     QVector<QWidget *> m_canvasEditChrome; // shown only while composing

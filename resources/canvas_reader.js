@@ -217,11 +217,40 @@
     focusedLinkId = '';
     selectedObjectId = null;
   }
+  function drawingAtWorld(o, wx, wy) {
+    const b = objectBox(o);
+    const strokes = Array.isArray(o.strokes) ? o.strokes : [];
+    const tolerance = 8 / Math.max(0.01, scale());
+    for (const stroke of strokes) {
+      const pts = Array.isArray(stroke.points) ? stroke.points : [];
+      if (!pts.length) continue;
+      const limit = tolerance + Math.max(0.5, stroke.width || 4) * 0.75;
+      const limit2 = limit * limit;
+      const world = p => [b.x + (p[0] || 0) * b.w, b.y + (p[1] || 0) * b.h];
+      if (pts.length === 1) {
+        const q = world(pts[0]);
+        const dx = wx - q[0], dy = wy - q[1];
+        if (dx * dx + dy * dy <= limit2) return true;
+      } else {
+        for (let i = 1; i < pts.length; i++) {
+          const a = world(pts[i - 1]), c = world(pts[i]);
+          const abx = c[0] - a[0], aby = c[1] - a[1];
+          const len2 = abx * abx + aby * aby;
+          let t = len2 > 1e-9 ? ((wx - a[0]) * abx + (wy - a[1]) * aby) / len2 : 0;
+          t = Math.max(0, Math.min(1, t));
+          const dx = wx - (a[0] + abx * t), dy = wy - (a[1] + aby * t);
+          if (dx * dx + dy * dy <= limit2) return true;
+        }
+      }
+    }
+    return false;
+  }
   function objectAtWorld(wx, wy) {
     const objects = work.objects || [];
     for (let i = objects.length - 1; i >= 0; i--) {
       const o = objects[i];
       if (o.kind === 'connector') continue;
+      if (o.kind === 'drawing') { if (drawingAtWorld(o, wx, wy)) return o; continue; }
       const b = objectBox(o);
       if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) return o;
     }
@@ -696,6 +725,8 @@
     for (const id of outlineIds) {
       const b = boxes[id];
       if (!b) continue;
+      const outlined = (scene.objects || []).find(o => o.id === id);
+      if (outlined && outlined.canvas_board) continue;
       context.strokeStyle = '#93a9d2'; context.lineWidth = 1.5 / Math.max(0.01, s);
       context.strokeRect(b.x - 2 / s, b.y - 2 / s, b.w + 4 / s, b.h + 4 / s);
     }
@@ -1352,7 +1383,7 @@
       else if (o.kind === 'source') { title = `Live source · ${(sources[o.source_path] || {}).name || o.source_path}`; detail = `page ${(o.page || 0) + 1}` + (o.source_rect ? ` · region ${o.source_rect.join(', ')}` : ' · whole source') + (o.mask && o.mask !== 'none' ? ' · mask ' + o.mask : '') + (o.grayscale ? ' · grayscale' : ''); }
       else if (o.kind === 'visual') { title = `Structured visual · ${o.visual_kind}`; detail = `data: ${Object.keys(o.data || {}).join(', ')} · recipe: ${Object.keys(o.recipe || {}).join(', ')}`; }
       else if (o.kind === 'shape') { title = `Vector shape · ${o.shape}`; detail += o.stroke_width ? ` · stroke ${o.stroke_width}` : ''; }
-      else if (o.kind === 'drawing') { title = `Native drawing · ${(o.strokes || []).length} strokes`; }
+      else if (o.kind === 'drawing') { title = (o.canvas_board ? 'Canvas ink board · ' : 'Native drawing · ') + `${(o.strokes || []).length} strokes`; }
       else if (o.kind === 'connector') { title = 'Connector'; detail = o.from_id ? `${o.from_id} → ${o.to_id}` : 'free points'; }
       button.textContent = title;
       const small = document.createElement('small');

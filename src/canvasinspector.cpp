@@ -181,7 +181,9 @@ void CanvasInspector::refresh()
                                     : object.isTextLike() ? tr("Text object")
                                     : object.kind == QLatin1String("visual") ? tr("Structured visual")
                                     : object.kind == QLatin1String("connector") ? tr("Connector")
-                                    : object.kind == QLatin1String("drawing") ? tr("Native drawing")
+                                    : object.kind == QLatin1String("drawing")
+                                          ? (object.canvasBoard ? tr("Canvas ink board")
+                                                                : tr("Native drawing"))
                                     : tr("Shape"),
                                 m_content);
     typeLabel->setObjectName(QStringLiteral("Section"));
@@ -311,7 +313,9 @@ void CanvasInspector::refresh()
     } else if (object.kind == QLatin1String("drawing")) {
         auto *strokesLabel = new QLabel(
             object.strokes.isEmpty() ? tr("No strokes yet")
-                                     : tr("%1 native brush stroke(s)").arg(object.strokes.size()),
+                : object.canvasBoard
+                    ? tr("Whole-canvas board · %1 brush stroke(s)").arg(object.strokes.size())
+                    : tr("%1 native brush stroke(s)").arg(object.strokes.size()),
             m_content);
         strokesLabel->setWordWrap(true);
         const CanvasStroke first = object.strokes.value(0);

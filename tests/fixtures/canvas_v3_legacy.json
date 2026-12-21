@@ -1,0 +1,30 @@
+{
+  "schema_version": 3,
+  "id": "canvas-v3-legacy",
+  "title": "Legacy v3 fixture",
+  "created": "2026-01-01T00:00:00.000",
+  "modified": "2026-01-01T00:00:00.000",
+  "objects": [
+    {
+      "id": "legacy-v3-drawing",
+      "kind": "drawing",
+      "x": 20,
+      "y": 20,
+      "w": 240,
+      "h": 160,
+      "strokes": [
+        {
+          "id": "legacy-stroke",
+          "points": [[0.1, 0.2], [0.8, 0.6]],
+          "color": "#b4c2dc",
+          "width": 4
+        }
+      ]
+    }
+  ],
+  "groups": [],
+  "views": [],
+  "links": [],
+  "sources": [],
+  "source_hashes": {}
+}

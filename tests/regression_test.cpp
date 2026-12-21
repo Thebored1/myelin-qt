@@ -568,12 +568,19 @@ int main(int argc, char **argv)
                     QTest::mouseRelease(canvas, Qt::LeftButton, {}, to);
                     settle(20);
                     bool foundDrawing = false;
+                    QString boardId;
                     for (const CanvasObject &object : canvas->canvas().objects) {
                         if (object.kind == QLatin1String("drawing")
-                            && !object.strokes.isEmpty()) foundDrawing = true;
+                            && !object.strokes.isEmpty()) {
+                            foundDrawing = true;
+                            if (object.canvasBoard) boardId = object.id;
+                        }
                     }
-                    check(foundDrawing, "Draw drag creates a native drawing object with strokes");
-                    if (inspector) {
+                    check(foundDrawing && !boardId.isEmpty() && !canvas->hasSelection(),
+                          "Draw drag paints the whole-canvas ink board without making a box");
+                    if (inspector && !boardId.isEmpty()) {
+                        canvas->selectObjects({boardId});
+                        settle(10);
                         bool clearButton = false;
                         for (QPushButton *b : inspector->findChildren<QPushButton *>()) {
                             if (b->text().contains(QStringLiteral("Clear strokes"))) clearButton = true;
@@ -836,8 +843,9 @@ int main(int argc, char **argv)
             QTest::mouseRelease(&widget, Qt::LeftButton, {}, b.toPoint());
             widget.flushHistory();
             live = widget.canvas();
-            check(!live.objects.isEmpty() && !live.objects.first().strokes.isEmpty(),
-                  "drawing stroke recorded through canvas history");
+            check(!live.objects.isEmpty() && live.objects.first().canvasBoard
+                      && !live.objects.first().strokes.isEmpty(),
+                  "whole-canvas drawing board recorded through canvas history");
         }
         {
             HistoryStore store(historyPath);
@@ -1101,8 +1109,9 @@ int main(int argc, char **argv)
         check(!shot.isNull(), "composition canvas paints");
     }
 
-    // Native illustration: brush/eraser create and edit structured strokes,
-    // pressure samples and normalized geometry survive undo/redo and clearing.
+    // Native illustration: the whole canvas is the drawing board (no box),
+    // with native drawing panels still available when selected; pressure,
+    // smoothing, brush styles, straight-line constraint, undo/eraser/clear.
     {
         CanvasWidget widget;
         widget.resize(1080, 700);
@@ -1115,22 +1124,25 @@ int main(int argc, char **argv)
         auto point = [&widget](const QPointF &world) {
             return widget.worldToViewport(world);
         };
-        auto pressAt = [&widget, &point](const QPointF &world) {
+        auto pressAt = [&widget, &point](const QPointF &world,
+                                         Qt::KeyboardModifiers mods = Qt::NoModifier) {
             const QPointF local = point(world);
             QMouseEvent event(QEvent::MouseButtonPress, local, widget.mapToGlobal(local),
-                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                              Qt::LeftButton, Qt::LeftButton, mods);
             QApplication::sendEvent(&widget, &event);
         };
-        auto moveAt = [&widget, &point](const QPointF &world) {
+        auto moveAt = [&widget, &point](const QPointF &world,
+                                        Qt::KeyboardModifiers mods = Qt::NoModifier) {
             const QPointF local = point(world);
             QMouseEvent event(QEvent::MouseMove, local, widget.mapToGlobal(local),
-                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                              Qt::LeftButton, Qt::LeftButton, mods);
             QApplication::sendEvent(&widget, &event);
         };
-        auto releaseAt = [&widget, &point](const QPointF &world) {
+        auto releaseAt = [&widget, &point](const QPointF &world,
+                                           Qt::KeyboardModifiers mods = Qt::NoModifier) {
             const QPointF local = point(world);
             QMouseEvent event(QEvent::MouseButtonRelease, local, widget.mapToGlobal(local),
-                              Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                              Qt::LeftButton, Qt::NoButton, mods);
             QApplication::sendEvent(&widget, &event);
         };
         auto drag = [&](const QPointF &from, const QPointF &via, const QPointF &to) {
@@ -1141,9 +1153,14 @@ int main(int argc, char **argv)
         drag(QPointF(150, 150), QPointF(250, 200), QPointF(320, 160));
         check(widget.canvas().objects.size() == 1
                   && widget.canvas().objects.first().kind == QLatin1String("drawing")
+                  && widget.canvas().objects.first().canvasBoard
                   && widget.canvas().objects.first().strokes.size() == 1,
-              "brush stroke creates one native drawing object with a stroke");
+              "first brush stroke creates the whole-canvas ink board");
         const CanvasObject first = widget.canvas().objects.first();
+        check(qAbs(first.x) < 0.001 && qAbs(first.y) < 0.001
+                  && qAbs(first.w - 1080.0) < 0.001 && first.h >= 1440.0
+                  && !widget.hasSelection(),
+              "drawing board spans the full canvas and creates no selection box");
         const CanvasStroke &firstStroke = first.strokes.first();
         check(firstStroke.color == QStringLiteral("#ff8800")
                   && qAbs(firstStroke.width - 6.0) < 0.001
@@ -1154,49 +1171,101 @@ int main(int argc, char **argv)
         for (const QPointF &p : firstStroke.points) {
             if (p.x() < 0 || p.x() > 1 || p.y() < 0 || p.y() > 1) normalized = false;
         }
-        check(normalized, "stroke points are normalized to drawing bounds");
+        check(normalized, "stroke points are normalized to the board bounds");
         widget.undo();
-        check(widget.canvas().objects.isEmpty(), "canvas undo removes the drawn stroke object");
+        check(widget.canvas().objects.isEmpty(), "canvas undo removes the board stroke");
         widget.redo();
         check(widget.canvas().objects.size() == 1
+                  && widget.canvas().objects.first().canvasBoard
                   && widget.canvas().objects.first().strokes.size() == 1,
-              "canvas redo restores the native drawing");
-        const QString drawingId = widget.canvas().objects.first().id;
-        widget.selectObjects({drawingId});
+              "canvas redo restores the board stroke");
+        const QString boardId = widget.canvas().objects.first().id;
+        widget.selectObjects({});
         drag(QPointF(560, 420), QPointF(640, 460), QPointF(720, 430));
         check(widget.canvas().objects.size() == 1
-                  && widget.canvas().objects.first().strokes.size() == 2,
-              "drawing into the selected drawing adds a second native stroke");
-        const CanvasObject expanded = widget.canvas().objects.first();
-        check(expanded.w > first.w && expanded.h > first.h,
-              "drawing bounds expand to contain new strokes");
+                  && widget.canvas().objects.first().strokes.size() == 2
+                  && !widget.hasSelection(),
+              "drawing anywhere adds to the same whole-canvas board");
+        drag(QPointF(200, 1600), QPointF(300, 1640), QPointF(400, 1620));
+        check(widget.canvas().objects.first().strokes.size() == 3
+                  && widget.canvas().objects.first().h > 1600.0,
+              "drawing lower on the sheet grows the board without a box");
+        widget.undo();
+        check(widget.canvas().objects.first().strokes.size() == 2
+                  && widget.canvas().objects.first().h < 1500.0,
+              "undo shrinks the board back to its previous extent");
+        widget.redo();
+        check(widget.canvas().objects.first().strokes.size() == 3,
+              "redo restores the lower board stroke");
         widget.setBrush(QColor(QStringLiteral("#b4c2dc")), 4.0, 1.0);
         widget.setTool(CanvasWidget::Tool::Erase);
-        pressAt(QPointF(250, 200));
-        releaseAt(QPointF(250, 200));
+        const CanvasObject &boardForErase = widget.canvas().objects.first();
+        const CanvasStroke &strokeForErase = boardForErase.strokes.first();
+        const QPointF eraseWorld = boardForErase.bounds().topLeft()
+            + QPointF(strokeForErase.points.at(1).x() * boardForErase.w,
+                      strokeForErase.points.at(1).y() * boardForErase.h);
+        pressAt(eraseWorld);
+        releaseAt(eraseWorld);
         settle(10);
-        check(widget.canvas().objects.first().strokes.size() == 1,
-              "eraser removes the stroke under the pointer");
+        check(widget.canvas().objects.first().strokes.size() == 2,
+              "eraser removes the stroke under the pointer from the board");
+        widget.undo();
+        check(widget.canvas().objects.first().strokes.size() == 3,
+              "erasing board ink is undoable");
+        widget.redo();
+        check(widget.canvas().objects.first().strokes.size() == 2,
+              "erased board ink stays removed on redo");
+        widget.clearCanvasBoard();
+        check(widget.canvas().objects.first().strokes.isEmpty(),
+              "whole-canvas board ink can be cleared");
         widget.undo();
         check(widget.canvas().objects.first().strokes.size() == 2,
-              "erasing individual strokes is undoable");
-        widget.redo();
-        check(widget.canvas().objects.first().strokes.size() == 1,
-              "erased strokes stay removed on redo");
-        widget.selectObjects({drawingId});
-        widget.clearSelectedStrokes();
-        check(widget.canvas().objects.first().strokes.isEmpty(),
-              "selected drawing strokes can be cleared");
-        widget.undo();
-        check(widget.canvas().objects.first().strokes.size() == 1,
-              "clearing strokes is undoable");
+              "clearing board ink is undoable");
+
+        // Stroke-based hit testing: the board never blocks clicks on empty
+        // canvas or other objects, but clicking ink selects it.
+        widget.setTool(CanvasWidget::Tool::Select);
+        pressAt(QPointF(900, 900));
+        releaseAt(QPointF(900, 900));
+        check(!widget.hasSelection(), "empty board area does not block canvas clicks");
+        const CanvasObject &boardNow = widget.canvas().objects.first();
+        const CanvasStroke &visibleStroke = boardNow.strokes.first();
+        const QPointF inkWorld = boardNow.bounds().topLeft()
+            + QPointF(visibleStroke.points.at(1).x() * boardNow.w,
+                      visibleStroke.points.at(1).y() * boardNow.h);
+        pressAt(inkWorld);
+        releaseAt(inkWorld);
+        check(widget.hasSelection() && widget.selectedObject().canvasBoard,
+              "clicking ink selects the whole-canvas board");
+        widget.selectObjects({});
+
+        // A normal drawing panel is still available when explicitly created
+        // and selected; drawing joins that panel instead of the canvas board.
+        widget.setTool(CanvasWidget::Tool::Select);
+        widget.addDrawingObject();
+        const QString panelId = widget.selectedObject().id;
+        const CanvasObject panel = widget.selectedObject();
+        check(!panel.canvasBoard && !panelId.isEmpty(),
+              "new drawing panel stays an opt-in rectangular drawing object");
+        widget.setTool(CanvasWidget::Tool::Draw);
+        widget.setBrush(QColor(QStringLiteral("#ff8800")), 4.0, 1.0);
+        const QPointF center(panel.x + panel.w * 0.5, panel.y + panel.h * 0.5);
+        drag(center + QPointF(-50, 0), center, center + QPointF(50, 12));
+        int panelStrokes = 0, boardStrokes = 0;
+        for (const CanvasObject &object : widget.canvas().objects) {
+            if (object.id == panelId) panelStrokes = int(object.strokes.size());
+            if (object.id == boardId) boardStrokes = int(object.strokes.size());
+        }
+        check(panelStrokes == 1 && boardStrokes == 2,
+              "selected drawing panel receives strokes instead of the board");
         widget.setTool(CanvasWidget::Tool::Draw);
         QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(&widget, &escape);
         check(widget.tool() == CanvasWidget::Tool::Select,
               "Esc finishes the native illustration tool");
 
-        // Pressure-sensitive tablet events keep per-point pressure samples.
+        // Pressure-sensitive tablet events: raw pressure is mapped into the
+        // configured minimum-width range and stored per point.
         CanvasWidget tablet;
         tablet.resize(1080, 700);
         tablet.show();
@@ -1207,6 +1276,9 @@ int main(int argc, char **argv)
         tablet.fitWorldRect(QRectF(0, 0, 1080, 700));
         tablet.setTool(CanvasWidget::Tool::Draw);
         tablet.setBrush(QColor(QStringLiteral("#b4c2dc")), 5.0, 0.9);
+        tablet.setPressureEnabled(true);
+        tablet.setPressureMin(0.40);
+        tablet.setSmoothing(0.0);
         auto tabletEvent = [&tablet](QEvent::Type type, const QPointF &world, qreal pressure) {
             const QPointF local = tablet.worldToViewport(world);
             const Qt::MouseButton button = type == QEvent::TabletRelease
@@ -1224,12 +1296,61 @@ int main(int argc, char **argv)
         tabletEvent(QEvent::TabletMove, QPointF(340, 190), 0.45);
         tabletEvent(QEvent::TabletRelease, QPointF(360, 210), 0.30);
         settle(10);
-        check(tablet.canvas().objects.size() == 1
-                  && tablet.canvas().objects.first().kind == QLatin1String("drawing")
-                  && tablet.canvas().objects.first().strokes.size() == 1
-                  && tablet.canvas().objects.first().strokes.first().pressures.size()
-                         == tablet.canvas().objects.first().strokes.first().points.size(),
+        const CanvasObject &tabletBoard = tablet.canvas().objects.first();
+        const CanvasStroke &pressureStroke = tabletBoard.strokes.first();
+        check(tabletBoard.canvasBoard && pressureStroke.pressures.size()
+                                           == pressureStroke.points.size(),
               "pressure-sensitive tablet stroke keeps per-point pressure samples");
+        check(!pressureStroke.pressures.isEmpty()
+                  && nearValue(pressureStroke.pressures.first(), 0.55, 0.01)
+                  && pressureStroke.pressures.at(1) > pressureStroke.pressures.first(),
+              "pressure minimum maps raw tablet pressure into stroke width range");
+        tablet.setBrushStyle(CanvasWidget::BrushStyle::Marker);
+        tabletEvent(QEvent::TabletPress, QPointF(420, 260), 0.2);
+        tabletEvent(QEvent::TabletMove, QPointF(520, 300), 0.3);
+        tabletEvent(QEvent::TabletRelease, QPointF(560, 320), 0.2);
+        check(!tablet.canvas().objects.first().strokes.last().pressures.size(),
+              "marker brush ignores tablet pressure (constant width)");
+        tablet.setBrushStyle(CanvasWidget::BrushStyle::Highlighter);
+        tabletEvent(QEvent::TabletPress, QPointF(600, 360), 0.2);
+        tabletEvent(QEvent::TabletMove, QPointF(700, 390), 0.3);
+        tabletEvent(QEvent::TabletRelease, QPointF(740, 400), 0.2);
+        check(!tablet.canvas().objects.first().strokes.last().pressures.size(),
+              "highlighter brush ignores pressure and stays translucent");
+
+        // Shift constrains a mouse stroke to a straight two-point segment.
+        CanvasWidget lineWidget;
+        lineWidget.resize(1080, 700);
+        lineWidget.show();
+        settle(20);
+        CanvasWork lineWork;
+        lineWork.id = QStringLiteral("line-drawing");
+        lineWidget.setCanvas(lineWork);
+        lineWidget.fitWorldRect(QRectF(0, 0, 1080, 700));
+        lineWidget.setTool(CanvasWidget::Tool::Draw);
+        lineWidget.setBrush(QColor(QStringLiteral("#b4c2dc")), 4.0, 1.0);
+        auto lineLocal = [&lineWidget](const QPointF &world) {
+            return lineWidget.worldToViewport(world);
+        };
+        const QPointF lineFrom = lineLocal(QPointF(200, 200));
+        const QPointF lineTo = lineLocal(QPointF(500, 350));
+        QMouseEvent linePress(QEvent::MouseButtonPress, lineFrom,
+                              lineWidget.mapToGlobal(lineFrom), Qt::LeftButton,
+                              Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&lineWidget, &linePress);
+        QMouseEvent lineMove(QEvent::MouseMove, lineTo, lineWidget.mapToGlobal(lineTo),
+                             Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&lineWidget, &lineMove);
+        QMouseEvent lineRelease(QEvent::MouseButtonRelease, lineTo,
+                                lineWidget.mapToGlobal(lineTo), Qt::LeftButton,
+                                Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(&lineWidget, &lineRelease);
+        settle(10);
+        const CanvasStroke &lineStroke = lineWidget.canvas().objects.first().strokes.first();
+        check(lineStroke.points.size() == 2
+                  && nearValue(lineStroke.points.last().x() - lineStroke.points.first().x(),
+                               300.0 / 1080.0, 0.005),
+              "Shift constrains the brush stroke to a straight line");
     }
 
     // Canvas UX: named/reframed views, route-follow signal, click-to-select

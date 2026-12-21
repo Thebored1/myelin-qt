@@ -128,16 +128,23 @@ for the selected object. In Read mode, clicking a linked object frames that exac
 the route keeps the reader's place. Deleting an object removes links that referenced it.
 
 **Native illustration and storyboards.** Click **Draw** in the composing header to
-open the **DRAW · NATIVE ILLUSTRATION** sidebar and draw freehand with the brush or
-remove individual strokes with the eraser. Choose colour, size and opacity; pressure-
-sensitive tablet input keeps per-point pressure samples. A selected drawing receives
-new strokes; with no drawing selected the first stroke starts a new one, and **New
-drawing object** makes a blank one. Strokes live as normalized vector points inside a
-`drawing` object, so moving/resizing transforms them non-destructively and erasing or
-clearing remains undoable and persistent in local history. Combine drawings with live
+open the **DRAW · NATIVE ILLUSTRATION** sidebar. The drawing board is the **whole
+canvas**: draw anywhere on the sheet without making a box, and the canvas ink board
+grows downward as you draw lower. Its vector ink never blocks clicks on empty canvas;
+click a stroke in Select mode to select the board. **Clear canvas ink** clears it
+undoably. Choose **Pen** (tablet pressure varies width), **Marker** (solid width) or
+**Highlighter** (translucent), plus colour, size and opacity. Pen pressure maps raw
+tablet `QTabletEvent` pressure through **Min width** and stores a pressure sample per
+point; **Smoothing** stabilizes jitter by averaging pointer samples, **Shift** while
+dragging constrains a straight line, and a brush/eraser cursor ring previews the nib.
+The eraser removes strokes under the pointer. Optionally **New drawing panel** creates
+a rectangular native drawing object; selecting that panel before entering Draw targets
+it instead of the canvas board (useful for storyboard overlays). Strokes live as
+normalized vector points inside `drawing` objects, so edits, erasing and clearing
+remain undoable and persistent in local history. Combine board/panel ink with live
 source stills, real text, vector frames, groups, views, curated stages and retained
-alternatives to build editable illustration and storyboard Works; Esc or toggling
-**Draw** off returns to selection. Nothing is rasterized or flattened.
+alternatives; Esc or toggling **Draw** off returns to selection. Nothing is rasterized
+or flattened.
 
 **Editable visual composition, not a flattened image.** The canvas is a composition
 tool with native primitives: live source windows with crop rectangles and

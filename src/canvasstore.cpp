@@ -142,6 +142,7 @@ QJsonObject CanvasObject::toJson() const
         for (const CanvasStroke &stroke : strokes) array.append(stroke.toJson());
         o.insert(QStringLiteral("strokes"), array);
     }
+    if (canvasBoard) o.insert(QStringLiteral("canvas_board"), true);
     return o;
 }
 
@@ -196,6 +197,7 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.visualKind = json.value(QStringLiteral("visual_kind")).toString();
     o.data = json.value(QStringLiteral("data")).toObject();
     o.recipe = json.value(QStringLiteral("recipe")).toObject();
+    o.canvasBoard = json.value(QStringLiteral("canvas_board")).toBool(false);
     for (const QJsonValue &value : json.value(QStringLiteral("strokes")).toArray()) {
         o.strokes.append(CanvasStroke::fromJson(value.toObject()));
     }
@@ -459,7 +461,7 @@ qreal CanvasWork::contentHeight() const
 {
     qreal bottom = 1440.0;
     for (const CanvasObject &object : objects) {
-        bottom = qMax(bottom, object.y + object.h + 160.0);
+        bottom = qMax(bottom, object.y + object.h + (object.canvasBoard ? 0.0 : 160.0));
     }
     for (const CanvasView &view : views) {
         bottom = qMax(bottom, view.centerY + 300.0);

@@ -10,8 +10,8 @@ headless modules that enforce it.
 - `CanvasWork` JSON carries `schema_version` (`CanvasMigrations::kCurrentSchemaVersion`).
 - Older Works migrate deterministically through pure `N → N+1` steps in
   `canvasmigrations.cpp` (no file, registry, UI or widget access). Schema v3 adds
-  native `drawing` objects with structured brush strokes; v2 legacy records migrate
-  purely to v3.
+  native `drawing` objects with structured brush strokes; schema v4 adds the optional
+  whole-canvas drawing board flag; v2/v3 legacy records migrate purely to v4.
 - Migrations are validated at load, save, import and export boundaries
   (`CanvasMigrations::validate`): allowed object kinds, finite positive
   geometry, Source revision/manifest identity, view target references, group
@@ -35,6 +35,16 @@ headless modules that enforce it.
   removes individual strokes; clearing is undoable/history-persisted. The schema
   rejects strokes on non-drawing objects and invalid/duplicate stroke data. The
   desktop CanvasWidget and exported web reader paint the same stroke geometry.
+- A `drawing` object may carry `canvas_board: true` to be the Work's single whole-canvas
+  ink board. It spans the 1080-wide sheet and grows vertically as strokes are added;
+  its sheet-height computation has no extra trailing margin, so growing the board does
+  not grow the sheet recursively. Validation rejects board flags on non-drawings and
+  multiple boards in one Work. Board ink is not a movable/resizable box: hit-testing is
+  stroke-distance based, selection paints no bounding box, and normal objects are not
+  blocked by the board's bounds. Canvas ink board frame signatures use stable layer
+  identity while scene signatures include its strokes; views treat it as a global layer.
+  A selected native drawing panel still accepts panel-local strokes, preserving
+  editable storyboard/illustration panels.
 - Nothing created on Canvas is flattened into a bitmap; flattening belongs to
   explicit export only.
 - Structured visual calculations live in one C++ display-list layer
@@ -132,5 +142,7 @@ policy, curated survival, reader incompleteness, and a publication-check test
 that violates one independent condition per phase (structure, source,
 evidence, route, asset) and verifies `allErrors()` preserves all five concrete
 phase-labelled failures. UI interaction smoke tests stay separate in
-`tests/regression_test.cpp`, including brush/eraser/clear undo/redo, tablet
-pressure samples, Draw-tile toggling, and drawing history across restarts.
+`tests/regression_test.cpp`, including whole-canvas board drawing/expansion,
+stroke-only hit testing, optional panel targeting, eraser/clear undo/redo, mapped
+tablet pressure samples, marker/highlighter pressure behavior, Shift straight lines,
+Draw-tile toggling, and drawing history across restarts.

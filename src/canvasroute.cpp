@@ -39,7 +39,10 @@ void collectViewScope(const CanvasWork &work, const CanvasView &view,
     }
     if (view.frame.isEmpty()) return;
     for (const CanvasObject &object : work.objects) {
-        if (!object.bounds().intersects(view.frame)) continue;
+        // The whole-canvas drawing board is a global layer: it participates in
+        // every view's content signature, but its bounds grow without breaking
+        // frames. Other objects join a view only when they intersect its frame.
+        if (!object.canvasBoard && !object.bounds().intersects(view.frame)) continue;
         if (objects) objects->append(&object);
         if (ids) ids->insert(object.id);
     }
@@ -47,6 +50,15 @@ void collectViewScope(const CanvasWork &work, const CanvasView &view,
 
 QJsonObject frameObjectJson(const CanvasObject &object)
 {
+    if (object.canvasBoard) {
+        // Board geometry grows as ink is added; frame compatibility follows the
+        // stable layer identity, not its current sheet height.
+        return QJsonObject{
+            {QStringLiteral("id"), object.id},
+            {QStringLiteral("kind"), object.kind},
+            {QStringLiteral("canvas_board"), true},
+        };
+    }
     QJsonObject frame{
         {QStringLiteral("id"), object.id},
         {QStringLiteral("kind"), object.kind},
@@ -92,7 +104,7 @@ QString frameSignature(const CanvasWork &work, const CanvasView &view)
         }
     } else if (!view.frame.isEmpty()) {
         for (const CanvasObject &object : work.objects) {
-            if (!object.bounds().intersects(view.frame)) continue;
+            if (!object.canvasBoard && !object.bounds().intersects(view.frame)) continue;
             lines.append(object.id + QLatin1Char('=') + objectHash(frameObjectJson(object)));
         }
     } else {

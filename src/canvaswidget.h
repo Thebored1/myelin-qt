@@ -32,6 +32,7 @@ class CanvasWidget : public QWidget
 public:
     enum class Mode { Edit, Read };
     enum class Tool { Select, Draw, Erase };
+    enum class BrushStyle { Pen, Marker, Highlighter };
 
     explicit CanvasWidget(QWidget *parent = nullptr);
     ~CanvasWidget() override;
@@ -50,6 +51,16 @@ public:
     QColor brushColor() const { return m_brushColor; }
     qreal brushWidth() const { return m_brushWidth; }
     qreal brushOpacity() const { return m_brushOpacity; }
+    void setBrushStyle(BrushStyle style);
+    BrushStyle brushStyle() const { return m_brushStyle; }
+    void setPressureEnabled(bool enabled);
+    bool pressureEnabled() const { return m_pressureEnabled; }
+    // Maps raw tablet pressure 0..1 to [pressureMin, 1] for capturing strokes.
+    void setPressureMin(qreal fraction);
+    qreal pressureMin() const { return m_pressureMin; }
+    // Exponential stabilizer: 0 = raw input, 0.9 = heavy smoothing.
+    void setSmoothing(qreal fraction);
+    qreal smoothing() const { return m_smoothing; }
 
     bool hasSelection() const;
     CanvasObject selectedObject() const;
@@ -62,6 +73,8 @@ public:
     void addVisualObject(const QString &visualKind);
     void addDrawingObject();
     void clearSelectedStrokes();
+    bool hasCanvasBoard() const;
+    void clearCanvasBoard();
     bool addSourceObject(const QString &path, const SourceInfo &info = SourceInfo(),
                          const QString &relatedLibraryId = {});
     void removeSelectedObject();
@@ -191,6 +204,7 @@ protected:
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
+    void leaveEvent(QEvent *event) override;
     void tabletEvent(QTabletEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
 
@@ -250,6 +264,7 @@ private:
     void paintVisualObject(QPainter &painter, const CanvasObject &object);
     void paintDrawingObject(QPainter &painter, const CanvasObject &object);
     void paintDraftStroke(QPainter &painter);
+    void paintBrushCursor(QPainter &painter);
     void clearVisualCache(const QString &id = {});
     void paintSelection(QPainter &painter);
     void paintCalloutBadge(QPainter &painter, const QRectF &bounds, int number) const;
@@ -354,13 +369,23 @@ private:
     qreal m_brushOpacity = 1.0;
     QVector<QPointF> m_draftStrokePoints; // world coordinates
     QVector<qreal> m_draftStrokePressures;
-    QString m_drawTargetId;               // selected Drawing receiving the stroke
+    QString m_drawTargetId;               // selected drawing panel receiving the stroke
+    BrushStyle m_brushStyle = BrushStyle::Pen;
+    bool m_pressureEnabled = true;
+    qreal m_pressureMin = 0.35;
+    qreal m_smoothing = 0.35;
+    bool m_draftStraight = false;
     bool m_draftUsesPressure = false;
     bool m_tabletActive = false;
-    bool beginDraftStroke(const QPointF &world, qreal pressure = 1.0);
+    QPointF m_hoverView;
+    bool m_hoverInside = false;
+    qreal mappedPressure(qreal raw) const;
+    bool beginDraftStroke(const QPointF &world, qreal pressure = 1.0,
+                          bool straight = false);
     void extendDraftStroke(const QPointF &world, qreal pressure = 1.0);
     void endDraftStroke();
     void eraseStrokeAt(const QPointF &world);
+    int canvasBoardIndex() const;
     QPointF m_pressView;
     QPointF m_pressWorld;
     QPointF m_dragStartCenter;

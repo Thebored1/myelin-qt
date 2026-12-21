@@ -78,6 +78,7 @@ struct CanvasObject
     QJsonObject data;        // structured input records
     QJsonObject recipe;      // visual recipe (axes, columns, palette, ...)
     QVector<CanvasStroke> strokes; // native drawing payload (drawing objects)
+    bool canvasBoard = false; // drawing object is the whole-canvas ink surface
 
     bool isTextLike() const
     {

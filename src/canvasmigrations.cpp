@@ -107,6 +107,15 @@ bool migrateV2ToV3(QJsonObject &json, QString *error)
     return true;
 }
 
+bool migrateV3ToV4(QJsonObject &json, QString *error)
+{
+    // v4 adds the optional whole-canvas drawing board flag. v3 Works have no
+    // board; normalize by stamping the version while leaving all objects as-is.
+    json.insert(QStringLiteral("schema_version"), 4);
+    Q_UNUSED(error);
+    return true;
+}
+
 } // namespace
 
 namespace CanvasMigrations {
@@ -125,6 +134,8 @@ bool migrate(QJsonObject &json, QString *error)
             if (!migrateV1ToV2(json, error)) return false;
         } else if (version == 2) {
             if (!migrateV2ToV3(json, error)) return false;
+        } else if (version == 3) {
+            if (!migrateV3ToV4(json, error)) return false;
         }
         ++version;
         json.insert(QStringLiteral("schema_version"), version);
@@ -189,6 +200,7 @@ bool validate(const QJsonObject &json, QString *error)
     }
 
     QSet<QString> objectIds;
+    bool canvasBoardSeen = false;
     QVector<QJsonObject> objects;
     for (const QJsonValue &value : json.value(QStringLiteral("objects")).toArray()) {
         if (!value.isObject()) return fail(error, QStringLiteral("Canvas object must be an object"));
@@ -204,6 +216,21 @@ bool validate(const QJsonObject &json, QString *error)
             QStringLiteral("shape"), QStringLiteral("connector"), QStringLiteral("visual"),
             QStringLiteral("drawing")};
         if (!kinds.contains(kind)) return fail(error, QStringLiteral("Canvas object %1 has unknown kind %2").arg(id, kind));
+        if (object.contains(QStringLiteral("canvas_board"))) {
+            if (!object.value(QStringLiteral("canvas_board")).isBool()) {
+                return fail(error, QStringLiteral("Canvas object %1 has invalid canvas_board flag").arg(id));
+            }
+            if (object.value(QStringLiteral("canvas_board")).toBool()
+                && kind != QLatin1String("drawing")) {
+                return fail(error, QStringLiteral("Canvas object %1 is not a drawing but claims the canvas board").arg(id));
+            }
+            if (object.value(QStringLiteral("canvas_board")).toBool()) {
+                if (canvasBoardSeen) {
+                    return fail(error, QStringLiteral("Canvas has more than one canvas drawing board"));
+                }
+                canvasBoardSeen = true;
+            }
+        }
         if (kind != QLatin1String("drawing") && object.contains(QStringLiteral("strokes"))) {
             return fail(error, QStringLiteral("Canvas object %1 has strokes but is not a drawing").arg(id));
         }

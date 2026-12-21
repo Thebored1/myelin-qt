@@ -151,6 +151,23 @@ int main(int argc, char **argv)
     // 1b. v2 golden fixture migrates purely to v3; native drawing strokes
     // stay structured, editable and validated at persistence/export borders.
     {
+        QFile v3Fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
+                        QStringLiteral("/tests/fixtures/canvas_v3_legacy.json"));
+        check(v3Fixture.open(QIODevice::ReadOnly), "legacy v3 fixture opens");
+        const QJsonObject v3Raw = QJsonDocument::fromJson(v3Fixture.readAll()).object();
+        QJsonObject v3Migrated = v3Raw;
+        QString v3Error;
+        check(CanvasMigrations::migrateAndValidate(v3Migrated, &v3Error)
+                  && v3Migrated.value(QStringLiteral("schema_version")).toInt()
+                         == CanvasMigrations::kCurrentSchemaVersion,
+              "legacy v3 drawing fixture migrates to current schema");
+        const CanvasWork v3Parsed = CanvasWork::fromJson(v3Raw);
+        check(v3Parsed.objects.size() == 1
+                  && v3Parsed.objects.first().kind == QLatin1String("drawing")
+                  && v3Parsed.objects.first().strokes.size() == 1
+                  && !v3Parsed.objects.first().canvasBoard,
+              "v3 drawing loads with the board flag defaulting off");
+
         QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
                       QStringLiteral("/tests/fixtures/canvas_v2_legacy.json"));
         check(fixture.open(QIODevice::ReadOnly), "legacy v2 fixture opens");
@@ -194,6 +211,38 @@ int main(int argc, char **argv)
                   && roundTrip.objects.first().strokes.first().pressures.size() == 3
                   && qAbs(roundTrip.objects.first().strokes.first().width - 7.5) < 1e-6,
               "drawing strokes/pressures round-trip as native structured data");
+        CanvasWork boardWork = art;
+        boardWork.objects[0].x = 0;
+        boardWork.objects[0].y = 0;
+        boardWork.objects[0].w = 1080;
+        boardWork.objects[0].h = 1440;
+        boardWork.objects[0].canvasBoard = true;
+        const QJsonObject boardJson = boardWork.toJson();
+        check(CanvasMigrations::validate(boardJson, &drawingError)
+                  && boardJson.value(QStringLiteral("objects")).toArray().at(0).toObject()
+                         .value(QStringLiteral("canvas_board")).toBool(),
+              "whole-canvas drawing board persists its explicit flag");
+        check(CanvasWork::fromJson(boardJson).objects.first().canvasBoard
+                  && near(boardWork.contentHeight(), 1440.0, 0.01),
+              "canvas board round-trips without recursive sheet-height growth");
+        QJsonObject badBoard = boardJson;
+        QJsonArray boardObjects = badBoard.value(QStringLiteral("objects")).toArray();
+        QJsonObject badBoardObject = boardObjects.at(0).toObject();
+        badBoardObject.insert(QStringLiteral("kind"), QStringLiteral("text"));
+        badBoardObject.insert(QStringLiteral("text"), QStringLiteral("not a drawing"));
+        boardObjects[0] = badBoardObject;
+        badBoard.insert(QStringLiteral("objects"), boardObjects);
+        check(!CanvasMigrations::validate(badBoard, nullptr),
+              "non-drawing object cannot claim the canvas board flag");
+        QJsonObject duplicateBoard = boardJson;
+        boardObjects = duplicateBoard.value(QStringLiteral("objects")).toArray();
+        QJsonObject secondBoard = boardObjects.at(0).toObject();
+        secondBoard.insert(QStringLiteral("id"), QStringLiteral("drawing-2"));
+        boardObjects.append(secondBoard);
+        duplicateBoard.insert(QStringLiteral("objects"), boardObjects);
+        check(!CanvasMigrations::validate(duplicateBoard, nullptr),
+              "a canvas admits only one whole-canvas drawing board");
+
         const QByteArray curated = CanvasCuration::stageSnapshotBytes(art);
         const CanvasWork curatedWork = CanvasWork::fromJson(
             QJsonDocument::fromJson(curated).object());

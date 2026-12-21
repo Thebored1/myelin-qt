@@ -61,7 +61,9 @@ void MainWindow::setupCanvasMenus(QPushButton *insertButton, QPushButton *compos
     make("selectAll", tr("Select all"), {QKeySequence(QKeySequence::SelectAll)}, [this] {
         QVector<QString> ids;
         ids.reserve(m_canvas->canvas().objects.size());
-        for (const CanvasObject &object : m_canvas->canvas().objects) ids.append(object.id);
+        for (const CanvasObject &object : m_canvas->canvas().objects) {
+            if (!object.canvasBoard) ids.append(object.id);
+        }
         m_canvas->selectObjects(ids);
     });
     make("group", tr("Group"), {QKeySequence(QStringLiteral("Ctrl+G"))},

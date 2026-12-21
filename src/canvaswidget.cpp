@@ -164,6 +164,13 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     m_selected = -1;
     m_selectionIds.clear();
     m_drag = Drag::None;
+    m_draftStrokePoints.clear();
+    m_draftStrokePressures.clear();
+    m_draftUsesPressure = false;
+    m_draftStraight = false;
+    m_drawTargetId.clear();
+    m_hoverInside = false;
+    m_tabletActive = false;
     m_exploring = false;
     m_focusedLinkObject.clear();
     m_routePos = 0;
@@ -278,6 +285,51 @@ void CanvasWidget::setBrush(const QColor &color, qreal width, qreal opacity)
     m_brushWidth = qBound<qreal>(0.5, width, 64.0);
     m_brushOpacity = qBound<qreal>(0.0, opacity, 1.0);
     update();
+}
+
+void CanvasWidget::setBrushStyle(BrushStyle style)
+{
+    if (m_brushStyle == style) return;
+    m_brushStyle = style;
+    update();
+}
+
+void CanvasWidget::setPressureEnabled(bool enabled)
+{
+    if (m_pressureEnabled == enabled) return;
+    m_pressureEnabled = enabled;
+    update();
+}
+
+void CanvasWidget::setPressureMin(qreal fraction)
+{
+    m_pressureMin = qBound<qreal>(0.05, fraction, 1.0);
+}
+
+void CanvasWidget::setSmoothing(qreal fraction)
+{
+    m_smoothing = qBound<qreal>(0.0, fraction, 0.92);
+}
+
+qreal CanvasWidget::mappedPressure(qreal raw) const
+{
+    const qreal value = qBound<qreal>(0.0, raw, 1.0);
+    if (m_brushStyle != BrushStyle::Pen || !m_pressureEnabled) return 1.0;
+    return m_pressureMin + (1.0 - m_pressureMin) * value;
+}
+
+int CanvasWidget::canvasBoardIndex() const
+{
+    for (int i = 0; i < m_canvas.objects.size(); ++i) {
+        const CanvasObject &object = m_canvas.objects.at(i);
+        if (object.kind == QLatin1String("drawing") && object.canvasBoard) return i;
+    }
+    return -1;
+}
+
+bool CanvasWidget::hasCanvasBoard() const
+{
+    return canvasBoardIndex() >= 0;
 }
 
 bool CanvasWidget::hasSelection() const
@@ -466,7 +518,7 @@ QPointF CanvasWidget::snappedMoveDelta(const QRectF &proposed, const QSet<int> &
         }
     }
     for (int i = 0; i < m_canvas.objects.size(); ++i) {
-        if (moving.contains(i)) continue;
+        if (moving.contains(i) || m_canvas.objects.at(i).canvasBoard) continue;
         const QRectF other = objectBounds(i);
         if (other.isEmpty()) continue;
         for (qreal line : {other.left(), other.center().x(), other.right()}) {
@@ -560,7 +612,8 @@ void CanvasWidget::recomputeContentHeight()
 {
     qreal bottom = 1440.0;
     for (int i = 0; i < m_canvas.objects.size(); ++i) {
-        bottom = qMax(bottom, objectBounds(i).bottom() + 160.0);
+        const qreal extra = m_canvas.objects.at(i).canvasBoard ? 0.0 : 160.0;
+        bottom = qMax(bottom, objectBounds(i).bottom() + extra);
     }
     for (const CanvasView &view : m_canvas.views) {
         const QPointF center = viewCenter(view);
@@ -594,10 +647,21 @@ int CanvasWidget::hitTestObject(const QPointF &worldPoint)
 {
     const int strip = int(std::floor(worldPoint.y() / kStripHeight));
     int best = -1;
+    const qreal tolerance = 5.0 / qMax<qreal>(0.25, currentScale());
     auto it = m_strips.constFind(strip);
     if (it != m_strips.cend()) {
         for (int index : it.value()) {
-            if (index > best && objectBounds(index).contains(worldPoint)) best = index;
+            if (index <= best) continue;
+            const CanvasObject &object = m_canvas.objects.at(index);
+            if (object.kind == QLatin1String("drawing")) {
+                if (objectBounds(index).adjusted(-tolerance, -tolerance,
+                                                tolerance, tolerance).contains(worldPoint)
+                    && drawingHitTest(object, worldPoint, tolerance)) {
+                    best = index;
+                }
+            } else if (objectBounds(index).contains(worldPoint)) {
+                best = index;
+            }
         }
     }
     return best;

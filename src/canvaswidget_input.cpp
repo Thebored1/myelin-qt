@@ -32,31 +32,6 @@
 
 using namespace CanvasDetail;
 
-namespace {
-
-qreal distanceToSegmentSquared(const QPointF &p, const QPointF &a, const QPointF &b)
-{
-    const QPointF ab = b - a;
-    const qreal length2 = ab.x() * ab.x() + ab.y() * ab.y();
-    if (length2 <= 0.000001) {
-        const QPointF d = p - a;
-        return d.x() * d.x() + d.y() * d.y();
-    }
-    qreal t = ((p.x() - a.x()) * ab.x() + (p.y() - a.y()) * ab.y()) / length2;
-    t = qBound<qreal>(0.0, t, 1.0);
-    const QPointF closest = a + ab * t;
-    const QPointF d = p - closest;
-    return d.x() * d.x() + d.y() * d.y();
-}
-
-QPointF strokeWorldPoint(const QRectF &bounds, const QPointF &normalized)
-{
-    return QPointF(bounds.x() + normalized.x() * bounds.width(),
-                   bounds.y() + normalized.y() * bounds.height());
-}
-
-} // namespace
-
 void CanvasWidget::wheelEvent(QWheelEvent *event)
 {
     const QPoint angle = event->angleDelta();
@@ -101,18 +76,21 @@ void CanvasWidget::zoomAround(const QPointF &cursor, qreal factor)
     update();
 }
 
-bool CanvasWidget::beginDraftStroke(const QPointF &world, qreal pressure)
+bool CanvasWidget::beginDraftStroke(const QPointF &world, qreal pressure, bool straight)
 {
     if (m_mode != Mode::Edit || m_tool != Tool::Draw) return false;
     if (world.x() < 0 || world.x() > CanvasWork::kWidth || world.y() < 0) return false;
     m_drawTargetId.clear();
     const int primary = primaryIndex();
-    if (primary >= 0 && m_canvas.objects.at(primary).kind == QLatin1String("drawing")) {
+    if (primary >= 0 && m_canvas.objects.at(primary).kind == QLatin1String("drawing")
+        && !m_canvas.objects.at(primary).canvasBoard) {
         m_drawTargetId = m_canvas.objects.at(primary).id;
     }
+    m_draftStraight = straight;
     m_draftStrokePoints = {world};
-    m_draftStrokePressures = {qBound<qreal>(0.0, pressure, 1.0)};
-    m_draftUsesPressure = qAbs(pressure - 1.0) > 0.02;
+    const qreal mapped = mappedPressure(pressure);
+    m_draftStrokePressures = {mapped};
+    m_draftUsesPressure = qAbs(mapped - 1.0) > 0.001;
     m_drag = Drag::DrawStroke;
     m_dragBefore = currentHistoryEntry();
     pushUndoSnapshot(QStringLiteral("Draw stroke"), true);
@@ -125,12 +103,36 @@ void CanvasWidget::extendDraftStroke(const QPointF &world, qreal pressure)
     if (m_draftStrokePoints.isEmpty()) return;
     const QPointF clamped(qBound<qreal>(0.0, world.x(), CanvasWork::kWidth),
                           qMax<qreal>(0.0, world.y()));
+    const qreal mapped = mappedPressure(pressure);
+    if (m_draftStraight) {
+        if (m_draftStrokePoints.size() < 2) {
+            m_draftStrokePoints.append(clamped);
+            m_draftStrokePressures.append(mapped);
+        } else {
+            m_draftStrokePoints[1] = clamped;
+            m_draftStrokePressures[1] = mapped;
+        }
+        if (qAbs(mapped - 1.0) > 0.001) m_draftUsesPressure = true;
+        update();
+        return;
+    }
+    const QPointF last = m_draftStrokePoints.constLast();
+    QPointF next = clamped;
+    if (m_smoothing > 0.0) {
+        const qreal alpha = 1.0 - m_smoothing;
+        next = last + (clamped - last) * alpha;
+    }
     const qreal minDistance = 1.2 / qMax<qreal>(0.25, currentScale());
-    if (QLineF(m_draftStrokePoints.constLast(), clamped).length() < minDistance) return;
-    m_draftStrokePoints.append(clamped);
-    const qreal boundedPressure = qBound<qreal>(0.0, pressure, 1.0);
-    m_draftStrokePressures.append(boundedPressure);
-    if (qAbs(boundedPressure - 1.0) > 0.02) m_draftUsesPressure = true;
+    if (QLineF(last, next).length() < minDistance) return;
+    m_draftStrokePoints.append(next);
+    qreal smoothPressure = mapped;
+    if (!m_draftStrokePressures.isEmpty()) {
+        const qreal alpha = qMax<qreal>(0.25, 1.0 - m_smoothing);
+        smoothPressure = m_draftStrokePressures.constLast()
+            + (mapped - m_draftStrokePressures.constLast()) * alpha;
+    }
+    m_draftStrokePressures.append(smoothPressure);
+    if (qAbs(smoothPressure - 1.0) > 0.001) m_draftUsesPressure = true;
     update();
 }
 
@@ -150,13 +152,33 @@ void CanvasWidget::endDraftStroke()
     const QRectF padded = strokeRect.adjusted(-padding, -padding, padding, padding);
 
     int targetIndex = objectIndexForId(m_drawTargetId);
-    if (targetIndex >= 0 && m_canvas.objects.at(targetIndex).kind != QLatin1String("drawing")) {
-        targetIndex = -1;
+    bool panelTarget = targetIndex >= 0
+        && m_canvas.objects.at(targetIndex).kind == QLatin1String("drawing")
+        && !m_canvas.objects.at(targetIndex).canvasBoard;
+    if (!panelTarget) {
+        targetIndex = canvasBoardIndex();
+        if (targetIndex >= 0 && m_canvas.objects.at(targetIndex).kind != QLatin1String("drawing")) {
+            targetIndex = -1;
+        }
     }
+    const bool boardTarget = !panelTarget;
+
     QRectF oldBounds;
     QRectF newBounds;
     CanvasObject created;
-    if (targetIndex >= 0) {
+    if (boardTarget) {
+        if (targetIndex >= 0) {
+            oldBounds = m_canvas.objects.at(targetIndex).bounds();
+            const qreal height = qMax<qreal>(oldBounds.height(), padded.bottom());
+            newBounds = QRectF(0, 0, CanvasWork::kWidth, qMax<qreal>(20.0, height));
+        } else {
+            newBounds = QRectF(0, 0, CanvasWork::kWidth,
+                               qMax<qreal>(1440.0, qMax<qreal>(20.0, padded.bottom())));
+            created.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            created.kind = QStringLiteral("drawing");
+            created.canvasBoard = true;
+        }
+    } else if (targetIndex >= 0) {
         oldBounds = m_canvas.objects.at(targetIndex).bounds();
         const QRectF expanded = oldBounds.united(padded);
         const qreal left = qBound<qreal>(0.0, expanded.left(), CanvasWork::kWidth);
@@ -167,15 +189,6 @@ void CanvasWidget::endDraftStroke()
         const qreal top = qMax<qreal>(0.0, expanded.top());
         const qreal height = qMax<qreal>(20.0, expanded.bottom() - top);
         newBounds = QRectF(x, top, width, height);
-    } else {
-        const qreal width = qMin<qreal>(CanvasWork::kWidth,
-                                        qMax<qreal>(20.0, padded.width()));
-        const qreal x = qBound<qreal>(0.0, padded.left(), CanvasWork::kWidth - width);
-        const qreal top = qMax<qreal>(0.0, padded.top());
-        const qreal height = qMax<qreal>(20.0, padded.bottom() - top);
-        newBounds = QRectF(x, top, width, height);
-        created.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        created.kind = QStringLiteral("drawing");
     }
 
     CanvasStroke stroke;
@@ -211,13 +224,13 @@ void CanvasWidget::endDraftStroke()
         object.y = newBounds.y();
         object.w = newBounds.width();
         object.h = newBounds.height();
+        if (boardTarget) object.canvasBoard = true;
         object.strokes.append(stroke);
         clearVisualCache(object.id);
         indexObject(targetIndex, objectBounds(targetIndex));
-        // Rebuild connectors/overlap lookups after the bounds change.
         rebuildSpatialIndex();
         recomputeContentHeight();
-        emit selectionChanged();
+        if (m_selectionIds.contains(object.id)) emit selectionChanged();
     } else {
         created.x = newBounds.x();
         created.y = newBounds.y();
@@ -229,11 +242,12 @@ void CanvasWidget::endDraftStroke()
         m_objectIndexById.insert(created.id, index);
         indexObject(index, objectBounds(index));
         recomputeContentHeight();
-        selectOnly(index);
+        if (!created.canvasBoard) selectOnly(index);
     }
     m_draftStrokePoints.clear();
     m_draftStrokePressures.clear();
     m_draftUsesPressure = false;
+    m_draftStraight = false;
     m_drawTargetId.clear();
     emit edited();
     update();
@@ -244,21 +258,7 @@ void CanvasWidget::eraseStrokeAt(const QPointF &world)
     if (world.x() < 0 || world.x() > CanvasWork::kWidth || world.y() < 0) return;
     const qreal radius = qMax<qreal>(8.0, m_brushWidth * 1.8);
     auto hitsStroke = [&world, radius](const CanvasObject &object, const CanvasStroke &stroke) {
-        if (stroke.points.isEmpty()) return false;
-        const QRectF b = object.bounds();
-        const qreal limit = radius + qMax<qreal>(0.5, stroke.width) / 2.0;
-        const qreal limit2 = limit * limit;
-        if (stroke.points.size() == 1) {
-            const QPointF p = strokeWorldPoint(b, stroke.points.first());
-            const QPointF d = world - p;
-            return d.x() * d.x() + d.y() * d.y() <= limit2;
-        }
-        for (int i = 1; i < stroke.points.size(); ++i) {
-            const QPointF a = strokeWorldPoint(b, stroke.points.at(i - 1));
-            const QPointF c = strokeWorldPoint(b, stroke.points.at(i));
-            if (distanceToSegmentSquared(world, a, c) <= limit2) return true;
-        }
-        return false;
+        return strokeHitTest(object, stroke, world, radius);
     };
     bool anyHit = false;
     for (const CanvasObject &object : std::as_const(m_canvas.objects)) {
@@ -306,6 +306,10 @@ bool CanvasWidget::event(QEvent *event)
 void CanvasWidget::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
+    if (m_mode == Mode::Edit && m_tool != Tool::Select) {
+        m_hoverView = event->position();
+        m_hoverInside = true;
+    }
     if (m_mode == Mode::Edit && m_tool != Tool::Select && event->button() == Qt::LeftButton) {
         if (m_tabletActive) {
             event->accept();
@@ -314,7 +318,7 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
         stopCameraAnimation();
         const QPointF world = viewportToWorld(event->position());
         if (m_tool == Tool::Draw) {
-            beginDraftStroke(world, 1.0);
+            beginDraftStroke(world, 1.0, event->modifiers() & Qt::ShiftModifier);
         } else if (m_tool == Tool::Erase) {
             m_drag = Drag::EraseStroke;
             m_dragBefore = currentHistoryEntry();
@@ -361,7 +365,8 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
     if (m_mode == Mode::Edit) {
         const QVector<int> selected = selectionIndices();
         const int primary = primaryIndex();
-        if (primary >= 0 && selected.size() == 1) {
+        if (primary >= 0 && selected.size() == 1
+            && !m_canvas.objects.at(primary).canvasBoard) {
             const QRectF bounds = objectBounds(primary);
             const QPointF handle = worldToViewport(bounds.bottomRight());
             if (QLineF(handle, m_pressView).length() <= kHandlePx) {
@@ -390,10 +395,22 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
                 selectGroupOf(hit);
             }
             m_selected = hit;
+            if (m_canvas.objects.at(hit).canvasBoard) {
+                // The whole-canvas ink board is a layer, not a draggable box.
+                m_drag = Drag::None;
+                m_dragStartPositions.clear();
+                m_dragBefore = currentHistoryEntry();
+                m_dragChanged = false;
+                emit selectionChanged();
+                update();
+                event->accept();
+                return;
+            }
             m_drag = Drag::MoveObject;
             m_dragStartPositions.clear();
             m_dragOldBounds = QRectF();
             for (int index : selectionIndices()) {
+                if (m_canvas.objects.at(index).canvasBoard) continue;
                 m_dragStartPositions.insert(index, QPointF(m_canvas.objects.at(index).x,
                                                            m_canvas.objects.at(index).y));
                 m_dragOldBounds = m_dragOldBounds.united(objectBounds(index));
@@ -436,6 +453,11 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
 
 void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
 {
+    if (m_mode == Mode::Edit && m_tool != Tool::Select) {
+        m_hoverView = event->position();
+        m_hoverInside = true;
+        update();
+    }
     if (m_drag == Drag::DrawStroke) {
         extendDraftStroke(viewportToWorld(event->position()), 1.0);
         event->accept();
@@ -476,7 +498,10 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         m_dragChanged = true;
         qreal dx = world.x() - m_pressWorld.x();
         qreal dy = world.y() - m_pressWorld.y();
-        const QVector<int> selected = selectionIndices();
+        QVector<int> selected;
+        for (int index : selectionIndices()) {
+            if (!m_canvas.objects.at(index).canvasBoard) selected.append(index);
+        }
         if (selected.isEmpty()) { m_drag = Drag::None; return; }
         QSet<int> moving;
         for (int index : selected) moving.insert(index);
@@ -524,7 +549,10 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         return;
     }
     const int index = primaryIndex();
-    if (index < 0) { m_drag = Drag::None; return; }
+    if (index < 0 || m_canvas.objects.at(index).canvasBoard) {
+        m_drag = Drag::None;
+        return;
+    }
     if (!m_dragChanged && m_history) {
         pushUndoSnapshot(QStringLiteral("Resize object"), true);
     }
@@ -573,6 +601,10 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
 
 void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (m_mode == Mode::Edit && m_tool != Tool::Select) {
+        m_hoverView = event->position();
+        m_hoverInside = true;
+    }
     if (event->button() == Qt::LeftButton && m_drag == Drag::DrawStroke) {
         extendDraftStroke(viewportToWorld(event->position()), 1.0);
         m_drag = Drag::None;
@@ -681,12 +713,23 @@ void CanvasWidget::mouseDoubleClickEvent(QMouseEvent *event)
     }
 }
 
+void CanvasWidget::leaveEvent(QEvent *event)
+{
+    if (m_hoverInside) {
+        m_hoverInside = false;
+        if (m_tool != Tool::Select) update();
+    }
+    QWidget::leaveEvent(event);
+}
+
 void CanvasWidget::tabletEvent(QTabletEvent *event)
 {
     if (m_mode != Mode::Edit || m_tool == Tool::Select) {
         QWidget::tabletEvent(event);
         return;
     }
+    m_hoverView = event->position();
+    m_hoverInside = true;
     const QPointF world = viewportToWorld(event->position());
     const qreal pressure = qBound<qreal>(0.0, event->pressure(), 1.0);
     if (event->type() == QEvent::TabletPress) {
@@ -696,7 +739,9 @@ void CanvasWidget::tabletEvent(QTabletEvent *event)
         }
         stopCameraAnimation();
         if (m_tool == Tool::Draw) {
-            if (beginDraftStroke(world, pressure)) m_tabletActive = true;
+            if (beginDraftStroke(world, pressure, event->modifiers() & Qt::ShiftModifier)) {
+                m_tabletActive = true;
+            }
         } else if (m_tool == Tool::Erase) {
             m_tabletActive = true;
             m_drag = Drag::EraseStroke;
@@ -835,9 +880,13 @@ void CanvasWidget::keyPressEvent(QKeyEvent *event)
         else if (event->key() == Qt::Key_Up) dy = -step;
         else if (event->key() == Qt::Key_Down) dy = step;
         if (dx != 0 || dy != 0) {
-            const QVector<int> selected = selectionIndices();
+            QVector<int> selected;
+            for (int index : selectionIndices()) {
+                if (!m_canvas.objects.at(index).canvasBoard) selected.append(index);
+            }
             if (selected.isEmpty()) return;
-            const QRectF bounds = selectionBounds();
+            QRectF bounds;
+            for (int index : selected) bounds = bounds.united(objectBounds(index));
             if (bounds.width() <= CanvasWork::kWidth) {
                 if (bounds.left() + dx < 0) dx = -bounds.left();
                 else if (bounds.right() + dx > CanvasWork::kWidth) dx = CanvasWork::kWidth - bounds.right();

@@ -304,7 +304,7 @@ void MainWindow::buildUi()
         tr("Show the views list in the left sidebar and drag over the canvas to capture views"));
     m_canvasViewsButton->setCheckable(true);
     m_canvasDrawButton = canvasButton(tr("Draw"),
-        tr("Native illustration: brush and eraser edit vector strokes on the canvas"));
+        tr("Native illustration: draw directly across the whole canvas with pressure-sensitive brushes"));
     m_canvasDrawButton->setCheckable(true);
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
@@ -454,9 +454,9 @@ void MainWindow::buildUi()
     drawTitle->setObjectName(QStringLiteral("Section"));
     drawLayout->addWidget(drawTitle);
     auto *drawHint = new QLabel(
-        tr("Brush strokes and erasing stay editable vector objects on the canvas — "
-           "move, resize or clear them later. With a drawing selected the brush adds "
-           "to it; otherwise the first stroke starts a new drawing."), drawPage);
+        tr("Draw directly across the whole canvas; ink lives on the canvas drawing board, "
+           "not in a box. Select an existing drawing panel first to add strokes to that panel. "
+           "Shift constrains a straight line."), drawPage);
     drawHint->setWordWrap(true);
     QPalette drawHintPal = drawHint->palette();
     drawHintPal.setColor(QPalette::WindowText, Theme::TextMuted);
@@ -464,7 +464,7 @@ void MainWindow::buildUi()
     drawLayout->addWidget(drawHint);
     auto *drawTools = new QHBoxLayout;
     drawTools->setSpacing(4);
-    m_canvasBrushButton = canvasButton(tr("Brush"), tr("Draw freehand strokes (pressure-sensitive tablets supported)"));
+    m_canvasBrushButton = canvasButton(tr("Brush"), tr("Draw freehand strokes across the canvas"));
     m_canvasBrushButton->setCheckable(true);
     m_canvasBrushButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_canvasEraserButton = canvasButton(tr("Eraser"), tr("Erase individual strokes under the pointer"));
@@ -473,6 +473,11 @@ void MainWindow::buildUi()
     drawTools->addWidget(m_canvasBrushButton);
     drawTools->addWidget(m_canvasEraserButton);
     drawLayout->addLayout(drawTools);
+    m_canvasBrushStyle = new QComboBox(drawPage);
+    m_canvasBrushStyle->addItem(tr("Pen · pressure width"), 0);
+    m_canvasBrushStyle->addItem(tr("Marker · solid width"), 1);
+    m_canvasBrushStyle->addItem(tr("Highlighter · translucent"), 2);
+    drawLayout->addWidget(m_canvasBrushStyle);
     auto *colorButton = canvasButton(
         tr("Colour · %1").arg(Theme::AccentInk.name()), tr("Choose the brush colour"));
     colorButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -505,12 +510,48 @@ void MainWindow::buildUi()
     opacityRow->addWidget(opacityLabel);
     opacityRow->addWidget(opacitySpin, 1);
     drawLayout->addLayout(opacityRow);
+    auto *pressureRow = new QHBoxLayout;
+    pressureRow->setSpacing(6);
+    m_canvasPressureBox = new QCheckBox(tr("Pressure"), drawPage);
+    m_canvasPressureBox->setChecked(true);
+    m_canvasPressureBox->setToolTip(tr("Use tablet pen pressure to vary stroke width (Pen only)"));
+    pressureRow->addWidget(m_canvasPressureBox);
+    pressureRow->addStretch(1);
+    drawLayout->addLayout(pressureRow);
+    auto *pressureMinRow = new QHBoxLayout;
+    pressureMinRow->setSpacing(6);
+    auto *pressureMinLabel = new QLabel(tr("Min width"), drawPage);
+    pressureMinLabel->setPalette(dim);
+    m_canvasPressureMin = new QDoubleSpinBox(drawPage);
+    m_canvasPressureMin->setRange(5.0, 100.0);
+    m_canvasPressureMin->setDecimals(0);
+    m_canvasPressureMin->setSingleStep(5.0);
+    m_canvasPressureMin->setSuffix(QStringLiteral(" %"));
+    m_canvasPressureMin->setValue(35.0);
+    m_canvasPressureMin->setToolTip(tr("Lightest tablet pressure still draws this fraction of the brush size"));
+    pressureMinRow->addWidget(pressureMinLabel);
+    pressureMinRow->addWidget(m_canvasPressureMin, 1);
+    drawLayout->addLayout(pressureMinRow);
+    auto *smoothRow = new QHBoxLayout;
+    smoothRow->setSpacing(6);
+    auto *smoothLabel = new QLabel(tr("Smoothing"), drawPage);
+    smoothLabel->setPalette(dim);
+    m_canvasSmoothing = new QDoubleSpinBox(drawPage);
+    m_canvasSmoothing->setRange(0.0, 90.0);
+    m_canvasSmoothing->setDecimals(0);
+    m_canvasSmoothing->setSingleStep(5.0);
+    m_canvasSmoothing->setSuffix(QStringLiteral(" %"));
+    m_canvasSmoothing->setValue(30.0);
+    m_canvasSmoothing->setToolTip(tr("Stabilizer strength: smooths hand jitter by averaging pointer samples"));
+    smoothRow->addWidget(smoothLabel);
+    smoothRow->addWidget(m_canvasSmoothing, 1);
+    drawLayout->addLayout(smoothRow);
     auto *newDrawingButton = canvasButton(
-        tr("New drawing object"), tr("Add a blank native drawing object at the viewport centre"));
+        tr("New drawing panel"), tr("Add an optional rectangular drawing panel; select it to draw inside"));
     newDrawingButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     drawLayout->addWidget(newDrawingButton);
     auto *clearStrokesButton = canvasButton(
-        tr("Clear selected strokes"), tr("Clear strokes from the selected drawing object"));
+        tr("Clear canvas ink"), tr("Clear every stroke on the whole-canvas drawing board"));
     clearStrokesButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     drawLayout->addWidget(clearStrokesButton);
     drawLayout->addStretch(1);
@@ -518,6 +559,9 @@ void MainWindow::buildUi()
     canvasBody->addWidget(selectionSidebar);
 
     m_canvas = new CanvasWidget(canvasPane);
+    m_canvas->setPressureEnabled(m_canvasPressureBox->isChecked());
+    m_canvas->setPressureMin(m_canvasPressureMin->value() / 100.0);
+    m_canvas->setSmoothing(m_canvasSmoothing->value() / 100.0);
     m_canvasInspector = new CanvasInspector(selectionScroll);
     m_canvasInspector->setCanvas(m_canvas);
     selectionScroll->setWidget(m_canvasInspector);
@@ -613,6 +657,10 @@ void MainWindow::buildUi()
                 m_canvasViewsButton->setChecked(false);
             }
             if (m_canvas->viewCaptureEnabled()) m_canvas->setViewCaptureEnabled(false);
+            if (m_canvas->hasSelection()
+                && m_canvas->selectedObject().kind != QLatin1String("drawing")) {
+                m_canvas->selectObjects({});
+            }
             m_canvas->setTool(CanvasWidget::Tool::Draw);
             if (m_canvasSidebarStack) m_canvasSidebarStack->setCurrentIndex(2);
             m_canvas->setFocus();
@@ -661,6 +709,50 @@ void MainWindow::buildUi()
         else { QSignalBlocker block(m_canvasEraserButton); m_canvasEraserButton->setChecked(true); }
         m_canvas->setFocus();
     });
+    connect(m_canvasBrushStyle, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this, widthSpin = m_canvasBrushWidth, opacitySpin]() {
+        if (!m_canvas) return;
+        const int index = m_canvasBrushStyle->currentData().toInt();
+        const auto style = index == 1 ? CanvasWidget::BrushStyle::Marker
+            : index == 2 ? CanvasWidget::BrushStyle::Highlighter
+            : CanvasWidget::BrushStyle::Pen;
+        m_canvas->setBrushStyle(style);
+        if (style == CanvasWidget::BrushStyle::Pen) {
+            m_canvasPressureBox->setEnabled(true);
+            m_canvasPressureBox->setChecked(true);
+            m_canvas->setPressureEnabled(true);
+            widthSpin->setValue(4.0);
+            opacitySpin->setValue(100.0);
+        } else if (style == CanvasWidget::BrushStyle::Marker) {
+            m_canvasPressureBox->setChecked(false);
+            m_canvasPressureBox->setEnabled(false);
+            m_canvas->setPressureEnabled(false);
+            widthSpin->setValue(10.0);
+            opacitySpin->setValue(100.0);
+        } else {
+            m_canvasPressureBox->setChecked(false);
+            m_canvasPressureBox->setEnabled(false);
+            m_canvas->setPressureEnabled(false);
+            widthSpin->setValue(24.0);
+            opacitySpin->setValue(35.0);
+        }
+        m_canvas->setBrush(m_canvas->brushColor(), widthSpin->value(),
+                           opacitySpin->value() / 100.0);
+        m_canvas->setFocus();
+    });
+    connect(m_canvasPressureBox, &QCheckBox::toggled, this, [this](bool on) {
+        if (m_canvas && m_canvas->brushStyle() == CanvasWidget::BrushStyle::Pen) {
+            m_canvas->setPressureEnabled(on);
+        }
+    });
+    connect(m_canvasPressureMin, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+            [this](double value) {
+        if (m_canvas) m_canvas->setPressureMin(value / 100.0);
+    });
+    connect(m_canvasSmoothing, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
+            [this](double value) {
+        if (m_canvas) m_canvas->setSmoothing(value / 100.0);
+    });
     connect(colorButton, &QPushButton::clicked, this, [this, colorButton, widthSpin = m_canvasBrushWidth,
                                                            opacitySpin]() {
         if (!m_canvas) return;
@@ -686,7 +778,7 @@ void MainWindow::buildUi()
     });
     connect(clearStrokesButton, &QPushButton::clicked, this, [this] {
         if (!m_canvas) return;
-        m_canvas->clearSelectedStrokes();
+        m_canvas->clearCanvasBoard();
         m_canvas->setFocus();
     });
     connect(removeViewButton, &QPushButton::clicked, this, [this] {
