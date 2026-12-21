@@ -61,6 +61,9 @@ public:
     // Exponential stabilizer: 0 = raw input, 0.9 = heavy smoothing.
     void setSmoothing(qreal fraction);
     qreal smoothing() const { return m_smoothing; }
+    // Canonical display list of the in-progress stroke (empty when idle);
+    // used by tests to prove live preview and final geometry are identical.
+    QJsonObject activeStrokeDisplay() const;
 
     bool hasSelection() const;
     CanvasObject selectedObject() const;
@@ -392,6 +395,16 @@ private:
     QPointF m_hoverView;
     bool m_hoverInside = false;
     qreal mappedPressure(qreal raw) const;
+    struct DraftTargetPlan
+    {
+        int index = -1;
+        bool board = true;
+        QRectF oldBounds;
+        QRectF newBounds;
+    };
+    DraftTargetPlan planDraftTarget() const;
+    CanvasStroke draftStrokeForBounds(const QRectF &bounds) const;
+    CanvasObject draftPreviewObject() const;
     bool beginDraftStroke(const QPointF &world, qreal pressure = 1.0,
                           bool straight = false);
     void extendDraftStroke(const QPointF &world, qreal pressure = 1.0);

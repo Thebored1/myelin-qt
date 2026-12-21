@@ -1162,6 +1162,11 @@ int main(int argc, char **argv)
                   && !widget.hasSelection(),
               "drawing board spans the full canvas and creates no selection box");
         const CanvasStroke &firstStroke = first.strokes.first();
+        const QPointF firstInkWorld = first.bounds().topLeft()
+            + QPointF(firstStroke.points.at(1).x() * first.w,
+                      firstStroke.points.at(1).y() * first.h);
+        const QJsonObject firstDisplayBefore = CanvasStrokes::display(first)
+            .value(QStringLiteral("strokes")).toArray().at(0).toObject();
         check(firstStroke.color == QStringLiteral("#ff8800")
                   && qAbs(firstStroke.width - 6.0) < 0.001
                   && qAbs(firstStroke.opacity - 0.8) < 0.001
@@ -1187,9 +1192,18 @@ int main(int argc, char **argv)
                   && !widget.hasSelection(),
               "drawing anywhere adds to the same whole-canvas board");
         drag(QPointF(200, 1600), QPointF(300, 1640), QPointF(400, 1620));
-        check(widget.canvas().objects.first().strokes.size() == 3
-                  && widget.canvas().objects.first().h > 1600.0,
+        const CanvasObject &grownBoard = widget.canvas().objects.first();
+        check(grownBoard.strokes.size() == 3 && grownBoard.h > 1600.0,
               "drawing lower on the sheet grows the board without a box");
+        const CanvasStroke &grownFirstStroke = grownBoard.strokes.first();
+        const QPointF firstInkAfterGrowth = grownBoard.bounds().topLeft()
+            + QPointF(grownFirstStroke.points.at(1).x() * grownBoard.w,
+                      grownFirstStroke.points.at(1).y() * grownBoard.h);
+        const QJsonObject firstDisplayAfter = CanvasStrokes::display(grownBoard)
+            .value(QStringLiteral("strokes")).toArray().at(0).toObject();
+        check(QLineF(firstInkWorld, firstInkAfterGrowth).length() < 0.05
+                  && firstDisplayAfter == firstDisplayBefore,
+              "growing the board keeps all existing stroke world coordinates fixed");
         widget.undo();
         check(widget.canvas().objects.first().strokes.size() == 2
                   && widget.canvas().objects.first().h < 1500.0,
@@ -1317,6 +1331,58 @@ int main(int argc, char **argv)
         tabletEvent(QEvent::TabletRelease, QPointF(740, 400), 0.2);
         check(!tablet.canvas().objects.first().strokes.last().pressures.size(),
               "highlighter brush ignores pressure and stays translucent");
+
+        // The live draft uses the exact canonical display calculation as the
+        // finalized stroke for low pressure and tapering inputs.
+        struct DraftCase { const char *name; qreal p0; qreal p1; qreal p2; qreal p3; };
+        const QVector<DraftCase> draftCases{
+            {"low pressure", 0.10, 0.12, 0.11, 0.10},
+            {"tapering", 0.10, 0.55, 0.95, 0.20},
+        };
+        for (const DraftCase &draftCase : draftCases) {
+            CanvasWidget draftWidget;
+            draftWidget.resize(1080, 700);
+            draftWidget.show();
+            settle(10);
+            CanvasWork draftWork;
+            draftWork.id = QStringLiteral("draft-display");
+            draftWidget.setCanvas(draftWork);
+            draftWidget.fitWorldRect(QRectF(0, 0, 1080, 700));
+            draftWidget.setTool(CanvasWidget::Tool::Draw);
+            draftWidget.setBrush(QColor(QStringLiteral("#b4c2dc")), 8.0, 0.9);
+            draftWidget.setPressureEnabled(true);
+            draftWidget.setPressureMin(0.05);
+            draftWidget.setSmoothing(0.0);
+            auto sendDraft = [&draftWidget](QEvent::Type type, const QPointF &world,
+                                            qreal pressure) {
+                const QPointF local = draftWidget.worldToViewport(world);
+                const Qt::MouseButton button = type == QEvent::TabletRelease
+                    ? Qt::NoButton : Qt::LeftButton;
+                const Qt::MouseButtons buttons = type == QEvent::TabletRelease
+                    ? Qt::NoButton : Qt::LeftButton;
+                QTabletEvent event(type, QPointingDevice::primaryPointingDevice(),
+                                   local, draftWidget.mapToGlobal(local), pressure,
+                                   0.0f, 0.0f, 0.0f, 0.0, 0.0f, Qt::NoModifier,
+                                   button, buttons);
+                QApplication::sendEvent(&draftWidget, &event);
+            };
+            sendDraft(QEvent::TabletPress, QPointF(180, 180), draftCase.p0);
+            sendDraft(QEvent::TabletMove, QPointF(260, 230), draftCase.p1);
+            sendDraft(QEvent::TabletMove, QPointF(340, 190), draftCase.p2);
+            const QJsonObject draftDisplay = draftWidget.activeStrokeDisplay();
+            check(!draftDisplay.value(QStringLiteral("strokes")).toArray().isEmpty(),
+                  draftCase.name == QLatin1String("low pressure")
+                      ? "live pressure draft produces canonical display geometry"
+                      : "live taper draft produces canonical display geometry");
+            sendDraft(QEvent::TabletRelease, QPointF(340, 190), draftCase.p2);
+            settle(10);
+            const QJsonObject finalDisplay = CanvasStrokes::display(
+                draftWidget.canvas().objects.first());
+            check(draftDisplay == finalDisplay,
+                  draftCase.name == QLatin1String("low pressure")
+                      ? "low-pressure draft display equals finalized stroke display"
+                      : "tapering draft display equals finalized stroke display");
+        }
 
         // Shift constrains a mouse stroke to a straight two-point segment.
         CanvasWidget lineWidget;

@@ -412,6 +412,60 @@ int main(int argc, char **argv)
         }
     }
 
+    // 1d. Committed proving storyboard fixture: sanitized export with six
+    // independently addressable native panel drawings, retained rejected
+    // alternative and a verified Shot 1 → script anchor link.
+    {
+        const QString folder = QStringLiteral(MYELIN_SOURCE_DIR) +
+            QStringLiteral("/tests/fixtures/storyboard-last-bearing");
+        const QByteArray fixtureBytes = readFile(folder + QStringLiteral("/work.json"));
+        const QJsonObject root = QJsonDocument::fromJson(fixtureBytes).object();
+        const QJsonObject work = root.value(QStringLiteral("work")).toObject();
+        int panelDrawings = 0;
+        int displayCount = 0;
+        bool globalBoard = false;
+        for (const QJsonValue &v : work.value(QStringLiteral("objects")).toArray()) {
+            const QJsonObject object = v.toObject();
+            if (object.value(QStringLiteral("kind")).toString() != QLatin1String("drawing")) continue;
+            ++panelDrawings;
+            if (object.value(QStringLiteral("drawing_display")).toObject()
+                    .value(QStringLiteral("strokes")).isArray()) ++displayCount;
+            if (object.value(QStringLiteral("canvas_board")).toBool()) globalBoard = true;
+        }
+        check(panelDrawings == 6 && displayCount == 6 && !globalBoard,
+              "storyboard fixture has six independent native drawing panels and no global board");
+        check(work.value(QStringLiteral("groups")).toArray().size() == 6
+                  && work.value(QStringLiteral("views")).toArray().size() == 6,
+              "storyboard fixture keeps six panel groups and six directed views");
+        bool verifiedScriptLink = false;
+        for (const QJsonValue &v : work.value(QStringLiteral("links")).toArray()) {
+            const QJsonObject link = v.toObject();
+            if (link.value(QStringLiteral("id")).toString()
+                    != QLatin1String("link-shot-1-script")) continue;
+            verifiedScriptLink = link.value(QStringLiteral("evidence_verified")).toBool()
+                && link.value(QStringLiteral("evidence_resolved")).toObject()
+                       .value(QStringLiteral("anchor_id")).toString()
+                       == QLatin1String("shot1script");
+        }
+        check(verifiedScriptLink, "storyboard fixture carries verified Shot 1 script anchor link");
+        bool rejectedAlternative = false;
+        for (const QJsonValue &v : root.value(QStringLiteral("alternatives")).toArray()) {
+            const QJsonObject alt = v.toObject();
+            if (alt.value(QStringLiteral("status")).toString() == QLatin1String("rejected")
+                && !alt.value(QStringLiteral("payload")).toObject()
+                        .value(QStringLiteral("objects")).toArray().isEmpty()) {
+                rejectedAlternative = true;
+            }
+        }
+        check(rejectedAlternative, "storyboard fixture retains the rejected Shot 4 alternative");
+        check(!fixtureBytes.contains("/home/") && !fixtureBytes.contains("/tmp/"),
+              "storyboard fixture is sanitized of absolute local paths");
+        check(QFileInfo::exists(folder + QStringLiteral("/work.html"))
+                  && QFileInfo::exists(folder + QStringLiteral("/sources/the-last-bearing-script.txt"))
+                  && QFileInfo::exists(folder + QStringLiteral("/phone-view-01.png")),
+              "storyboard fixture bundles exported reader, script source and phone captures");
+    }
+
     // Shared text Source used by verification/evidence tests.
     const QString sourcePath = sandbox.filePath(QStringLiteral("evidence.txt"));
     {

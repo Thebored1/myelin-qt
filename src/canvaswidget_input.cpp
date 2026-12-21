@@ -1,5 +1,6 @@
 #include "canvaswidget.h"
 
+#include "canvasvisuals.h"
 #include "pinchzoom.h"
 #include "theme.h"
 
@@ -136,9 +137,25 @@ void CanvasWidget::extendDraftStroke(const QPointF &world, qreal pressure)
     update();
 }
 
-void CanvasWidget::endDraftStroke()
+void remapStrokePoints(CanvasObject &object, const QRectF &oldBounds,
+                       const QRectF &newBounds)
 {
-    if (m_draftStrokePoints.isEmpty()) return;
+    const qreal oldW = qMax<qreal>(0.001, oldBounds.width());
+    const qreal oldH = qMax<qreal>(0.001, oldBounds.height());
+    const qreal newW = qMax<qreal>(0.001, newBounds.width());
+    const qreal newH = qMax<qreal>(0.001, newBounds.height());
+    for (CanvasStroke &existing : object.strokes) {
+        for (QPointF &point : existing.points) {
+            point.setX(qBound<qreal>(0.0, (oldBounds.x() + point.x() * oldW - newBounds.x()) / newW, 1.0));
+            point.setY(qBound<qreal>(0.0, (oldBounds.y() + point.y() * oldH - newBounds.y()) / newH, 1.0));
+        }
+    }
+}
+
+CanvasWidget::DraftTargetPlan CanvasWidget::planDraftTarget() const
+{
+    DraftTargetPlan plan;
+    if (m_draftStrokePoints.isEmpty()) return plan;
     const QPointF first = m_draftStrokePoints.first();
     qreal minX = first.x(), maxX = first.x(), minY = first.y(), maxY = first.y();
     for (const QPointF &point : std::as_const(m_draftStrokePoints)) {
@@ -161,36 +178,33 @@ void CanvasWidget::endDraftStroke()
             targetIndex = -1;
         }
     }
-    const bool boardTarget = !panelTarget;
-
-    QRectF oldBounds;
-    QRectF newBounds;
-    CanvasObject created;
-    if (boardTarget) {
+    plan.index = targetIndex;
+    plan.board = !panelTarget;
+    if (plan.board) {
         if (targetIndex >= 0) {
-            oldBounds = m_canvas.objects.at(targetIndex).bounds();
-            const qreal height = qMax<qreal>(oldBounds.height(), padded.bottom());
-            newBounds = QRectF(0, 0, CanvasWork::kWidth, qMax<qreal>(20.0, height));
+            plan.oldBounds = m_canvas.objects.at(targetIndex).bounds();
+            const qreal height = qMax<qreal>(plan.oldBounds.height(), padded.bottom());
+            plan.newBounds = QRectF(0, 0, CanvasWork::kWidth, qMax<qreal>(20.0, height));
         } else {
-            newBounds = QRectF(0, 0, CanvasWork::kWidth,
-                               qMax<qreal>(1440.0, qMax<qreal>(20.0, padded.bottom())));
-            created.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            created.kind = QStringLiteral("drawing");
-            created.canvasBoard = true;
+            plan.newBounds = QRectF(0, 0, CanvasWork::kWidth,
+                                    qMax<qreal>(1440.0, qMax<qreal>(20.0, padded.bottom())));
         }
     } else if (targetIndex >= 0) {
-        oldBounds = m_canvas.objects.at(targetIndex).bounds();
-        const QRectF expanded = oldBounds.united(padded);
+        plan.oldBounds = m_canvas.objects.at(targetIndex).bounds();
+        const QRectF expanded = plan.oldBounds.united(padded);
         const qreal left = qBound<qreal>(0.0, expanded.left(), CanvasWork::kWidth);
         const qreal right = qMin<qreal>(CanvasWork::kWidth, expanded.right());
-        const qreal width = qMin<qreal>(CanvasWork::kWidth,
-                                        qMax<qreal>(20.0, right - left));
+        const qreal width = qMin<qreal>(CanvasWork::kWidth, qMax<qreal>(20.0, right - left));
         const qreal x = qBound<qreal>(0.0, left, CanvasWork::kWidth - width);
         const qreal top = qMax<qreal>(0.0, expanded.top());
         const qreal height = qMax<qreal>(20.0, expanded.bottom() - top);
-        newBounds = QRectF(x, top, width, height);
+        plan.newBounds = QRectF(x, top, width, height);
     }
+    return plan;
+}
 
+CanvasStroke CanvasWidget::draftStrokeForBounds(const QRectF &bounds) const
+{
     CanvasStroke stroke;
     stroke.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     stroke.color = m_brushColor.alpha() < 255 ? m_brushColor.name(QColor::HexArgb)
@@ -200,26 +214,60 @@ void CanvasWidget::endDraftStroke()
     stroke.points.reserve(m_draftStrokePoints.size());
     for (const QPointF &point : std::as_const(m_draftStrokePoints)) {
         stroke.points.append(QPointF(
-            qBound<qreal>(0.0, (point.x() - newBounds.x()) / qMax<qreal>(0.001, newBounds.width()), 1.0),
-            qBound<qreal>(0.0, (point.y() - newBounds.y()) / qMax<qreal>(0.001, newBounds.height()), 1.0)));
+            qBound<qreal>(0.0, (point.x() - bounds.x()) / qMax<qreal>(0.001, bounds.width()), 1.0),
+            qBound<qreal>(0.0, (point.y() - bounds.y()) / qMax<qreal>(0.001, bounds.height()), 1.0)));
     }
     if (m_draftUsesPressure && m_draftStrokePressures.size() == m_draftStrokePoints.size()) {
         stroke.pressures = m_draftStrokePressures;
     }
+    return stroke;
+}
+
+CanvasObject CanvasWidget::draftPreviewObject() const
+{
+    if (m_draftStrokePoints.isEmpty()) return {};
+    const DraftTargetPlan plan = planDraftTarget();
+    if (plan.newBounds.width() <= 0 || plan.newBounds.height() <= 0) return {};
+    CanvasObject preview;
+    preview.id = QStringLiteral("__draft-stroke__");
+    preview.kind = QStringLiteral("drawing");
+    preview.x = plan.newBounds.x();
+    preview.y = plan.newBounds.y();
+    preview.w = plan.newBounds.width();
+    preview.h = plan.newBounds.height();
+    preview.canvasBoard = plan.board;
+    preview.strokes.append(draftStrokeForBounds(plan.newBounds));
+    return preview;
+}
+
+QJsonObject CanvasWidget::activeStrokeDisplay() const
+{
+    if (m_draftStrokePoints.isEmpty()) return {};
+    return CanvasStrokes::display(draftPreviewObject());
+}
+
+void CanvasWidget::endDraftStroke()
+{
+    if (m_draftStrokePoints.isEmpty()) return;
+    const DraftTargetPlan plan = planDraftTarget();
+    const int targetIndex = plan.index;
+    const bool boardTarget = plan.board;
+    const QRectF oldBounds = plan.oldBounds;
+    const QRectF newBounds = plan.newBounds;
+    CanvasObject created;
+    if (targetIndex < 0) {
+        created.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        created.kind = QStringLiteral("drawing");
+        created.canvasBoard = boardTarget;
+    }
+    const CanvasStroke stroke = draftStrokeForBounds(newBounds);
 
     if (targetIndex >= 0) {
         unindexObject(targetIndex, oldBounds);
         CanvasObject &object = m_canvas.objects[targetIndex];
-        const qreal oldW = qMax<qreal>(0.001, object.w);
-        const qreal oldH = qMax<qreal>(0.001, object.h);
-        for (CanvasStroke &existing : object.strokes) {
-            for (QPointF &point : existing.points) {
-                point.setX(qBound<qreal>(0.0, (object.x + point.x() * oldW - newBounds.x())
-                                                  / qMax<qreal>(0.001, newBounds.width()), 1.0));
-                point.setY(qBound<qreal>(0.0, (object.y + point.y() * oldH - newBounds.y())
-                                                  / qMax<qreal>(0.001, newBounds.height()), 1.0));
-            }
-        }
+        // Board growth and panel expansion remap every existing stroke from
+        // old bounds into the new bounds so world-space ink never moves.
+        remapStrokePoints(object, oldBounds, newBounds);
         object.x = newBounds.x();
         object.y = newBounds.y();
         object.w = newBounds.width();

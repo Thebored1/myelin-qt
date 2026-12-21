@@ -354,50 +354,15 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
 void CanvasWidget::paintDraftStroke(QPainter &painter)
 {
     if (m_draftStrokePoints.isEmpty()) return;
-    const qreal s = currentScale();
-    const QColor color = m_brushColor;
-    if (color.alpha() <= 0 || m_brushOpacity <= 0.0) return;
+    // Preview is painted from the same canonical display calculation as the
+    // finalized stroke, so pressure buckets, clamps and geometry cannot change
+    // when the pen lifts.
+    const CanvasObject preview = draftPreviewObject();
+    if (preview.id.isEmpty()) return;
+    const QJsonObject display = CanvasStrokes::display(preview);
     painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    QColor paintColor = color;
-    paintColor.setAlphaF(paintColor.alphaF() * m_brushOpacity);
-    auto viewPoint = [this](const QPointF &world) { return worldToViewport(world); };
-    if (m_draftStrokePoints.size() == 1) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(paintColor);
-        const qreal radius = qMax<qreal>(0.5, m_brushWidth * s / 2.0);
-        painter.drawEllipse(viewPoint(m_draftStrokePoints.first()), radius, radius);
-        painter.restore();
-        return;
-    }
-    const bool varying = m_draftUsesPressure
-        && m_draftStrokePressures.size() == m_draftStrokePoints.size();
-    if (varying) {
-        for (int i = 1; i < m_draftStrokePoints.size(); ++i) {
-            const QPointF a = viewPoint(m_draftStrokePoints.at(i - 1));
-            const QPointF c = viewPoint(m_draftStrokePoints.at(i));
-            const qreal pressure = qBound<qreal>(
-                0.15, (m_draftStrokePressures.at(i - 1) + m_draftStrokePressures.at(i)) / 2.0, 2.0);
-            painter.setPen(QPen(paintColor, qMax<qreal>(0.5, m_brushWidth * s * pressure),
-                                Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawLine(a, c);
-        }
-    } else {
-        QPainterPath path;
-        path.moveTo(viewPoint(m_draftStrokePoints.first()));
-        for (int i = 1; i < m_draftStrokePoints.size(); ++i) {
-            const QPointF point = viewPoint(m_draftStrokePoints.at(i));
-            if (i + 1 < m_draftStrokePoints.size()) {
-                const QPointF next = viewPoint(m_draftStrokePoints.at(i + 1));
-                path.quadTo(point, (point + next) / 2.0);
-            } else {
-                path.lineTo(point);
-            }
-        }
-        painter.setPen(QPen(paintColor, qMax<qreal>(0.5, m_brushWidth * s),
-                            Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        painter.drawPath(path);
-    }
+    painter.translate(preview.x, preview.y);
+    CanvasStrokes::paintDisplay(painter, display);
     painter.restore();
 }
 

@@ -408,9 +408,12 @@ void CanvasWidget::updateSelectedObject(const CanvasObject &object)
     next.w = qMax<qreal>(40, next.w);
     next.h = qMax<qreal>(30, next.h);
     if (next.canvasBoard) {
+        // Board extent is owned by drawing growth, never by box editing;
+        // changing h here without remapping ink would move existing strokes.
         next.x = 0;
         next.y = 0;
         next.w = CanvasWork::kWidth;
+        next.h = m_canvas.objects.at(index).h;
     }
     clampObjectToSheet(next);
     next.opacity = qBound<qreal>(0.0, next.opacity, 1.0);
