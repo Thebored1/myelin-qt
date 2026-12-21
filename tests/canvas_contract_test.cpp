@@ -414,17 +414,53 @@ int main(int argc, char **argv)
 
     // 1d. Committed proving storyboard fixture: sanitized export with six
     // independently addressable native panel drawings, retained rejected
-    // alternative and a verified Shot 1 → script anchor link.
+    // alternative and a verified Shot 1 → script anchor link. Reconstruct the
+    // Work with local source paths and independently hash/verify the bundled
+    // script, offsets, quote and all evidence instead of trusting export flags.
     {
-        const QString folder = QStringLiteral(MYELIN_SOURCE_DIR) +
-            QStringLiteral("/tests/fixtures/storyboard-last-bearing");
+        const QString folder = QDir(QStringLiteral(MYELIN_SOURCE_DIR)).absoluteFilePath(
+            QStringLiteral("tests/fixtures/storyboard-last-bearing"));
         const QByteArray fixtureBytes = readFile(folder + QStringLiteral("/work.json"));
         const QJsonObject root = QJsonDocument::fromJson(fixtureBytes).object();
-        const QJsonObject work = root.value(QStringLiteral("work")).toObject();
+        const QJsonObject rawWork = root.value(QStringLiteral("work")).toObject();
+        const auto localize = [&folder](const QString &relative) {
+            return QDir(folder).absoluteFilePath(relative);
+        };
+        QJsonObject mapped = rawWork;
+        QJsonArray mappedObjects;
+        for (const QJsonValue &v : rawWork.value(QStringLiteral("objects")).toArray()) {
+            QJsonObject object = v.toObject();
+            const QString path = object.value(QStringLiteral("source_path")).toString();
+            if (!path.isEmpty() && !QDir::isAbsolutePath(path)) {
+                object.insert(QStringLiteral("source_path"), localize(path));
+            }
+            mappedObjects.append(object);
+        }
+        mapped.insert(QStringLiteral("objects"), mappedObjects);
+        QJsonArray mappedSources;
+        for (const QJsonValue &v : rawWork.value(QStringLiteral("sources")).toArray()) {
+            const QString path = v.toString();
+            mappedSources.append(QDir::isAbsolutePath(path) ? path : localize(path));
+        }
+        mapped.insert(QStringLiteral("sources"), mappedSources);
+        QJsonObject mappedHashes;
+        const QJsonObject rawHashes = rawWork.value(QStringLiteral("source_hashes")).toObject();
+        for (auto it = rawHashes.constBegin(); it != rawHashes.constEnd(); ++it) {
+            const QString key = it.key();
+            mappedHashes.insert(QDir::isAbsolutePath(key) ? key : localize(key), it.value());
+        }
+        mapped.insert(QStringLiteral("source_hashes"), mappedHashes);
+        QString fixtureError;
+        check(CanvasMigrations::migrateAndValidate(mapped, &fixtureError),
+              "storyboard fixture Work reconstructs and validates with shared schema rules");
+        CanvasWork work = CanvasWork::fromJson(mapped);
+        work.stages.clear();
+        work.alternatives.clear();
+
         int panelDrawings = 0;
         int displayCount = 0;
         bool globalBoard = false;
-        for (const QJsonValue &v : work.value(QStringLiteral("objects")).toArray()) {
+        for (const QJsonValue &v : rawWork.value(QStringLiteral("objects")).toArray()) {
             const QJsonObject object = v.toObject();
             if (object.value(QStringLiteral("kind")).toString() != QLatin1String("drawing")) continue;
             ++panelDrawings;
@@ -434,20 +470,8 @@ int main(int argc, char **argv)
         }
         check(panelDrawings == 6 && displayCount == 6 && !globalBoard,
               "storyboard fixture has six independent native drawing panels and no global board");
-        check(work.value(QStringLiteral("groups")).toArray().size() == 6
-                  && work.value(QStringLiteral("views")).toArray().size() == 6,
+        check(work.groups.size() == 6 && work.views.size() == 6,
               "storyboard fixture keeps six panel groups and six directed views");
-        bool verifiedScriptLink = false;
-        for (const QJsonValue &v : work.value(QStringLiteral("links")).toArray()) {
-            const QJsonObject link = v.toObject();
-            if (link.value(QStringLiteral("id")).toString()
-                    != QLatin1String("link-shot-1-script")) continue;
-            verifiedScriptLink = link.value(QStringLiteral("evidence_verified")).toBool()
-                && link.value(QStringLiteral("evidence_resolved")).toObject()
-                       .value(QStringLiteral("anchor_id")).toString()
-                       == QLatin1String("shot1script");
-        }
-        check(verifiedScriptLink, "storyboard fixture carries verified Shot 1 script anchor link");
         bool rejectedAlternative = false;
         for (const QJsonValue &v : root.value(QStringLiteral("alternatives")).toArray()) {
             const QJsonObject alt = v.toObject();
@@ -460,10 +484,159 @@ int main(int argc, char **argv)
         check(rejectedAlternative, "storyboard fixture retains the rejected Shot 4 alternative");
         check(!fixtureBytes.contains("/home/") && !fixtureBytes.contains("/tmp/"),
               "storyboard fixture is sanitized of absolute local paths");
+
+        QStringList sourceErrors;
+        check(CanvasValidation::verifyWorkSources(work, &sourceErrors) && sourceErrors.isEmpty(),
+              "storyboard fixture bundled source bytes verify against recorded revisions");
+        CanvasLink scriptLink;
+        for (const CanvasLink &link : work.links) {
+            if (link.id == QLatin1String("link-shot-1-script")) scriptLink = link;
+        }
+        const CanvasObject *scriptSource = nullptr;
+        for (const CanvasObject &object : work.objects) {
+            if (object.id == scriptLink.toId) scriptSource = &object;
+        }
+        check(scriptSource != nullptr && scriptSource->kind == QLatin1String("source")
+                  && scriptSource->sourcePath.endsWith(QStringLiteral("the-last-bearing-script.txt")),
+              "storyboard fixture script link targets the bundled script source");
+        if (scriptSource) {
+            const QByteArray actualSha = AnchorResolver::fileSha256(scriptSource->sourcePath);
+            const QString actualHex = QString::fromLatin1(actualSha.toHex());
+            const QString scriptText = QString::fromUtf8(readFile(scriptSource->sourcePath));
+            const QString expectedQuote = QStringLiteral("Storm shadow swallows the coast.");
+            const int expectedStart = scriptText.indexOf(expectedQuote);
+            check(actualSha.size() == 32
+                      && scriptSource->sourceRevision == actualHex
+                      && scriptLink.evidenceRevision == actualHex
+                      && scriptLink.evidenceSourceId == scriptSource->sourceId
+                      && scriptSource->sourceSha256 == actualSha,
+                  "storyboard fixture script bytes hash to its source/revision identity");
+            check(expectedStart >= 0, "storyboard script contains the anchored sentence");
+            Anchor anchor = AnchorResolver::make(scriptText, 0, expectedStart,
+                                                 expectedStart + expectedQuote.size(),
+                                                 actualSha, scriptSource->sourcePath);
+            anchor.id = QStringLiteral("shot1script");
+            anchor.sourceKind = scriptSource->sourceKind;
+            anchor.sourceId = scriptSource->sourceId;
+            const CanvasValidation::AnchorLookup lookup =
+                [&anchor, &scriptLink](const QString &noteId, const QString &anchorId,
+                                       Anchor *out) {
+                    if (noteId != scriptLink.evidenceNoteId || anchorId != anchor.id) return false;
+                    if (out) *out = anchor;
+                    return true;
+                };
+            const CanvasValidation::EvidenceResult evidence =
+                CanvasValidation::verifyEvidence(work, scriptLink, lookup);
+            check(evidence.ok && evidence.verified
+                      && evidence.anchorId == QLatin1String("shot1script")
+                      && evidence.quote == expectedQuote
+                      && evidence.start == expectedStart
+                      && evidence.end == expectedStart + expectedQuote.size()
+                      && evidence.revision == actualHex,
+                  "shared evidence validator resolves the script anchor offsets/quote independently");
+            const QJsonObject exportedLink = rawWork.value(QStringLiteral("links")).toArray()
+                .at([&] {
+                    int index = -1;
+                    const QJsonArray links = rawWork.value(QStringLiteral("links")).toArray();
+                    for (int i = 0; i < links.size(); ++i) {
+                        if (links.at(i).toObject().value(QStringLiteral("id")).toString()
+                            == QLatin1String("link-shot-1-script")) index = i;
+                    }
+                    return index;
+                }()).toObject();
+            const QJsonObject resolved = exportedLink.value(QStringLiteral("evidence_resolved")).toObject();
+            check(resolved.value(QStringLiteral("start")).toInt() == expectedStart
+                      && resolved.value(QStringLiteral("end")).toInt()
+                             == expectedStart + expectedQuote.size()
+                      && resolved.value(QStringLiteral("text")).toString() == expectedQuote
+                      && resolved.value(QStringLiteral("anchor_id")).toString()
+                             == QLatin1String("shot1script"),
+                  "exported evidence_resolved offsets and quote match independent script slicing");
+            QStringList evidenceErrors;
+            check(CanvasValidation::verifyAllEvidence(work, &evidenceErrors, lookup)
+                      && evidenceErrors.isEmpty(),
+                  "all storyboard fixture evidence links verify through the shared validator");
+        }
         check(QFileInfo::exists(folder + QStringLiteral("/work.html"))
-                  && QFileInfo::exists(folder + QStringLiteral("/sources/the-last-bearing-script.txt"))
                   && QFileInfo::exists(folder + QStringLiteral("/phone-view-01.png")),
-              "storyboard fixture bundles exported reader, script source and phone captures");
+              "storyboard fixture bundles exported reader and phone captures");
+    }
+
+    // 1e. Committed artistic proving Work: all three storyboard panels are
+    // built primarily from native pressure strokes (no imported images), and
+    // Panel 1 retains a rejected *drawn* alternative, not a crop decision.
+    {
+        const QString folder = QDir(QStringLiteral(MYELIN_SOURCE_DIR)).absoluteFilePath(
+            QStringLiteral("tests/fixtures/storyboard-artistic"));
+        const QByteArray fixtureBytes = readFile(folder + QStringLiteral("/work.json"));
+        const QJsonObject root = QJsonDocument::fromJson(fixtureBytes).object();
+        const QJsonObject work = root.value(QStringLiteral("work")).toObject();
+        int drawingCount = 0;
+        int sourceCount = 0;
+        int totalStrokes = 0;
+        QHash<QString, QJsonObject> liveDrawings;
+        for (const QJsonValue &v : work.value(QStringLiteral("objects")).toArray()) {
+            const QJsonObject object = v.toObject();
+            if (object.value(QStringLiteral("kind")).toString() == QLatin1String("source")) {
+                ++sourceCount;
+            }
+            if (object.value(QStringLiteral("kind")).toString() != QLatin1String("drawing")) continue;
+            ++drawingCount;
+            totalStrokes += object.value(QStringLiteral("strokes")).toArray().size();
+            check(object.value(QStringLiteral("drawing_display")).toObject()
+                      .value(QStringLiteral("strokes")).toArray().size()
+                      == object.value(QStringLiteral("strokes")).toArray().size(),
+                  "artistic panel export carries canonical display strokes for every live stroke");
+            check(!object.value(QStringLiteral("canvas_board")).toBool(),
+                  "artistic panel drawings are independent panels, not a global board");
+            liveDrawings.insert(object.value(QStringLiteral("id")).toString(), object);
+        }
+        check(drawingCount == 3 && sourceCount == 0,
+              "artistic proving Work has three native-drawn panels and no imported imagery");
+        check(totalStrokes >= 300,
+              "artistic proving Work contains substantial native stroke work");
+        const QJsonObject lantern = liveDrawings.value(QStringLiteral("drawn-panel-1-sketch"));
+        check(lantern.value(QStringLiteral("strokes")).toArray().size() >= 100,
+              "lantern panel is primarily built from native pressure strokes");
+        bool panelGrouped = false;
+        for (const QJsonValue &v : work.value(QStringLiteral("groups")).toArray()) {
+            const QJsonObject group = v.toObject();
+            if (group.value(QStringLiteral("id")).toString()
+                    == QLatin1String("group-drawn-panel-1")
+                && group.value(QStringLiteral("objects")).toArray().contains(
+                       QJsonValue(QStringLiteral("drawn-panel-1-sketch")))) {
+                panelGrouped = true;
+            }
+        }
+        check(panelGrouped, "drawn lantern panel is an addressable group member");
+        bool rejectedDrawnAlternative = false;
+        for (const QJsonValue &v : root.value(QStringLiteral("alternatives")).toArray()) {
+            const QJsonObject alt = v.toObject();
+            if (alt.value(QStringLiteral("status")).toString() != QLatin1String("rejected")
+                || alt.value(QStringLiteral("id")).toString()
+                       != QLatin1String("alt-lantern-resketch")) continue;
+            const QJsonObject payload = alt.value(QStringLiteral("payload")).toObject();
+            for (const QJsonValue &ov : payload.value(QStringLiteral("objects")).toArray()) {
+                const QJsonObject object = ov.toObject();
+                if (object.value(QStringLiteral("id")).toString()
+                    != QLatin1String("drawn-panel-1-sketch")) continue;
+                const QJsonObject altDisplay = object.value(QStringLiteral("drawing_display")).toObject();
+                rejectedDrawnAlternative =
+                    object.value(QStringLiteral("kind")).toString() == QLatin1String("drawing")
+                    && object.value(QStringLiteral("strokes")).toArray().size() >= 30
+                    && altDisplay.value(QStringLiteral("strokes")).toArray().size()
+                           == object.value(QStringLiteral("strokes")).toArray().size()
+                    && altDisplay != lantern.value(QStringLiteral("drawing_display")).toObject();
+            }
+        }
+        check(rejectedDrawnAlternative,
+              "retained rejected alternative is a different native drawn stroke set");
+        check(!fixtureBytes.contains("/home/") && !fixtureBytes.contains("/tmp/"),
+              "artistic storyboard fixture is sanitized of absolute local paths");
+        check(QFileInfo::exists(folder + QStringLiteral("/work.html"))
+                  && QFileInfo::exists(folder + QStringLiteral("/phone-view-01.png"))
+                  && QFileInfo::exists(folder + QStringLiteral("/phone-view-03.png")),
+              "artistic fixture bundles exported reader and 390x844 route captures");
     }
 
     // Shared text Source used by verification/evidence tests.

@@ -159,5 +159,17 @@ evidence, route, asset) and verifies `allErrors()` preserves all five concrete
 phase-labelled failures. UI interaction smoke tests stay separate in
 `tests/regression_test.cpp`, including whole-canvas board drawing/expansion,
 stroke-only hit testing, optional panel targeting, eraser/clear undo/redo, mapped
-tablet pressure samples, marker/highlighter pressure behavior, Shift straight lines,
-Draw-tile toggling, and drawing history across restarts.
+tablet pressure samples, marker/highlighter pressure behavior, draft/final
+display equality for low-pressure and tapering strokes, board growth preserving
+existing stroke world coordinates, Shift straight lines, Draw-tile toggling,
+and drawing history across restarts.
+
+Committed proving fixtures under `tests/fixtures/storyboard-last-bearing/`
+(editor/export contract export) and `tests/fixtures/storyboard-artistic/`
+(all-native drawn panels with a rejected drawn alternative) are independently
+checked by the contract test: the first reconstructs a Work from sanitized
+relative paths, rehashes bundled source bytes, builds the script anchor from
+actual offsets/slicing and runs the shared `verifyEvidence`/`verifyAllEvidence`
+validators instead of trusting exported flags; the second verifies three
+native-drawn panels (>300 strokes total), no imported imagery and a rejected
+alternative whose `drawing_display` differs from the live drawn panel.
