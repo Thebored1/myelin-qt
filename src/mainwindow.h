@@ -261,7 +261,7 @@ private:
     QThreadPool *m_libraryPool = nullptr;               // one worker; joined on destruction
     std::shared_ptr<std::atomic<bool>> m_libraryCancel; // the latest build's cancel flag
     class NavItem *m_navHome = nullptr;
-    class SegmentedTabs *m_homeTabs = nullptr;
+    class QComboBox *m_workFilter = nullptr;
     class NotesTable *m_notesTable = nullptr;
     QLabel *m_crumb = nullptr;
     class FindBar *m_noteFind = nullptr;

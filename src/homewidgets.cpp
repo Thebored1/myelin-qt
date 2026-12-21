@@ -646,3 +646,45 @@ void HomeSearchList::setSearchItems(const QVector<HomeSearch::Item> &items)
     }
     setVisible(!items.isEmpty());
 }
+
+
+// ---------------------------------------------------------------- WorkList
+namespace WorkList {
+void Delegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
+                     const QModelIndex &index) const
+{
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing, true);
+    const QRect r = option.rect.adjusted(0, 1, 0, -1);
+    const bool selected = option.state & QStyle::State_Selected;
+    const bool hover = option.state & QStyle::State_MouseOver;
+    if (selected || hover) {
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(selected ? Theme::Selected : Theme::Hover);
+        painter->drawRoundedRect(QRectF(r), Theme::RadiusControl, Theme::RadiusControl);
+    }
+    QFont tagFont(Theme::InterfaceMonoFamily);
+    tagFont.setPixelSize(8);
+    tagFont.setBold(true);
+    painter->setFont(tagFont);
+    painter->setPen(selected ? Theme::AccentInk : Theme::TextMuted);
+    const QRect tagRect(r.left() + 5, r.top() + 3, 42, r.height() - 6);
+    painter->drawText(tagRect, Qt::AlignCenter, index.data(KindRole).toString());
+    QFont titleFont = option.font;
+    titleFont.setPixelSize(13);
+    painter->setFont(titleFont);
+    painter->setPen(selected || hover ? Theme::Text : Theme::TextDim);
+    const QRect titleRect(tagRect.right() + 7, r.top(),
+                          qMax(20, r.right() - tagRect.right() - 9), r.height());
+    painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignVCenter,
+                      QFontMetrics(titleFont).elidedText(
+                          index.data(Qt::DisplayRole).toString(), Qt::ElideRight,
+                          titleRect.width()));
+    painter->restore();
+}
+
+QSize Delegate::sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const
+{
+    return QSize(option.rect.width(), 34);
+}
+} // namespace WorkList

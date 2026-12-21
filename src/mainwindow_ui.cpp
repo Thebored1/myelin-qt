@@ -864,7 +864,48 @@ void MainWindow::buildUi()
     sidebarLayout->addWidget(m_navHome);
     sidebarLayout->addWidget(navSearch);
     sidebarLayout->addWidget(navNew);
-    sidebarLayout->addSpacing(18);
+    sidebarLayout->addSpacing(14);
+
+    // Work list lives in the sidebar; the dropdown filters work by media
+    // type instead of putting media tabs across Home's main panel.
+    auto *workHeader = new QHBoxLayout;
+    workHeader->setContentsMargins(10, 0, 0, 4);
+    workHeader->setSpacing(6);
+    auto *workSection = new QLabel(tr("WORK"), sidebar);
+    workSection->setObjectName(QStringLiteral("Section"));
+    m_workFilter = new QComboBox(sidebar);
+    m_workFilter->setObjectName(QStringLiteral("WorkFilter"));
+    m_workFilter->setAccessibleName(tr("Work filter"));
+    m_workFilter->setToolTip(tr("Filter sidebar work by media type"));
+    m_workFilter->addItem(tr("All work"), 0);
+    m_workFilter->addItem(tr("Notes"), 1);
+    m_workFilter->addItem(tr("Documents"), 2);
+    m_workFilter->addItem(tr("Images"), 3);
+    m_workFilter->addItem(tr("Canvases"), 4);
+    m_workFilter->setFixedHeight(26);
+    m_workFilter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    workHeader->addWidget(workSection);
+    workHeader->addWidget(m_workFilter, 1);
+    sidebarLayout->addLayout(workHeader);
+
+    m_list = new QListWidget(sidebar);
+    m_list->setObjectName(QStringLiteral("WorkList"));
+    m_list->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_list->setFrameShape(QFrame::NoFrame);
+    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_list->setTextElideMode(Qt::ElideRight);
+    m_list->setMouseTracking(true);
+    m_list->viewport()->setAttribute(Qt::WA_Hover, true);
+    m_list->setItemDelegate(new WorkList::Delegate(m_list));
+    m_list->setUniformItemSizes(true);
+    {
+        QPalette pal = m_list->palette();
+        pal.setColor(QPalette::Base, Theme::Canvas);
+        m_list->setPalette(pal);
+    }
+    sidebarLayout->addWidget(m_list, 2);
+    sidebarLayout->addSpacing(12);
+
     // Sources library: every source used across the work, by identity.
     m_librarySection = new QLabel(tr("SOURCES"), sidebar);
     m_librarySection->setObjectName(QStringLiteral("Section"));
@@ -907,20 +948,6 @@ void MainWindow::buildUi()
     });
     connect(m_sourceLibrary, &QWidget::customContextMenuRequested, this,
             &MainWindow::showSourceLibraryMenu);
-    // The work list is not shown (Home's table lists every work); it remains
-    // the current-work selection model that opening/deleting work uses.
-    m_list = new QListWidget(sidebar);
-    m_list->hide();
-    m_list->setObjectName(QStringLiteral("WorkList"));
-    m_list->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_list->setFrameShape(QFrame::NoFrame);
-    m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_list->setTextElideMode(Qt::ElideRight);
-    {
-        QPalette pal = m_list->palette();
-        pal.setColor(QPalette::Base, Theme::Canvas);
-        m_list->setPalette(pal);
-    }
     homeLayout->addWidget(sidebar);
 
     // Home panel: breadcrumb, filter tabs, search, actions, the notes table.
@@ -965,9 +992,6 @@ void MainWindow::buildUi()
     auto *toolRow = new QHBoxLayout;
     toolRow->setContentsMargins(16, 4, 16, 12);
     toolRow->setSpacing(8);
-    m_homeTabs = new SegmentedTabs({tr("All"), tr("Notes"), tr("Documents"), tr("Canvases")},
-                                   homeMain);
-    toolRow->addWidget(m_homeTabs);
     toolRow->addStretch(1);
     m_search = new QLineEdit(homeMain);
     m_search->setPlaceholderText(tr("Search all media…"));
@@ -1002,11 +1026,13 @@ void MainWindow::buildUi()
         openWork(id);
         showNoteScreen();
     };
-    m_homeTabs->changed = [this](int index) {
-        Q_UNUSED(index);
-        updateHomeCrumb();
-        rebuildRecent();
-    };
+    connect(m_workFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) {
+                m_filterCacheValid = false;
+                populateWorkList(true);
+                updateHomeCrumb();
+                rebuildRecent();
+            });
 
     // Sources pane (styles itself as a pane)
     m_sources = new SourcePane(splitter);

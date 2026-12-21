@@ -13,6 +13,7 @@
 #include "liquidview.h"
 #include "markdowneditor.h"
 #include "mainwindow.h"
+#include "homewidgets.h"
 #include "exporter.h"
 #include "historystore.h"
 #include "paragraphindex.h"
@@ -25,6 +26,7 @@
 #include "sourcepane.h"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -593,6 +595,63 @@ int main(int argc, char **argv)
                               && canvas->tool() == CanvasWidget::Tool::Select,
                           "Draw toggles off back to the selection tool");
                 }
+            }
+
+            // Home: work list lives in the sidebar with a media-type dropdown;
+            // the old segmented media tabs are gone and the main table follows
+            // the same filter.
+            window.showHome();
+            settle(30);
+            auto *workFilter = window.findChild<QComboBox *>(QStringLiteral("WorkFilter"));
+            auto *workList = window.findChild<QListWidget *>(QStringLiteral("WorkList"));
+            NotesTable *workTable = nullptr;
+            bool oldTabs = false;
+            for (QWidget *widget : window.findChildren<QWidget *>()) {
+                if (auto *table = dynamic_cast<NotesTable *>(widget)) workTable = table;
+                if (dynamic_cast<SegmentedTabs *>(widget)) oldTabs = true;
+            }
+            check(workFilter && workList && workTable,
+                  "Home exposes sidebar work list, dropdown filter and detailed table");
+            check(!oldTabs, "Home no longer shows segmented media tabs");
+            if (workFilter && workList && workTable) {
+                check(workFilter->count() == 5
+                          && workFilter->itemText(0) == QStringLiteral("All work")
+                          && workFilter->itemText(1) == QStringLiteral("Notes")
+                          && workFilter->itemText(2) == QStringLiteral("Documents")
+                          && workFilter->itemText(3) == QStringLiteral("Images")
+                          && workFilter->itemText(4) == QStringLiteral("Canvases"),
+                      "work dropdown offers All/Notes/Documents/Images/Canvases");
+                check(workList->isVisible() && workList->count() > 0,
+                      "sidebar work list is visible and populated");
+                auto tags = [workList] {
+                    QStringList out;
+                    for (int row = 0; row < workList->count(); ++row) {
+                        out.append(workList->item(row)->data(WorkList::KindRole).toString());
+                    }
+                    return out;
+                };
+                workFilter->setCurrentIndex(0);
+                settle(20);
+                check(tags().contains(QStringLiteral("NOTE"))
+                          && tags().contains(QStringLiteral("CANVAS")),
+                      "All work list shows Note and Canvas media tags");
+                workFilter->setCurrentIndex(1);
+                settle(20);
+                QStringList noteTags = tags();
+                check(!noteTags.isEmpty() && std::all_of(noteTags.cbegin(), noteTags.cend(),
+                                                        [](const QString &t) { return t == QStringLiteral("NOTE"); })
+                          && workTable->rowCount() == noteTags.size(),
+                      "Notes filter narrows sidebar list and table to notes");
+                workFilter->setCurrentIndex(4);
+                settle(20);
+                QStringList canvasTags = tags();
+                check(!canvasTags.isEmpty()
+                          && std::all_of(canvasTags.cbegin(), canvasTags.cend(),
+                                         [](const QString &t) { return t == QStringLiteral("CANVAS"); })
+                          && workTable->rowCount() == canvasTags.size(),
+                      "Canvases filter narrows sidebar list and table to canvases");
+                workFilter->setCurrentIndex(0);
+                settle(20);
             }
             window.close();
             settle(50);

@@ -3,6 +3,7 @@
 #include <QAbstractScrollArea>
 #include <QListWidget>
 #include <QPushButton>
+#include <QStyledItemDelegate>
 #include <QDateTime>
 #include <QString>
 #include <QStringList>
@@ -81,6 +82,21 @@ private:
     int m_current = 0;
     int m_hover = -1;
 };
+
+// Home sidebar work list: notes, standalone documents/images and canvases.
+// The dropdown filter above it narrows by work/media type; each row shows a
+// compact kind tag (NOTE, PDF, IMG, CANVAS, ...) beside the title.
+namespace WorkList {
+enum Role { KindRole = Qt::UserRole + 80 };
+class Delegate : public QStyledItemDelegate
+{
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override;
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+};
+} // namespace WorkList
 
 // Global media search results shown on Home (FTS + semantic paragraphs).
 // Items carry their target in roles; painting is delegated, no per-row widgets.

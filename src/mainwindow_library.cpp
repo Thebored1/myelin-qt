@@ -12,6 +12,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QComboBox>
 #include <QDesktopServices>
 #include <QLabel>
 #include <QListWidget>
@@ -125,6 +126,7 @@ void MainWindow::setSourceFilter(const QByteArray &sha)
         m_sourceLibrary->setCurrentRow(-1);
     }
     updateHomeCrumb();
+    populateWorkList(true);
     rebuildRecent();
 }
 
@@ -139,8 +141,9 @@ void MainWindow::updateHomeCrumb()
         m_sourceFilterClear->show();
         return;
     }
-    static const char *names[] = {"All work", "Notes", "Documents", "Canvases"};
-    m_crumb->setText(tr(names[qBound(0, m_homeTabs->current(), 3)]));
+    static const char *names[] = {"All work", "Notes", "Documents", "Images", "Canvases"};
+    const int index = m_workFilter ? qBound(0, m_workFilter->currentIndex(), 4) : 0;
+    m_crumb->setText(tr(names[index]));
     m_sourceFilterClear->hide();
 }
 

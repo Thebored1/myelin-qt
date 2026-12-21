@@ -88,6 +88,44 @@
 
 using namespace MainWindowDetail;
 
+namespace {
+
+bool isImageDocument(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+        || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+        || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif")
+        || suffix == QLatin1String("tif") || suffix == QLatin1String("tiff");
+}
+
+QString workKindTag(const QString &kind, const QString &path = {})
+{
+    if (kind == QLatin1String("note")) return QStringLiteral("NOTE");
+    if (kind == QLatin1String("canvas")) return QStringLiteral("CANVAS");
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (isImageDocument(path)) return QStringLiteral("IMG");
+    if (suffix == QLatin1String("pdf")) return QStringLiteral("PDF");
+    if (suffix == QLatin1String("epub")) return QStringLiteral("EPUB");
+    if (suffix == QLatin1String("html") || suffix == QLatin1String("htm")) return QStringLiteral("HTML");
+    if (suffix == QLatin1String("txt") || suffix == QLatin1String("md")) return QStringLiteral("TXT");
+    return suffix.isEmpty() ? QStringLiteral("FILE") : suffix.left(4).toUpper();
+}
+
+// 0 all, 1 notes, 2 documents (non-image), 3 images, 4 canvases.
+bool workMatchesFilter(int filter, const QString &kind, const QString &path = {})
+{
+    if (filter == 0) return true;
+    if (kind == QLatin1String("note")) return filter == 1;
+    if (kind == QLatin1String("canvas")) return filter == 4;
+    if (kind == QLatin1String("document")) {
+        return isImageDocument(path) ? filter == 3 : filter == 2;
+    }
+    return false;
+}
+
+} // namespace
+
 void MainWindow::ensureFilterCache()
 {
     const QString filter = m_search->text().trimmed();
@@ -139,28 +177,36 @@ QString MainWindow::populateWorkList(bool selectCurrent)
         QString tooltip;
         QString kind;
         QDateTime modified;
+        QString path;
     };
     QVector<Entry> entries;
     entries.reserve(m_store->notes().size() + m_documents->documents().size()
                     + m_canvases->canvases().size());
+    const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
     for (const Note &note : m_store->notes()) {
+        if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
+        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
-                        QStringLiteral("note"), note.modified});
+                        QStringLiteral("note"), note.modified, {}});
     }
     for (const SourceDocument &document : m_documents->documents()) {
+        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
+        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
         entries.append({document.id, document.displayTitle(),
                         tr("Document · %1").arg(name), QStringLiteral("document"),
-                        document.modified});
+                        document.modified, document.path});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
+        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
+        if (!m_sourceFilterSha.isEmpty() && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         entries.append({canvas.id, canvas.displayTitle(),
                         tr("Canvas · %1 objects · %2 views").arg(canvas.objects.size())
                             .arg(canvas.views.size()),
-                        QStringLiteral("canvas"), canvas.modified});
+                        QStringLiteral("canvas"), canvas.modified, {}});
     }
     std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         return a.modified > b.modified;
@@ -172,6 +218,7 @@ QString MainWindow::populateWorkList(bool selectCurrent)
         auto *item = new QListWidgetItem(entry.title, m_list);
         item->setData(Qt::UserRole, entry.id);
         item->setData(Qt::UserRole + 1, entry.kind);
+        item->setData(WorkList::KindRole, workKindTag(entry.kind, entry.path));
         item->setToolTip(entry.tooltip);
     }
     int preferredRow = -1;
@@ -346,10 +393,10 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
 
 void MainWindow::rebuildRecent()
 {
-    // Home's table: filtered by the tab and the search, newest first. Built
-    // only while Home is shown (or about to be); rows are plain data.
+    // Home's table: filtered by the sidebar dropdown/search, newest first.
+    // Built only while Home is shown (or about to be); rows are plain data.
     const QString filter = m_search->text().trimmed();
-    const int tab = m_homeTabs->current(); // 0 all, 1 notes, 2 documents, 3 canvases
+    const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
     ensureFilterCache();
     QVector<NotesTable::Row> rows;
     rows.reserve(m_store->notes().size() + m_documents->documents().size()
@@ -358,7 +405,7 @@ void MainWindow::rebuildRecent()
     // A sidebar source narrows Home to the works that use those bytes.
     const bool bySource = !m_sourceFilterSha.isEmpty();
     for (const Note &note : m_store->notes()) {
-        if (tab != 0 && tab != 1) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
         if (bySource && !m_sourceFilterWorks.contains(note.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
         QString preview = note.body.left(240);
@@ -367,7 +414,7 @@ void MainWindow::rebuildRecent()
                      int(note.documents.size()), note.modified, false, false});
     }
     for (const SourceDocument &document : m_documents->documents()) {
-        if (tab != 0 && tab != 2) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
         if (bySource && !m_sourceFilterWorks.contains(document.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
         const QString name = QFileInfo(document.path).fileName();
@@ -375,7 +422,7 @@ void MainWindow::rebuildRecent()
                      document.modified, true, false});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (tab != 0 && tab != 3) continue;
+        if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
         if (bySource && !m_sourceFilterWorks.contains(canvas.id)) continue;
         if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
         int sourceObjects = 0;

@@ -8,7 +8,9 @@ Notes are one kind of work, not the only one.
 - Create, edit and delete notes
 - Open a PDF, EPUB, HTML, Markdown, text or image file as its own **document**, with no note attached
 - **+ New work** opens a screen to choose: create a note, or open a document
-- Home lists every work: **All**, **Notes**, **Documents**, **Canvases**
+- The Home sidebar lists every **Work** with a dropdown filter (**All work**, **Notes**,
+  **Documents**, **Images**, **Canvases**) and compact media tags (NOTE, PDF, IMG, CANVAS);
+  the main panel shows the matching detailed work table. The segmented media tabs are gone
 - The Home sidebar's **Sources** library lists every source used across your work, grouped
   by file identity (SHA-256, so each work's private copy of the same paper is one entry),
   with how many works use it. Click a source to show only the work that uses it (click
