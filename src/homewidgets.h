@@ -152,6 +152,7 @@ public:
         QDateTime modified;
         bool document = false;
         bool canvas = false;
+        QString kindTag; // explicit media tag (PDF/IMG/EPUB/…) for media rows
     };
     explicit NotesTable(QWidget *parent);
     void setRows(const QVector<Row> &rows);

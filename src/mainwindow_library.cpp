@@ -32,7 +32,6 @@ MainWindow::~MainWindow()
 
 void MainWindow::refreshSourceLibrary()
 {
-    if (!m_sourceLibrary) return;
     QVector<SourceLibrary::Use> uses;
     uses.reserve(m_store->notes().size() + m_documents->documents().size()
                  + m_canvases->canvases().size());
@@ -84,30 +83,11 @@ void MainWindow::refreshSourceLibrary()
 void MainWindow::applySourceLibrary(QVector<SourceLibrary::Entry> entries)
 {
     m_libraryEntries = std::move(entries);
-    SourceLibrary::populate(m_sourceLibrary, m_libraryEntries, m_sourceFilterSha);
-    const bool empty = m_libraryEntries.isEmpty();
-    m_sourceLibrary->setVisible(!empty);
-    m_libraryEmpty->setVisible(empty);
-    m_librarySection->setText(empty ? tr("SOURCES")
-                                    : tr("SOURCES · %1").arg(m_libraryEntries.size()));
-    // Keep an active filter in step with the new grouping (works may have
-    // gained or lost the source); drop it if the source is gone.
-    if (!m_sourceFilterSha.isEmpty()) {
-        QSet<QString> works;
-        bool found = false;
-        for (const SourceLibrary::Entry &entry : m_libraryEntries) {
-            if (entry.sha != m_sourceFilterSha) continue;
-            found = true;
-            works = QSet<QString>(entry.workIds.cbegin(), entry.workIds.cend());
-            break;
-        }
-        if (!found) {
-            setSourceFilter({});
-        } else if (works != m_sourceFilterWorks) {
-            m_sourceFilterWorks = works;
-            rebuildRecent();
-        }
+    if (m_sourceLibrary) {
+        SourceLibrary::populate(m_sourceLibrary, m_libraryEntries, QByteArray());
     }
+    updateHomeCrumb();
+    rebuildRecent();
 }
 
 void MainWindow::setSourceFilter(const QByteArray &sha)
@@ -121,9 +101,13 @@ void MainWindow::setSourceFilter(const QByteArray &sha)
             break;
         }
     }
-    if (m_sourceFilterSha.isEmpty()) {
-        m_sourceLibrary->clearSelection();
-        m_sourceLibrary->setCurrentRow(-1);
+    if (m_sourceLibrary) {
+        if (m_sourceFilterSha.isEmpty()) {
+            m_sourceLibrary->clearSelection();
+            m_sourceLibrary->setCurrentRow(-1);
+        } else {
+            SourceLibrary::populate(m_sourceLibrary, m_libraryEntries, m_sourceFilterSha);
+        }
     }
     updateHomeCrumb();
     populateWorkList(true);
@@ -142,13 +126,14 @@ void MainWindow::updateHomeCrumb()
         return;
     }
     const int mediaIndex = m_homeTabs ? qBound(0, m_homeTabs->current(), 4) : 0;
-    static const char *mediaNames[] = {"All work", "Docs", "Images", "PDFs", "Other"};
+    static const char *mediaNames[] = {"All media", "Docs", "Images", "PDFs", "Other"};
     m_crumb->setText(tr(mediaNames[mediaIndex]));
     m_sourceFilterClear->hide();
 }
 
 void MainWindow::showSourceLibraryMenu(const QPoint &pos)
 {
+    if (!m_sourceLibrary) return;
     QListWidgetItem *item = m_sourceLibrary->itemAt(pos);
     if (!item) return;
     const QByteArray sha = item->data(SourceLibrary::ShaRole).toByteArray();

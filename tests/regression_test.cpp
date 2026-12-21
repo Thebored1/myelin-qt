@@ -599,12 +599,14 @@ int main(int argc, char **argv)
             }
 
             // Home: work list lives in the sidebar with its own work-kind
-            // dropdown; Home's segmented tabs filter imported standalone media
-            // (Docs/Images/PDFs/Other) without touching the sidebar list.
+            // dropdown; Home's segmented tabs show the imported media library
+            // (standalone docs and copies from notes/canvases), and the sidebar
+            // stays independent of Home's tabs/search.
             window.showHome();
             settle(30);
             auto *workFilter = window.findChild<QComboBox *>(QStringLiteral("WorkFilter"));
             auto *workList = window.findChild<QListWidget *>(QStringLiteral("WorkList"));
+            auto *sidebarImport = window.findChild<QWidget *>(QStringLiteral("SidebarImportMedia"));
             NotesTable *workTable = nullptr;
             SegmentedTabs *homeTabs = nullptr;
             bool sourcesSidebar = false;
@@ -613,8 +615,9 @@ int main(int argc, char **argv)
                 if (auto *tabs = dynamic_cast<SegmentedTabs *>(widget)) homeTabs = tabs;
                 if (widget->objectName() == QLatin1String("SourceLibrary")) sourcesSidebar = true;
             }
-            check(workFilter && workList && workTable && homeTabs,
-                  "Home exposes sidebar work list, dropdown filter, media tabs and detailed table");
+            check(workFilter && workList && workTable && homeTabs && sidebarImport
+                      && sidebarImport->isVisible(),
+                  "Home exposes sidebar work list, import action, media tabs and media table");
             check(!sourcesSidebar, "Sources library is removed from the Home sidebar");
             check(homeTabs && homeTabs->count() == 5
                       && homeTabs->label(0) == QStringLiteral("All")
@@ -622,8 +625,13 @@ int main(int argc, char **argv)
                       && homeTabs->label(2) == QStringLiteral("Images")
                       && homeTabs->label(3) == QStringLiteral("PDFs")
                       && homeTabs->label(4) == QStringLiteral("Other"),
-                  "segmented tabs classify imported source media (Docs/Images/PDFs/Other)");
-            if (workFilter && workList && workTable) {
+                  "segmented tabs classify imported media (Docs/Images/PDFs/Other)");
+            bool hasImportPrimary = false;
+            for (QPushButton *button : window.findChildren<QPushButton *>()) {
+                if (button->text() == QStringLiteral("Import media")) hasImportPrimary = true;
+            }
+            check(hasImportPrimary, "top-right New work action is replaced by Import media");
+            if (workFilter && workList && workTable && homeTabs) {
                 check(workFilter->count() == 5
                           && workFilter->itemText(0) == QStringLiteral("All work")
                           && workFilter->itemText(1) == QStringLiteral("Notes")
@@ -663,51 +671,55 @@ int main(int argc, char **argv)
                       "Canvases dropdown filters the sidebar only, independent of Home table");
                 workFilter->setCurrentIndex(0);
                 settle(20);
-                if (homeTabs) {
-                    DocumentStore *documents = window.findChild<DocumentStore *>();
-                    check(documents != nullptr, "MainWindow exposes document store for source tabs");
-                    if (documents) {
-                        const QString imagePath = sandbox.filePath(QStringLiteral("tab-image.png"));
-                        const QString textPath = sandbox.filePath(QStringLiteral("tab-doc.txt"));
-                        QImage image(32, 32, QImage::Format_RGB32);
-                        image.fill(QColor(90, 140, 190));
-                        image.save(imagePath);
-                        QFile text(textPath);
-                        text.open(QIODevice::WriteOnly);
-                        text.write("source tab text\n");
-                        text.close();
-                        documents->createFromFile(imagePath);
-                        documents->createFromFile(textPath);
-                        settle(40);
+
+                DocumentStore *documents = window.findChild<DocumentStore *>();
+                check(documents != nullptr, "MainWindow exposes document store for media tabs");
+                if (documents) {
+                    const QString imagePath = sandbox.filePath(QStringLiteral("tab-image.png"));
+                    const QString textPath = sandbox.filePath(QStringLiteral("tab-doc.txt"));
+                    QImage image(32, 32, QImage::Format_RGB32);
+                    image.fill(QColor(90, 140, 190));
+                    image.save(imagePath);
+                    QFile text(textPath);
+                    text.open(QIODevice::WriteOnly);
+                    text.write("source tab text\n");
+                    text.close();
+                    documents->createFromFile(imagePath);
+                    documents->createFromFile(textPath);
+                    for (int attempt = 0; attempt < 100 && workTable->rowCount() != 2; ++attempt) {
+                        settle(10);
                     }
-                    const int sidebarAll = workList->count();
-                    homeTabs->setCurrent(2); // Images
-                    homeTabs->changed(homeTabs->current());
                     settle(20);
-                    const QStringList sidebarDuringImages = tags();
-                    check(workTable->rowCount() == 1
-                              && sidebarDuringImages.contains(QStringLiteral("IMG"))
-                              && sidebarDuringImages.contains(QStringLiteral("NOTE"))
-                              && sidebarDuringImages.contains(QStringLiteral("CANVAS"))
-                              && workList->count() == sidebarAll,
-                          "Images tab lists only standalone images; sidebar stays independent with all work");
-                    homeTabs->setCurrent(1); // Docs
-                    homeTabs->changed(homeTabs->current());
-                    settle(20);
-                    check(workTable->rowCount() == 1 && workList->count() == sidebarAll
-                              && tags().contains(QStringLiteral("NOTE")),
-                          "Docs tab lists only text/document media; sidebar stays unchanged");
-                    homeTabs->setCurrent(3); // PDFs (none in this fixture)
-                    homeTabs->changed(homeTabs->current());
-                    settle(20);
-                    check(workList->count() == sidebarAll && workTable->rowCount() == 0,
-                          "PDFs tab hides non-PDF works without filtering the sidebar");
-                    homeTabs->setCurrent(0);
-                    homeTabs->changed(homeTabs->current());
-                    settle(20);
-                    check(workList->count() > 0 && workTable->rowCount() == workList->count(),
-                          "All media tab restores the complete work table");
                 }
+                const int sidebarAll = workList->count();
+                check(sidebarAll >= 4 && tags().contains(QStringLiteral("IMG"))
+                          && tags().contains(QStringLiteral("TXT")),
+                      "imported media copies appear as work in the independent sidebar");
+                homeTabs->setCurrent(2); // Images
+                homeTabs->changed(homeTabs->current());
+                settle(30);
+                const QStringList sidebarDuringImages = tags();
+                check(workTable->rowCount() == 1
+                          && sidebarDuringImages.contains(QStringLiteral("IMG"))
+                          && sidebarDuringImages.contains(QStringLiteral("NOTE"))
+                          && sidebarDuringImages.contains(QStringLiteral("CANVAS"))
+                          && workList->count() == sidebarAll,
+                      "Images tab shows copied image media; sidebar stays complete and independent");
+                homeTabs->setCurrent(1); // Docs
+                homeTabs->changed(homeTabs->current());
+                settle(20);
+                check(workTable->rowCount() == 1 && workList->count() == sidebarAll,
+                      "Docs tab shows copied text/docs media; sidebar stays unchanged");
+                homeTabs->setCurrent(3); // PDFs
+                homeTabs->changed(homeTabs->current());
+                settle(20);
+                check(workList->count() == sidebarAll && workTable->rowCount() == 0,
+                      "PDFs tab shows no non-PDF work and leaves sidebar unaffected");
+                homeTabs->setCurrent(0); // All imported media
+                homeTabs->changed(homeTabs->current());
+                settle(20);
+                check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
+                      "All media tab restores every imported media row");
             }
             window.close();
             settle(50);

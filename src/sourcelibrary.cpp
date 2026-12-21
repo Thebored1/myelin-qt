@@ -50,16 +50,22 @@ QVector<Entry> build(const QVector<Use> &uses, const std::atomic<bool> *cancelle
             shaForPath.insert(use.path, sha);
         }
         if (sha.isEmpty()) continue; // missing / unreadable copy
+        const QFileInfo fileInfo(use.path);
         int index = bySha.value(sha, -1);
         if (index < 0) {
             index = int(entries.size());
             bySha.insert(sha, index);
             Entry entry;
             entry.sha = sha;
-            entry.suffix = QFileInfo(use.path).suffix().toLower();
+            entry.suffix = fileInfo.suffix().toLower();
             entries.append(entry);
         }
         Entry &entry = entries[index];
+        const QDateTime modified = fileInfo.lastModified();
+        if (modified.isValid()
+            && (!entry.modified.isValid() || modified > entry.modified)) {
+            entry.modified = modified;
+        }
         if (!entry.paths.contains(use.path)) entry.paths.append(use.path);
         if (!entry.workIds.contains(use.workId)) {
             entry.workIds.append(use.workId);

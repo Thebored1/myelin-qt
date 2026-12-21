@@ -143,27 +143,16 @@ int main(int argc, char **argv)
         pdfView = dynamic_cast<PdfSelectionView *>(v);
         if (pdfView) break;
     }
-    QPushButton *newNote = nullptr;
-    for (auto *b : window.findChildren<QPushButton *>()) {
-        if (b->text() == QStringLiteral("+ New work")) newNote = b;
-    }
-    if (!pane || !list || !editor || !pdfView || !newNote) {
+    if (!pane || !list || !editor || !pdfView) {
         std::fprintf(stderr, "perf-bench: UI structure changed, update the benchmark\n");
         return 2;
     }
 
-    // "New work" is its own screen; the benchmark always picks a note.
+    // New work stays available in the sidebar; the benchmark creates notes
+    // through the same invokable action path used by its tests.
     auto createNote = [&] {
-        newNote->click();
+        QMetaObject::invokeMethod(&window, "createNote", Qt::DirectConnection);
         QApplication::processEvents();
-        for (QPushButton *button : window.findChildren<QPushButton *>()) {
-            if ((button->text() == QStringLiteral("Create note")
-                 || button->accessibleName() == QStringLiteral("Create note"))
-                && button->isVisible()) {
-                button->click();
-                return;
-            }
-        }
     };
 
     auto currentId = [&] {
@@ -1371,7 +1360,7 @@ int main(int argc, char **argv)
     // Canvas screen integration: create one from New work, add a text object
     // and a camera view, and enter Read mode on the same canvas.
     {
-        newNote->click();
+        QMetaObject::invokeMethod(&window, "openNewWork", Qt::DirectConnection);
         QApplication::processEvents();
         QPushButton *canvasChoice = nullptr;
         for (QPushButton *button : window.findChildren<QPushButton *>()) {

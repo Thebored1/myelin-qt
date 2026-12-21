@@ -858,11 +858,16 @@ void MainWindow::buildUi()
     m_navHome->setSelected(true);
     m_navHome->clicked = [this] { setSourceFilter({}); };
     auto *navSearch = new NavItem(QStringLiteral("⌕"), tr("Search"), tr("Ctrl+K"), sidebar);
+    auto *navImport = new NavItem(QStringLiteral("↓"), tr("Import media"), QString(), sidebar);
+    navImport->setObjectName(QStringLiteral("SidebarImportMedia"));
+    navImport->setToolTip(tr("Copy media files into this workspace; originals stay untouched"));
     auto *navNew = new NavItem(QStringLiteral("+"), tr("New work"), tr("Ctrl+N"), sidebar);
     navSearch->clicked = [this] { m_palette->open(); };
+    navImport->clicked = [this] { importMedia(); };
     navNew->clicked = [this] { openNewWork(); };
     sidebarLayout->addWidget(m_navHome);
     sidebarLayout->addWidget(navSearch);
+    sidebarLayout->addWidget(navImport);
     sidebarLayout->addWidget(navNew);
     sidebarLayout->addSpacing(14);
 
@@ -939,10 +944,10 @@ void MainWindow::buildUi()
     // the screen (window managers refuse to snap a wider window).
     m_deleteButton = ghost(tr("Delete"), homeMain, tr("Delete the selected work"));
     crumbRow->addWidget(m_deleteButton);
-    m_newButton = new QPushButton(tr("+ New work"), homeMain);
+    m_newButton = new QPushButton(tr("Import media"), homeMain);
     m_newButton->setObjectName(QStringLiteral("Primary"));
     m_newButton->setCursor(Qt::PointingHandCursor);
-    m_newButton->setToolTip(tr("New work (Ctrl+N)"));
+    m_newButton->setToolTip(tr("Copy media files into this workspace; originals stay untouched"));
     crumbRow->addWidget(m_newButton);
     homeMainLayout->addLayout(crumbRow);
     auto *toolRow = new QHBoxLayout;
@@ -983,6 +988,15 @@ void MainWindow::buildUi()
     m_homeSidebar = sidebar;
     home->installEventFilter(this);
     m_notesTable->activated = [this](const QString &id) {
+        if (id.startsWith(QStringLiteral("media:"))) {
+            const QByteArray sha = QByteArray::fromHex(id.mid(6).toLatin1());
+            for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
+                if (entry.sha != sha || entry.paths.isEmpty()) continue;
+                showSourceExcursion(entry.paths.first(), 0, QRectF());
+                return;
+            }
+            return;
+        }
         openWork(id);
         showNoteScreen();
     };

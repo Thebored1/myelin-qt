@@ -446,8 +446,9 @@ void NotesTable::paintEvent(QPaintEvent *)
         }
         p.setFont(monoSmall);
         p.setPen(Theme::TextMuted);
-        p.drawText(QRect(c.xKind, y, c.kindW, kRow), Qt::AlignLeft | Qt::AlignVCenter,
-                   row.canvas ? tr("CANVAS") : row.document ? tr("DOC") : tr("NOTE"));
+        const QString kind = !row.kindTag.isEmpty() ? row.kindTag
+            : row.canvas ? tr("CANVAS") : row.document ? tr("DOC") : tr("NOTE");
+        p.drawText(QRect(c.xKind, y, c.kindW, kRow), Qt::AlignLeft | Qt::AlignVCenter, kind);
         p.setFont(regular);
         p.setPen(Theme::Text);
         p.drawText(QRect(c.xNote, y, c.noteW - 16, kRow), Qt::AlignLeft | Qt::AlignVCenter,
@@ -494,11 +495,12 @@ void NotesTable::paintEvent(QPaintEvent *)
     drawHeader(KindColumn, tr("Kind"), c.xKind, c.kindW);
     drawHeader(ItemColumn, tr("Item"), c.xNote, c.noteW);
     if (c.showPreview) drawHeader(PreviewColumn, tr("Preview"), c.xPreview, c.previewW);
-    drawHeader(SourcesColumn, tr("Sources"), c.xSources, c.sourcesW);
+    drawHeader(SourcesColumn, tr("Works"), c.xSources, c.sourcesW);
     if (c.showModified) drawHeader(ModifiedColumn, tr("Modified"), c.xModified, c.modifiedW);
     if (m_rows.isEmpty()) {
         p.setFont(regular);
-        p.drawText(QRect(0, kHeader, w, 80), Qt::AlignCenter, tr("No work here yet."));
+        p.drawText(QRect(0, kHeader, w, 80), Qt::AlignCenter,
+                   tr("No imported media here yet."));
     }
 }
 

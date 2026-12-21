@@ -126,10 +126,15 @@ bool workMatchesFilter(int filter, const QString &kind, const QString &path = {}
 
 // Segmented main tabs classify *imported source media*:
 // 0 all, 1 docs, 2 images, 3 PDFs, 4 other.
-int mediaCategoryForPath(const QString &path)
+int mediaCategoryForSuffix(QString suffix)
 {
-    if (isImageDocument(path)) return 2;
-    const QString suffix = QFileInfo(path).suffix().toLower();
+    suffix = suffix.toLower();
+    if (suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+        || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+        || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif")
+        || suffix == QLatin1String("tif") || suffix == QLatin1String("tiff")) {
+        return 2;
+    }
     if (suffix == QLatin1String("pdf")) return 3;
     if (suffix == QLatin1String("epub") || suffix == QLatin1String("html")
         || suffix == QLatin1String("htm") || suffix == QLatin1String("txt")
@@ -139,6 +144,11 @@ int mediaCategoryForPath(const QString &path)
         return 1;
     }
     return 4;
+}
+
+int mediaCategoryForPath(const QString &path)
+{
+    return mediaCategoryForSuffix(QFileInfo(path).suffix());
 }
 
 bool noteHasMedia(const Note &note, int mediaTab)
@@ -428,60 +438,47 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
 
 void MainWindow::rebuildRecent()
 {
-    // Home's table: filtered by the sidebar dropdown/search, newest first.
-    // Built only while Home is shown (or about to be); rows are plain data.
+    // Home's main table is the workspace media library: every copied source
+    // (standalone documents, note attachments and canvas source copies),
+    // grouped by content identity, filtered by the segmented media tabs and
+    // the search query. The sidebar Work list stays independent.
     const QString filter = m_search->text().trimmed();
     const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
-    ensureFilterCache();
     QVector<NotesTable::Row> rows;
-    rows.reserve(m_store->notes().size() + m_documents->documents().size()
-                 + m_canvases->canvases().size());
-    static const QRegularExpression markup(QStringLiteral("[#*_`>\\[\\]]|\\(anchor:[a-z0-9]+\\)"));
-    // A sidebar source narrows Home to the works that use those bytes.
-    const bool bySource = !m_sourceFilterSha.isEmpty();
-    for (const Note &note : m_store->notes()) {
-        if (mediaTab != 0) continue; // media tabs list standalone imported documents only
-        if (bySource && !m_sourceFilterWorks.contains(note.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedNotes.contains(note.id)) continue;
-        QString preview = note.body.left(240);
-        preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
-        rows.append({note.id, note.displayTitle(), preview.remove(markup).simplified(),
-                     int(note.documents.size()), note.modified, false, false});
-    }
-    for (const SourceDocument &document : m_documents->documents()) {
-        if (mediaTab != 0 && mediaCategoryForPath(document.path) != mediaTab) continue;
-        if (bySource && !m_sourceFilterWorks.contains(document.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedDocs.contains(document.id)) continue;
-        const QString name = QFileInfo(document.path).fileName();
-        rows.append({document.id, document.displayTitle(), name, 1,
-                     document.modified, true, false});
-    }
-    for (const CanvasWork &canvas : m_canvases->canvases()) {
-        if (mediaTab != 0) continue; // canvases with images are not image media
-        if (bySource && !m_sourceFilterWorks.contains(canvas.id)) continue;
-        if (!filter.isEmpty() && !m_filterMatchedCanvases.contains(canvas.id)) continue;
-        int sourceObjects = 0;
-        QStringList textPreview;
-        for (const CanvasObject &object : canvas.objects) {
-            if (object.kind == QLatin1String("source")) ++sourceObjects;
-            else if (!object.text.trimmed().isEmpty() && textPreview.size() < 3) {
-                textPreview.append(object.text.simplified().left(50));
-            }
+    rows.reserve(m_libraryEntries.size());
+    for (const SourceLibrary::Entry &entry : m_libraryEntries) {
+        if (mediaTab != 0 && mediaCategoryForSuffix(entry.suffix) != mediaTab) continue;
+        const QStringList usedBy = entry.workTitles;
+        if (!filter.isEmpty()) {
+            bool matches = entry.name.contains(filter, Qt::CaseInsensitive)
+                || entry.paths.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive)
+                || entry.workTitles.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive);
+            if (!matches) continue;
         }
-        const QString preview = textPreview.isEmpty()
-            ? tr("%1 objects · %2 views").arg(canvas.objects.size()).arg(canvas.views.size())
-            : textPreview.join(QStringLiteral(" · "));
-        rows.append({canvas.id, canvas.displayTitle(), preview, sourceObjects,
-                     canvas.modified, false, true});
+        QStringList shown;
+        for (int i = 0; i < usedBy.size() && i < 3; ++i) shown.append(usedBy.at(i));
+        QString preview = shown.isEmpty() ? tr("Copied workspace media")
+                                          : tr("Used by %1").arg(shown.join(QStringLiteral(" · ")));
+        if (usedBy.size() > shown.size()) {
+            preview += tr(" · +%1 more").arg(usedBy.size() - shown.size());
+        }
+        const QString primaryPath = entry.paths.value(0);
+        const QString tag = workKindTag(QStringLiteral("document"), primaryPath);
+        rows.append({QStringLiteral("media:")
+                         + QString::fromLatin1(entry.sha.toHex()),
+                     entry.name,
+                     preview,
+                     int(entry.workIds.size()),
+                     entry.modified.isValid() ? entry.modified : QDateTime::currentDateTime(),
+                     false, false, tag});
     }
     std::sort(rows.begin(), rows.end(), [](const NotesTable::Row &a, const NotesTable::Row &b) {
-        return a.modified > b.modified;
+        if (a.modified != b.modified) return a.modified > b.modified;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
     });
     m_notesTable->setRows(rows);
-    const QString currentId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
-        : !m_currentDocumentId.isEmpty() ? m_currentDocumentId : m_currentId;
-    m_notesTable->setCurrentId(currentId);
-    refreshSourceLibrary(); // no-op unless the set of source uses changed
+    m_notesTable->setCurrentId(QString());
+    refreshSourceLibrary();
 }
 
 void MainWindow::loadPendingSources()
@@ -525,6 +522,42 @@ void MainWindow::createDocumentFromFile()
     }
     requestOcrForPath(document.path);
     openDocument(document.id);
+    showNoteScreen();
+    m_sources->setFocus();
+}
+
+void MainWindow::importMedia()
+{
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        this, tr("Import media"), QString(),
+        tr("Media (*.pdf *.epub *.html *.htm *.txt *.md *.markdown *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;All files (*)"));
+    if (paths.isEmpty()) return;
+    QString firstId;
+    QStringList failures;
+    for (const QString &path : paths) {
+        QString error;
+        const SourceDocument document = m_documents->createFromFile(path, &error);
+        if (document.id.isEmpty()) {
+            failures.append(tr("%1: %2").arg(QFileInfo(path).fileName(),
+                                              error.isEmpty() ? tr("could not import") : error));
+            continue;
+        }
+        if (firstId.isEmpty()) firstId = document.id;
+        // Newly imported media joins the same search/OCR indexes as documents
+        // opened through New work → Open document.
+        m_index->indexSource(document.id, document.path);
+        if (m_paragraphs) m_paragraphs->indexSource(document.id, document.path);
+        requestOcrForPath(document.path);
+    }
+    if (!failures.isEmpty()) {
+        QMessageBox::warning(this, tr("Import media"), failures.join(QLatin1Char('\n')));
+    }
+    if (firstId.isEmpty()) return;
+    m_filterCacheValid = false;
+    populateWorkList(true);
+    refreshSourceLibrary();
+    rebuildRecent();
+    openDocument(firstId);
     showNoteScreen();
     m_sources->setFocus();
 }

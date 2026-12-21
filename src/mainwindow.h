@@ -82,6 +82,7 @@ private slots:
     void onQuotesPinned(const QVector<Anchor> &anchors);
     void exportWorkspace();
     void editSourceInfo(const QString &path);
+    void importMedia();
     void addSourceByArxiv();
     void addSourceByDoi();
     void openSettings();

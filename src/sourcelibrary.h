@@ -10,6 +10,7 @@
 // sighting of a file, a rebuild is only stat() calls.
 
 #include <QByteArray>
+#include <QDateTime>
 #include <QSet>
 #include <QString>
 #include <QStringList>
@@ -40,6 +41,7 @@ struct Entry
     QByteArray sha;           // identity (raw 32 bytes)
     QString name;             // paper / document title, else the file name
     QString suffix;           // lower-case extension of a copy ("pdf", "png", …)
+    QDateTime modified;       // most recent private-copy timestamp
     QStringList paths;        // every private copy with these bytes
     QVector<QString> workIds; // distinct works using it, in first-seen order
     QStringList workTitles;

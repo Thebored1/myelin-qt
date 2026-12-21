@@ -10,10 +10,15 @@ Notes are one kind of work, not the only one.
 - **+ New work** opens a screen to choose: create a note, or open a document
 - The Home sidebar lists every **Work** with its own dropdown filter (**All work**, **Notes**,
   **Documents**, **Images**, **Canvases**) and compact media tags (NOTE, PDF, IMG, CANVAS).
-  The sidebar has no Sources section and is independent of the Home page filters/search.
-  Home's segmented tabs filter standalone imported media (**All**, **Docs**, **Images**,
-  **PDFs**, **Other**) in the detailed work table; canvases that merely contain image
-  sources are not listed as Images
+  The sidebar has no Sources section and is independent of Home's tabs/search.
+- **Import media** copies files into the workspace without touching originals; it is the
+  primary action at Home's top right and is also in the sidebar (New work remains in the
+  sidebar and Ctrl+N). Imported media joins the work list and is indexed/OCR'd for search.
+- Home's segmented tabs filter the workspace **media library**: every copied source across
+  standalone documents, notes and canvases, grouped by SHA-256 identity. Tabs are **All**,
+  **Docs**, **Images**, **PDFs**, **Other**; rows show media type, used-by works and modified
+  time. Images copied by notes/canvases also appear under Images, and clicking a media row
+  opens it in the source viewer.
 - Search across note titles and content, and across every attached or standalone source, including OCR text from scanned PDFs and images
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)

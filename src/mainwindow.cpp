@@ -240,7 +240,7 @@ void MainWindow::connectSignals()
         onSelectionChanged();
         showNoteScreen();
     });
-    connect(m_newButton, &QPushButton::clicked, this, &MainWindow::openNewWork);
+    connect(m_newButton, &QPushButton::clicked, this, &MainWindow::importMedia);
     connect(m_documents, &DocumentStore::documentsChanged, this, [this] {
         refreshList();
         if (m_screens->currentWidget() == m_homeScreen) rebuildRecent();
