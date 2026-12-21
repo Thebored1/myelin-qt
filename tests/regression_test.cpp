@@ -1353,6 +1353,44 @@ int main(int argc, char **argv)
               "Shift constrains the brush stroke to a straight line");
     }
 
+    // Tall whole-canvas board at close zoom: visible tiles render crisp ink at
+    // the required resolution (not a capped/blurred full-board bitmap).
+    {
+        CanvasWidget tall;
+        tall.resize(900, 700);
+        tall.show();
+        settle(20);
+        CanvasWork work;
+        work.id = QStringLiteral("tall-board");
+        CanvasObject board;
+        board.id = QStringLiteral("tall-board-ink");
+        board.kind = QStringLiteral("drawing");
+        board.canvasBoard = true;
+        board.x = 0; board.y = 0; board.w = 1080; board.h = 3600;
+        CanvasStroke stroke;
+        stroke.id = QStringLiteral("deep-line");
+        stroke.color = QStringLiteral("#ff8800");
+        stroke.width = 6.0;
+        stroke.points = {QPointF(0.45, 0.8), QPointF(0.55, 0.8)};
+        board.strokes = {stroke};
+        work.objects = {board};
+        tall.setCanvas(work);
+        tall.fitWorldRect(QRectF(440, 2800, 200, 150));
+        QApplication::processEvents();
+        const QImage shot = tall.grab().toImage();
+        bool sawInk = false;
+        for (int y = 0; y < shot.height() && !sawInk; ++y) {
+            for (int x = 0; x < shot.width(); ++x) {
+                const QColor c = shot.pixelColor(x, y);
+                if (c.red() > 200 && c.green() > 80 && c.blue() < 100) {
+                    sawInk = true;
+                    break;
+                }
+            }
+        }
+        check(sawInk, "tall board tiles render deep-viewport ink at close zoom");
+    }
+
     // Canvas UX: named/reframed views, route-follow signal, click-to-select
     // without dirtying the work, right-click targeting.
     {

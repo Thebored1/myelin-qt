@@ -137,6 +137,9 @@ undoably. Choose **Pen** (tablet pressure varies width), **Marker** (solid width
 tablet `QTabletEvent` pressure through **Min width** and stores a pressure sample per
 point; **Smoothing** stabilizes jitter by averaging pointer samples, **Shift** while
 dragging constrains a straight line, and a brush/eraser cursor ring previews the nib.
+Pressure geometry is shared deterministically between desktop and exported web
+readers as one display list; drawing caches render only visible tiles at the
+resolution required for the current zoom, so close inspection stays crisp.
 The eraser removes strokes under the pointer. Optionally **New drawing panel** creates
 a rectangular native drawing object; selecting that panel before entering Draw targets
 it instead of the canvas board (useful for storyboard overlays). Strokes live as

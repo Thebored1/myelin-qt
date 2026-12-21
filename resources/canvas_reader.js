@@ -526,63 +526,112 @@
   }
   function drawDrawingObject(o) {
     const b = objectBox(o);
-    const strokes = Array.isArray(o.strokes) ? o.strokes : [];
-    if (!strokes.length || b.w <= 0 || b.h <= 0) return;
-    const worldPoint = p => [b.x + (p[0] || 0) * b.w, b.y + (p[1] || 0) * b.h];
-    for (const stroke of strokes) {
-      const points = Array.isArray(stroke.points) ? stroke.points : [];
-      if (!points.length) continue;
-      const color = parseColor(stroke.color, '#b4c2dc') || '#b4c2dc';
-      const width = Math.max(0.5, stroke.width || 4);
-      const opacity = stroke.opacity === undefined ? 1 : Math.max(0, Math.min(1, stroke.opacity));
+    const display = o.drawing_display;
+    if (!display || !Array.isArray(display.strokes)) {
+      reportProblem(`drawing display missing for ${o.id || 'drawing'}`);
+      ctx.save();
+      ctx.fillStyle = '#4a1d20';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = '#e5b53e';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = '#ffe2e2';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '12px Inter, system-ui, sans-serif';
+      ctx.fillText('Incomplete publication — drawing display missing',
+                   b.x + b.w / 2, b.y + b.h / 2);
+      ctx.restore();
+      return;
+    }
+    if (!display.strokes.length || b.w <= 0 || b.h <= 0) return;
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    for (const stroke of display.strokes) {
+      if (!stroke) continue;
+      const c = Array.isArray(stroke.color) ? stroke.color : [];
+      if (c.length !== 4) continue;
+      const color = `rgba(${c[0]},${c[1]},${c[2]},${c[3] / 255})`;
+      const opacity = stroke.opacity === undefined ? 1
+        : Math.max(0, Math.min(1, stroke.opacity));
       if (opacity <= 0) continue;
-      const pressures = Array.isArray(stroke.pressures) && stroke.pressures.length === points.length
-        ? stroke.pressures : null;
       ctx.save();
       ctx.globalAlpha *= opacity;
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      if (points.length === 1) {
-        const p = worldPoint(points[0]);
-        const pressure = pressures ? Math.max(0.15, pressures[0]) : 1;
+      if (stroke.kind === 'dot') {
         ctx.beginPath();
-        ctx.arc(p[0], p[1], width * pressure / 2, 0, Math.PI * 2);
+        ctx.arc(stroke.x, stroke.y, Math.max(0.1, stroke.radius), 0, Math.PI * 2);
         ctx.fill();
-        ctx.restore();
-        continue;
-      }
-      const varying = pressures && pressures.some(p => Math.abs(p - 1) > 0.02);
-      if (varying) {
-        for (let i = 1; i < points.length; ++i) {
-          const a = worldPoint(points[i - 1]), c = worldPoint(points[i]);
-          const pressure = Math.max(0.15, (pressures[i - 1] + pressures[i]) / 2);
-          ctx.lineWidth = Math.max(0.5, width * pressure);
-          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(c[0], c[1]); ctx.stroke();
-        }
-      } else {
-        ctx.lineWidth = width;
-        ctx.beginPath();
-        const first = worldPoint(points[0]);
-        ctx.moveTo(first[0], first[1]);
-        for (let i = 1; i < points.length; ++i) {
-          const p = worldPoint(points[i]);
-          if (i + 1 < points.length) {
-            const next = worldPoint(points[i + 1]);
-            ctx.quadraticCurveTo(p[0], p[1], (p[0] + next[0]) / 2, (p[1] + next[1]) / 2);
-          } else {
-            ctx.lineTo(p[0], p[1]);
+      } else if (stroke.kind === 'path') {
+        const pts = Array.isArray(stroke.points) ? stroke.points : [];
+        if (pts.length) {
+          ctx.lineWidth = Math.max(0.5, stroke.width || 0.5);
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; ++i) {
+            if (i + 1 < pts.length) {
+              const nx = pts[i + 1][0], ny = pts[i + 1][1];
+              ctx.quadraticCurveTo(pts[i][0], pts[i][1],
+                                   (pts[i][0] + nx) / 2, (pts[i][1] + ny) / 2);
+            } else {
+              ctx.lineTo(pts[i][0], pts[i][1]);
+            }
           }
+          ctx.stroke();
         }
-        ctx.stroke();
+      } else if (stroke.kind === 'segments') {
+        for (const bucket of (stroke.buckets || [])) {
+          const segs = Array.isArray(bucket.segments) ? bucket.segments : [];
+          if (!segs.length) continue;
+          ctx.lineWidth = Math.max(0.5, bucket.width || 0.5);
+          ctx.beginPath();
+          for (const seg of segs) {
+            if (!Array.isArray(seg) || seg.length !== 4) continue;
+            ctx.moveTo(seg[0], seg[1]);
+            ctx.lineTo(seg[2], seg[3]);
+          }
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
+    ctx.restore();
   }
   function drawSourceObject(o) {
     const b = objectBox(o);
     const source = sources[o.source_path];
+    if (source && source.kind === 'file') {
+      // Bundled non-renderable source (for example a plain-text script or
+      // measurement): same live external-source card as the desktop canvas,
+      // not an incomplete-publication error.
+      ctx.save();
+      ctx.fillStyle = '#262626';
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = '#303030';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+      const inner = { x: b.x + 12, y: b.y + 10, w: Math.max(10, b.w - 24), h: Math.max(10, b.h - 20) };
+      ctx.fillStyle = '#e5e5e5';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.font = 'bold 14px Inter, system-ui, sans-serif';
+      const name = String(source.name || o.source_path || 'source');
+      const clipped = name.length > Math.max(8, Math.floor(inner.w / 7))
+        ? name.slice(0, Math.max(8, Math.floor(inner.w / 7) - 1)) + '…' : name;
+      ctx.fillText(clipped, inner.x, inner.y);
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.fillStyle = '#a3a3a3';
+      ctx.fillText('External source · bundled file', inner.x, inner.y + 24);
+      if (inner.h > 70) {
+        ctx.font = '11px Inter, system-ui, sans-serif';
+        ctx.fillText('Double-click to inspect the source window.', inner.x, inner.y + 46);
+      }
+      ctx.restore();
+      return;
+    }
     let url = null, nativeW = 0, nativeH = 0, missing = null;
     if (!source) {
       missing = `missing source metadata (${o.source_path || o.id || 'source'})`;
@@ -689,9 +738,13 @@
       else if (o.kind === 'drawing') drawDrawingObject(o);
       context.restore();
     }
-    // Shared link curves.
+    // Shared link curves: only the relation(s) touching the selected or
+    // focused object, matching the desktop reader (never all links at once).
     context.save();
+    const activeLinkObject = opts.selectedId || opts.focusedLinkId || '';
     for (const link of scene.links || []) {
+      if (!activeLinkObject) break;
+      if (link.from !== activeLinkObject && link.to !== activeLinkObject) continue;
       const a = boxes[link.from], b = boxes[link.to];
       if (!a || !b) continue;
       const start = [a.x + a.w / 2, a.y + a.h / 2];
@@ -740,12 +793,12 @@
     requestAnimationFrame(() => {
       drawPending = false;
       drawScene(stageEl, ctx, work, cam, { selectedId: selectedObjectId,
-                                           highlightedIds });
+                                           focusedLinkId, highlightedIds });
     });
   }
   function redrawNow() {
     drawScene(stageEl, ctx, work, cam, { selectedId: selectedObjectId,
-                                         highlightedIds });
+                                         focusedLinkId, highlightedIds });
   }
 
   function resize() {

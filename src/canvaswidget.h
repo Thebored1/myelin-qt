@@ -327,6 +327,12 @@ private:
     QHash<int, QVector<int>> m_strips;
     QHash<QString, int> m_objectIndexById;
     QHash<QString, TextCache> m_textCaches;
+    struct DrawingTile
+    {
+        qreal scale = 0;
+        QImage image;
+        quint64 lastUsed = 0;
+    };
     struct VisualCacheEntry
     {
         QString visualKind;
@@ -342,8 +348,14 @@ private:
         qreal firstOpacity = 0;
         QPointF firstPoint;
         QPointF lastPoint;
+        // Canonical stroke display list and world-space tiles rendered at the
+        // scale needed by the current viewport (crisp during close zoom).
+        QJsonObject drawingDisplay;
+        QHash<quint64, DrawingTile> drawingTiles;
+        qint64 drawingTileBytes = 0;
     };
     QHash<QString, VisualCacheEntry> m_visualCache;
+    quint64 m_drawingCacheTick = 0;
     QStringList m_sourceProblems;
     SourceVerificationState m_verificationState = SourceVerificationState::Unverified;
     int m_verificationSerial = 0;

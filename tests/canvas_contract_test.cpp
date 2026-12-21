@@ -7,6 +7,7 @@
 #include "canvasroute.h"
 #include "canvasstore.h"
 #include "canvasvalidation.h"
+#include "canvasvisuals.h"
 #include "canvaswidget.h"
 #include "exporter.h"
 #include "ocr.h"
@@ -301,6 +302,114 @@ int main(int argc, char **argv)
         check(readerHtml.contains("function drawDrawingObject")
                   && readerHtml.contains("drawDrawingObject(o)"),
               "exported reader carries drawing renderer");
+    }
+
+    // 1c. One canonical freehand-stroke display list: golden geometry covers
+    // low pressure, tapering, constant low pressure, smooth path and single-
+    // point dots. Desktop paintDisplay and the exported web reader both paint
+    // this payload instead of implementing separate pressure algorithms.
+    {
+        QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
+                      QStringLiteral("/tests/fixtures/stroke_display_v1.json"));
+        check(fixture.open(QIODevice::ReadOnly), "stroke display golden fixture opens");
+        const QJsonObject golden = QJsonDocument::fromJson(fixture.readAll()).object();
+        CanvasObject drawing;
+        drawing.id = QStringLiteral("golden-strokes");
+        drawing.kind = QStringLiteral("drawing");
+        drawing.x = 10;
+        drawing.y = 20;
+        drawing.w = 200;
+        drawing.h = 100;
+        CanvasStroke low;
+        low.id = QStringLiteral("low-pressure");
+        low.color = QStringLiteral("#ff8800"); low.width = 8; low.opacity = 0.8;
+        low.points = {QPointF(0.1,0.5), QPointF(0.5,0.2), QPointF(0.9,0.6)};
+        low.pressures = {0.25, 0.5, 1.0};
+        CanvasStroke taper;
+        taper.id = QStringLiteral("taper");
+        taper.color = QStringLiteral("#33aa66"); taper.width = 5; taper.opacity = 1.0;
+        taper.points = {QPointF(0.05,0.8), QPointF(0.3,0.4), QPointF(0.6,0.7), QPointF(0.95,0.2)};
+        taper.pressures = {0.1, 0.45, 1.0, 0.2};
+        CanvasStroke dot;
+        dot.id = QStringLiteral("single-dot");
+        dot.color = QStringLiteral("#b4c2dc"); dot.width = 12; dot.opacity = 0.9;
+        dot.points = {QPointF(0.5,0.5)};
+        dot.pressures = {0.35};
+        CanvasStroke constantLow;
+        constantLow.id = QStringLiteral("constant-low-pressure");
+        constantLow.color = QStringLiteral("#f2c94c"); constantLow.width = 6;
+        constantLow.opacity = 0.35;
+        constantLow.points = {QPointF(0.2,0.9), QPointF(0.5,0.75), QPointF(0.8,0.9)};
+        constantLow.pressures = {0.4, 0.4, 0.4};
+        CanvasStroke smooth;
+        smooth.id = QStringLiteral("mouse-smooth");
+        smooth.color = QStringLiteral("#9fb4d8"); smooth.width = 4; smooth.opacity = 1.0;
+        smooth.points = {QPointF(0.15,0.15), QPointF(0.4,0.35), QPointF(0.8,0.15)};
+        drawing.strokes = {low, taper, dot, constantLow, smooth};
+        const QJsonObject display = CanvasStrokes::display(drawing);
+        check(display == golden,
+              "canonical stroke display matches golden low-pressure/taper/dot fixture");
+        check(display.value(QStringLiteral("strokes")).toArray().at(2).toObject()
+                  .value(QStringLiteral("radius")).toDouble() == 2.1,
+              "single-point pressure stroke produces deterministic dot radius");
+
+        QImage image(200, 100, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        {
+            QPainter painter(&image);
+            CanvasStrokes::paintDisplay(painter, display);
+        }
+        check(qAlpha(image.pixel(100, 50)) > 0 && qAlpha(image.pixel(60, 35)) > 0,
+              "desktop paintDisplay paints canonical dot and tapered strokes");
+        CanvasObject dotOnly = drawing;
+        dotOnly.id = QStringLiteral("dot-only");
+        dotOnly.w = 200; dotOnly.h = 100;
+        dotOnly.strokes = {dot};
+        const QJsonObject dotDisplay = CanvasStrokes::display(dotOnly);
+        QImage culled(200, 100, QImage::Format_ARGB32_Premultiplied);
+        culled.fill(Qt::transparent);
+        {
+            QPainter painter(&culled);
+            CanvasStrokes::paintDisplay(painter, dotDisplay, QRectF(0, 0, 40, 40));
+        }
+        check(qAlpha(culled.pixel(100, 50)) == 0,
+              "tile culling skips strokes outside the requested rect");
+        {
+            QPainter painter(&culled);
+            CanvasStrokes::paintDisplay(painter, dotDisplay, QRectF(80, 30, 40, 40));
+        }
+        check(qAlpha(culled.pixel(100, 50)) > 0,
+              "tile culling paints strokes intersecting the requested rect");
+
+        CanvasWork goldenWork;
+        goldenWork.id = QStringLiteral("strokes-export");
+        goldenWork.title = QStringLiteral("Stroke export");
+        goldenWork.objects = {drawing};
+        const QString strokeOut = sandbox.filePath(QStringLiteral("stroke-export"));
+        QDir().mkpath(strokeOut);
+        QString strokeError;
+        check(exportCanvas(goldenWork, sandbox.filePath(QStringLiteral("sc")),
+                           sandbox.filePath(QStringLiteral("scur")), strokeOut, &strokeError),
+              "canonical stroke canvas exports");
+        QFile exportedWork(strokeOut + QStringLiteral("/work.json"));
+        const QJsonObject workData = exportedWork.open(QIODevice::ReadOnly)
+            ? QJsonDocument::fromJson(exportedWork.readAll()).object() : QJsonObject();
+        const QJsonObject exportedDrawing = workData.value(QStringLiteral("work")).toObject()
+            .value(QStringLiteral("objects")).toArray().at(0).toObject();
+        check(exportedDrawing.value(QStringLiteral("drawing_display")).toObject() == display,
+              "export serializes the exact canonical drawing display list");
+        const QString node = QStandardPaths::findExecutable(QStringLiteral("node"));
+        if (!node.isEmpty()) {
+            QProcess process;
+            process.start(node, {QStringLiteral(MYELIN_SOURCE_DIR) +
+                                     QStringLiteral("/tests/canvas_reader_stroke_test.js"),
+                                 strokeOut,
+                                 QStringLiteral(MYELIN_SOURCE_DIR) +
+                                     QStringLiteral("/resources/canvas_reader.js")});
+            check(process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit
+                      && process.exitCode() == 0,
+                  "exported web reader paints the canonical drawing display list");
+        }
     }
 
     // Shared text Source used by verification/evidence tests.

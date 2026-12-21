@@ -221,98 +221,38 @@ void CanvasWidget::paintVisualObject(QPainter &painter, const CanvasObject &obje
 }
 
 namespace {
-void paintNativeStrokes(QPainter &painter, const CanvasObject &object)
+
+constexpr qreal kDrawingTileSize = 256.0;
+constexpr qint64 kDrawingTileBudget = 64 * 1024 * 1024;
+
+qreal drawingRenderScale(qreal required)
 {
-    if (object.strokes.isEmpty()) return;
-    const QRectF b = object.bounds();
-    if (b.width() <= 0 || b.height() <= 0) return;
-    auto worldPoint = [&b](const QPointF &p) {
-        return QPointF(b.x() + p.x() * b.width(), b.y() + p.y() * b.height());
-    };
-    painter.save();
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setBrush(Qt::NoBrush);
-    for (const CanvasStroke &stroke : object.strokes) {
-        if (stroke.points.isEmpty()) continue;
-        const QColor color = colorOr(stroke.color, Theme::AccentInk);
-        if (color.alpha() <= 0 || stroke.opacity <= 0.0) continue;
-        const qreal opacity = qBound<qreal>(0.0, painter.opacity() * stroke.opacity, 1.0);
-        painter.save();
-        painter.setOpacity(opacity);
-        const qreal width = qMax<qreal>(0.5, stroke.width);
-        if (stroke.points.size() == 1) {
-            const qreal pressure = stroke.pressures.isEmpty()
-                ? 1.0 : qBound<qreal>(0.15, stroke.pressures.first(), 2.0);
-            const qreal radius = qMax<qreal>(0.5, width * pressure / 2.0);
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(color);
-            painter.drawEllipse(worldPoint(stroke.points.first()), radius, radius);
-            painter.restore();
-            continue;
-        }
-        bool varyingPressure = stroke.pressures.size() == stroke.points.size();
-        if (varyingPressure) {
-            varyingPressure = false;
-            for (qreal pressure : stroke.pressures) {
-                if (qAbs(pressure - 1.0) > 0.02) { varyingPressure = true; break; }
-            }
-        }
-        if (varyingPressure) {
-            // Quantize pressure widths into a small set of paths so a quick
-            // tablet stroke stays one/few native draw calls instead of one
-            // pen change per segment.
-            constexpr int kBuckets = 8;
-            QVector<QPainterPath> paths(kBuckets);
-            for (int i = 1; i < stroke.points.size(); ++i) {
-                const QPointF a = worldPoint(stroke.points.at(i - 1));
-                const QPointF c = worldPoint(stroke.points.at(i));
-                const qreal average = (stroke.pressures.at(i - 1) + stroke.pressures.at(i)) / 2.0;
-                const qreal pressure = qBound<qreal>(0.15, average, 2.0);
-                const int bucket = qBound(0, int((pressure - 0.15) / (2.0 - 0.15) * kBuckets),
-                                          kBuckets - 1);
-                paths[bucket].moveTo(a);
-                paths[bucket].lineTo(c);
-            }
-            for (int bucket = 0; bucket < kBuckets; ++bucket) {
-                if (paths.at(bucket).isEmpty()) continue;
-                const qreal pressure = 0.15 + (bucket + 0.5) / kBuckets * (2.0 - 0.15);
-                painter.setPen(QPen(color, qMax<qreal>(0.5, width * pressure),
-                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-                painter.drawPath(paths.at(bucket));
-            }
-        } else {
-            QPainterPath path;
-            path.moveTo(worldPoint(stroke.points.first()));
-            for (int i = 1; i < stroke.points.size(); ++i) {
-                const QPointF point = worldPoint(stroke.points.at(i));
-                if (i + 1 < stroke.points.size()) {
-                    const QPointF next = worldPoint(stroke.points.at(i + 1));
-                    path.quadTo(point, (point + next) / 2.0);
-                } else {
-                    path.lineTo(point);
-                }
-            }
-            painter.setPen(QPen(color, width, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            painter.drawPath(path);
-        }
-        painter.restore();
-    }
-    painter.restore();
+    // Geometric 1.5x buckets: every tile is rendered at or above the required
+    // device resolution, while continuous zoom re-renders only occasionally
+    // instead of on every frame.
+    qreal scale = 0.75;
+    while (scale + 0.001 < required) scale *= 1.5;
+    return scale;
 }
+
+quint64 drawingTileKey(int split, int tx, int ty)
+{
+    return (quint64(quint32(split) & 0xFFu) << 56)
+        | (quint64(quint32(tx) & 0xFFFFFFu) << 28)
+        | quint64(quint32(ty) & 0xFFFFFFu);
+}
+
+qint64 imageCacheBytes(const QImage &image)
+{
+    return image.isNull() ? 0 : qint64(image.width()) * image.height() * 4;
+}
+
 } // namespace
 
 void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &object)
 {
     if (object.strokes.isEmpty()) return;
     if (object.w <= 1 || object.h <= 1) return;
-    // Cache at half-step resolution and reuse a higher-resolution cache when
-    // zooming out. Route scrolling interpolates zoom every frame, so keying
-    // the cache on the exact live scale would repaint every stroke each frame.
-    const qreal requiredScale = qBound<qreal>(0.5, currentScale() * devicePixelRatioF(), 4.0);
-    const qreal desiredScale = qMax<qreal>(0.75, std::ceil(requiredScale * 2.0) / 2.0);
-    const qreal dimensionCap = 2048.0 / qMax<qreal>(1.0, qMax(object.w, object.h));
-    const qreal renderScale = qMin<qreal>(4.0,
-        qMin(desiredScale, qMax<qreal>(0.1, dimensionCap)));
     int pointCount = 0;
     for (const CanvasStroke &stroke : object.strokes) pointCount += int(stroke.points.size());
     const CanvasStroke &first = object.strokes.first();
@@ -320,32 +260,22 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
     const QPointF firstPoint = first.points.isEmpty() ? QPointF() : first.points.first();
     const QPointF lastPoint = last.points.isEmpty() ? QPointF() : last.points.last();
     VisualCacheEntry &entry = m_visualCache[object.id];
-    const bool valid = !entry.image.isNull()
-        && entry.visualKind == QLatin1String("drawing-native")
+    const bool metadataValid = entry.visualKind == QLatin1String("drawing-native")
+        && entry.drawingDisplay.value(QStringLiteral("version")).toInt() == 1
         && qFuzzyCompare(entry.w, object.w) && qFuzzyCompare(entry.h, object.h)
-        && entry.scale + 0.01 >= requiredScale
         && entry.strokeCount == object.strokes.size()
         && entry.pointCount == pointCount
         && entry.firstColor == first.color && entry.firstWidth == first.width
         && entry.firstOpacity == first.opacity
         && entry.firstPoint == firstPoint && entry.lastPoint == lastPoint;
-    if (!valid) {
-        const int pw = qMax(1, qCeil(object.w * renderScale));
-        const int ph = qMax(1, qCeil(object.h * renderScale));
-        QImage image(pw, ph, QImage::Format_ARGB32_Premultiplied);
-        image.fill(Qt::transparent);
-        QPainter cachePainter(&image);
-        cachePainter.scale(renderScale, renderScale);
-        CanvasObject local = object;
-        local.x = 0;
-        local.y = 0;
-        paintNativeStrokes(cachePainter, local);
-        cachePainter.end();
+    if (!metadataValid) {
+        // One shared deterministic display list owns pressure geometry; both
+        // this desktop renderer and the exported reader paint this payload.
         entry.visualKind = QStringLiteral("drawing-native");
         entry.w = object.w;
         entry.h = object.h;
-        entry.scale = renderScale;
-        entry.image = std::move(image);
+        entry.image = QImage();
+        entry.scale = 0;
         entry.strokeCount = int(object.strokes.size());
         entry.pointCount = pointCount;
         entry.firstColor = first.color;
@@ -353,15 +283,72 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
         entry.firstOpacity = first.opacity;
         entry.firstPoint = firstPoint;
         entry.lastPoint = lastPoint;
-        if (m_visualCache.size() > 128) {
-            QString oldest;
-            for (auto it = m_visualCache.cbegin(); it != m_visualCache.cend(); ++it) {
-                if (it.key() != object.id) { oldest = it.key(); break; }
+        entry.drawingDisplay = CanvasStrokes::display(object);
+        entry.drawingTiles.clear();
+        entry.drawingTileBytes = 0;
+    }
+
+    const QRectF visibleWorld = currentVisibleWorldRect();
+    if (visibleWorld.isEmpty()) return;
+    const QRectF objectLocal(0, 0, object.w, object.h);
+    const QRectF localVisible = visibleWorld.translated(-object.x, -object.y).intersected(objectLocal);
+    if (localVisible.width() <= 0 || localVisible.height() <= 0) return;
+
+    const qreal requiredScale = qMax<qreal>(0.1, currentScale() * devicePixelRatioF());
+    const qreal renderScale = drawingRenderScale(requiredScale);
+    // Keep tile bitmaps near 1k pixels at any zoom: close inspection gets
+    // real device-resolution tiles, never a capped/blurred whole-board image.
+    const int split = qMax(1, int(std::ceil(renderScale / 4.0)));
+    const qreal tileWorld = kDrawingTileSize / split;
+
+    const int tx0 = int(std::floor(localVisible.left() / tileWorld));
+    const int ty0 = int(std::floor(localVisible.top() / tileWorld));
+    const int tx1 = int(std::floor(qMin<qreal>(object.w - 0.0001,
+                                               localVisible.right() - 0.0001) / tileWorld));
+    const int ty1 = int(std::floor(qMin<qreal>(object.h - 0.0001,
+                                               localVisible.bottom() - 0.0001) / tileWorld));
+    painter.save();
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const QRectF tileRect(tx * tileWorld, ty * tileWorld,
+                                  qMin(tileWorld, object.w - tx * tileWorld),
+                                  qMin(tileWorld, object.h - ty * tileWorld));
+            if (tileRect.width() <= 0 || tileRect.height() <= 0) continue;
+            const quint64 key = drawingTileKey(split, tx, ty);
+            DrawingTile &tile = entry.drawingTiles[key];
+            if (tile.image.isNull() || tile.scale + 0.01 < requiredScale) {
+                if (!tile.image.isNull()) entry.drawingTileBytes -= imageCacheBytes(tile.image);
+                const int pw = qMax(1, qCeil(tileRect.width() * renderScale));
+                const int ph = qMax(1, qCeil(tileRect.height() * renderScale));
+                QImage image(pw, ph, QImage::Format_ARGB32_Premultiplied);
+                image.fill(Qt::transparent);
+                QPainter cachePainter(&image);
+                cachePainter.scale(renderScale, renderScale);
+                cachePainter.translate(-tileRect.x(), -tileRect.y());
+                CanvasStrokes::paintDisplay(cachePainter, entry.drawingDisplay, tileRect);
+                cachePainter.end();
+                tile.image = std::move(image);
+                tile.scale = renderScale;
+                entry.drawingTileBytes += imageCacheBytes(tile.image);
             }
-            if (!oldest.isEmpty()) m_visualCache.remove(oldest);
+            tile.lastUsed = ++m_drawingCacheTick;
+            painter.drawImage(QRectF(object.x + tileRect.x(), object.y + tileRect.y(),
+                                     tileRect.width(), tileRect.height()), tile.image);
         }
     }
-    painter.drawImage(QRectF(object.x, object.y, object.w, object.h), entry.image);
+    while (entry.drawingTileBytes > kDrawingTileBudget && entry.drawingTiles.size() > 1) {
+        auto oldest = entry.drawingTiles.end();
+        for (auto it = entry.drawingTiles.begin(); it != entry.drawingTiles.end(); ++it) {
+            if (oldest == entry.drawingTiles.end() || it.value().lastUsed < oldest.value().lastUsed) {
+                oldest = it;
+            }
+        }
+        if (oldest == entry.drawingTiles.end()) break;
+        entry.drawingTileBytes -= imageCacheBytes(oldest.value().image);
+        entry.drawingTiles.erase(oldest);
+    }
+    painter.restore();
 }
 
 void CanvasWidget::paintDraftStroke(QPainter &painter)

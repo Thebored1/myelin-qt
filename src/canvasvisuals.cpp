@@ -626,3 +626,220 @@ bool paint(QPainter &painter, const CanvasObject &object)
 }
 
 } // namespace CanvasVisuals
+
+
+namespace {
+
+qreal strokeRound(qreal value)
+{
+    return qRound64(value * 10000.0) / 10000.0;
+}
+
+QJsonArray strokePointJson(const QPointF &p)
+{
+    return QJsonArray{strokeRound(p.x()), strokeRound(p.y())};
+}
+
+QRectF strokeBounds(const QVector<QPointF> &points, qreal maxWidth)
+{
+    qreal minX = points.first().x(), maxX = minX;
+    qreal minY = points.first().y(), maxY = minY;
+    for (const QPointF &p : points) {
+        minX = qMin(minX, p.x());
+        maxX = qMax(maxX, p.x());
+        minY = qMin(minY, p.y());
+        maxY = qMax(maxY, p.y());
+    }
+    const qreal pad = qMax<qreal>(0.5, maxWidth) * 0.5 + 1.0;
+    return QRectF(QPointF(strokeRound(minX - pad), strokeRound(minY - pad)),
+                  QPointF(strokeRound(maxX + pad), strokeRound(maxY + pad)));
+}
+
+QJsonArray boundsJson(const QRectF &r)
+{
+    return QJsonArray{strokeRound(r.x()), strokeRound(r.y()),
+                      strokeRound(r.width()), strokeRound(r.height())};
+}
+
+} // namespace
+
+namespace CanvasStrokes {
+
+QJsonObject display(const CanvasObject &object)
+{
+    QJsonArray outStrokes;
+    if (object.kind == QLatin1String("drawing") && object.w > 0 && object.h > 0) {
+        for (const CanvasStroke &stroke : object.strokes) {
+            if (stroke.points.isEmpty()) continue;
+            const QColor color = colorFrom(stroke.color, Theme::AccentInk);
+            const qreal opacity = qBound<qreal>(0.0, stroke.opacity, 1.0);
+            if (color.alpha() <= 0 || opacity <= 0.0) continue;
+            const qreal baseWidth = qMax<qreal>(0.5, stroke.width);
+
+            QVector<QPointF> local;
+            local.reserve(stroke.points.size());
+            for (const QPointF &p : stroke.points) {
+                local.append(QPointF(p.x() * object.w, p.y() * object.h));
+            }
+            const bool hasPressure = stroke.pressures.size() == stroke.points.size();
+            QVector<qreal> factors;
+            factors.reserve(local.size());
+            qreal minFactor = 1.0, maxFactor = 1.0;
+            if (hasPressure) {
+                minFactor = 1.0;
+                maxFactor = 0.0;
+                for (qreal pressure : stroke.pressures) {
+                    const qreal factor = qBound<qreal>(0.02, pressure, 1.0);
+                    factors.append(factor);
+                    minFactor = qMin(minFactor, factor);
+                    maxFactor = qMax(maxFactor, factor);
+                }
+                if (factors.isEmpty()) minFactor = maxFactor = 1.0;
+            } else {
+                factors.fill(1.0, local.size());
+                minFactor = maxFactor = 1.0;
+            }
+
+            QJsonObject out{
+                {QStringLiteral("color"), colorJson(color)},
+                {QStringLiteral("opacity"), strokeRound(opacity)},
+            };
+            if (local.size() == 1) {
+                const qreal radius = strokeRound(qMax<qreal>(0.25,
+                                                             baseWidth * factors.first() / 2.0));
+                out.insert(QStringLiteral("kind"), QStringLiteral("dot"));
+                out.insert(QStringLiteral("x"), strokeRound(local.first().x()));
+                out.insert(QStringLiteral("y"), strokeRound(local.first().y()));
+                out.insert(QStringLiteral("radius"), radius);
+                out.insert(QStringLiteral("bounds"),
+                          boundsJson(QRectF(local.first().x() - radius,
+                                            local.first().y() - radius,
+                                            radius * 2.0, radius * 2.0)));
+            } else if (!hasPressure || maxFactor - minFactor <= 0.01) {
+                const qreal factor = hasPressure ? (minFactor + maxFactor) / 2.0 : 1.0;
+                const qreal width = strokeRound(qMax<qreal>(0.5, baseWidth * factor));
+                QJsonArray points;
+                for (const QPointF &p : local) points.append(strokePointJson(p));
+                out.insert(QStringLiteral("kind"), QStringLiteral("path"));
+                out.insert(QStringLiteral("width"), width);
+                out.insert(QStringLiteral("points"), points);
+                out.insert(QStringLiteral("bounds"), boundsJson(strokeBounds(local, width)));
+            } else {
+                constexpr int kBuckets = 8;
+                struct Bucket
+                {
+                    QJsonArray segments;
+                    qreal factorSum = 0;
+                    int factorCount = 0;
+                    qreal maxWidth = 0;
+                };
+                QVector<Bucket> buckets(kBuckets);
+                const qreal range = maxFactor - minFactor;
+                for (int i = 1; i < local.size(); ++i) {
+                    const qreal factor = (factors.at(i - 1) + factors.at(i)) / 2.0;
+                    int bucket = int(std::floor((factor - minFactor) / range * kBuckets));
+                    bucket = qBound(0, bucket, kBuckets - 1);
+                    Bucket &b = buckets[bucket];
+                    b.segments.append(QJsonArray{
+                        strokeRound(local.at(i - 1).x()), strokeRound(local.at(i - 1).y()),
+                        strokeRound(local.at(i).x()), strokeRound(local.at(i).y())});
+                    b.factorSum += factor;
+                    ++b.factorCount;
+                }
+                QJsonArray bucketArray;
+                qreal largestWidth = 0;
+                for (const Bucket &b : buckets) {
+                    if (b.factorCount == 0) continue;
+                    const qreal width = strokeRound(qMax<qreal>(
+                        0.5, baseWidth * (b.factorSum / b.factorCount)));
+                    largestWidth = qMax(largestWidth, width);
+                    bucketArray.append(QJsonObject{
+                        {QStringLiteral("width"), width},
+                        {QStringLiteral("segments"), b.segments},
+                    });
+                }
+                out.insert(QStringLiteral("kind"), QStringLiteral("segments"));
+                out.insert(QStringLiteral("buckets"), bucketArray);
+                out.insert(QStringLiteral("bounds"), boundsJson(strokeBounds(local, largestWidth)));
+            }
+            outStrokes.append(out);
+        }
+    }
+    return QJsonObject{
+        {QStringLiteral("version"), 1},
+        {QStringLiteral("width"), strokeRound(object.w)},
+        {QStringLiteral("height"), strokeRound(object.h)},
+        {QStringLiteral("strokes"), outStrokes},
+    };
+}
+
+void paintDisplay(QPainter &painter, const QJsonObject &display, const QRectF &cullRect)
+{
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    for (const QJsonValue &value : display.value(QStringLiteral("strokes")).toArray()) {
+        const QJsonObject stroke = value.toObject();
+        const QJsonArray boundsArray = stroke.value(QStringLiteral("bounds")).toArray();
+        if (!cullRect.isNull() && boundsArray.size() == 4) {
+            const QRectF bounds(boundsArray.at(0).toDouble(), boundsArray.at(1).toDouble(),
+                                boundsArray.at(2).toDouble(), boundsArray.at(3).toDouble());
+            if (!bounds.intersects(cullRect)) continue;
+        }
+        const QColor color = colorFromJson(stroke.value(QStringLiteral("color")));
+        if (color.alpha() <= 0) continue;
+        const qreal opacity = qBound<qreal>(0.0, stroke.value(QStringLiteral("opacity")).toDouble(1.0), 1.0);
+        if (opacity <= 0.0) continue;
+        painter.save();
+        painter.setOpacity(qBound<qreal>(0.0, painter.opacity() * opacity, 1.0));
+        const QString kind = stroke.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("dot")) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(color);
+            painter.drawEllipse(QPointF(stroke.value(QStringLiteral("x")).toDouble(),
+                                        stroke.value(QStringLiteral("y")).toDouble()),
+                                stroke.value(QStringLiteral("radius")).toDouble(),
+                                stroke.value(QStringLiteral("radius")).toDouble());
+        } else if (kind == QLatin1String("path")) {
+            QVector<QPointF> points;
+            for (const QJsonValue &p : stroke.value(QStringLiteral("points")).toArray()) {
+                const QJsonArray a = p.toArray();
+                if (a.size() == 2) points.append(QPointF(a.at(0).toDouble(), a.at(1).toDouble()));
+            }
+            if (!points.isEmpty()) {
+                QPainterPath path;
+                path.moveTo(points.first());
+                for (int i = 1; i < points.size(); ++i) {
+                    if (i + 1 < points.size()) {
+                        path.quadTo(points.at(i), (points.at(i) + points.at(i + 1)) / 2.0);
+                    } else {
+                        path.lineTo(points.at(i));
+                    }
+                }
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(color, qMax<qreal>(0.5, stroke.value(QStringLiteral("width")).toDouble()),
+                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPath(path);
+            }
+        } else if (kind == QLatin1String("segments")) {
+            for (const QJsonValue &bucketValue : stroke.value(QStringLiteral("buckets")).toArray()) {
+                const QJsonObject bucket = bucketValue.toObject();
+                QPainterPath path;
+                for (const QJsonValue &segValue : bucket.value(QStringLiteral("segments")).toArray()) {
+                    const QJsonArray seg = segValue.toArray();
+                    if (seg.size() != 4) continue;
+                    path.moveTo(seg.at(0).toDouble(), seg.at(1).toDouble());
+                    path.lineTo(seg.at(2).toDouble(), seg.at(3).toDouble());
+                }
+                if (path.isEmpty()) continue;
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(color, qMax<qreal>(0.5, bucket.value(QStringLiteral("width")).toDouble()),
+                                    Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPath(path);
+            }
+        }
+        painter.restore();
+    }
+    painter.restore();
+}
+
+} // namespace CanvasStrokes

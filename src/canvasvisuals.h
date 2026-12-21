@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonObject>
+#include <QRectF>
 
 class QPainter;
 struct CanvasObject;
@@ -22,3 +23,19 @@ void paintDisplay(QPainter &painter, const QJsonObject &display);
 bool paint(QPainter &painter, const CanvasObject &object);
 
 } // namespace CanvasVisuals
+
+// Native freehand stroke display list. One deterministic calculation owns
+// pressure mapping, width bucketing, path geometry and dot radii; the desktop
+// painter and exported web reader both paint this same serialized list.
+namespace CanvasStrokes {
+
+// Display list in object-local coordinates (0..w, 0..h):
+// {"version":1,"width":w,"height":h,"strokes":[...]}.
+QJsonObject display(const CanvasObject &object);
+
+// Paint a serialized display list; when cullRect is non-empty, strokes whose
+// local bounds miss it are skipped (tile cache).
+void paintDisplay(QPainter &painter, const QJsonObject &display,
+                  const QRectF &cullRect = QRectF());
+
+} // namespace CanvasStrokes

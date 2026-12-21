@@ -34,7 +34,22 @@ headless modules that enforce it.
   drawing transforms the normalized vector geometry without rasterization. Erasing
   removes individual strokes; clearing is undoable/history-persisted. The schema
   rejects strokes on non-drawing objects and invalid/duplicate stroke data. The
-  desktop CanvasWidget and exported web reader paint the same stroke geometry.
+  desktop CanvasWidget and exported web reader paint one canonical
+  `CanvasStrokes::display` list (`drawing_display` in export, fail-loud when absent).
+  Pressure maps deterministically to `[0.02, 1.0]` width factors; uniform pressure or
+  mouse strokes become one smooth path, varying pressure becomes deterministic
+  width-bucketed segment paths, and single points become exact-radius dots. Golden
+  fixture `tests/fixtures/stroke_display_v1.json` covers low pressure, tapering,
+  constant low pressure, smooth paths and single-point dots; C++ paints the display
+  and a Node reader check verifies the exported web canvas consumes the same payload.
+- Desktop drawing caches are world-space 256-unit tiles rendered on demand for the
+  visible viewport at the required device resolution (no whole-board scale or 2048-pixel
+  cap). Render scales use 1.5x geometric buckets at or above the required scale; above
+  scale 4 the tile grid splits so tile bitmaps stay near 1k pixels. Higher-resolution
+  tiles are reused while zooming out; total tile bytes are bounded to 64 MB per object.
+  Tall boards therefore stay crisp at close inspection without repainting every zoom
+  frame. `perf-bench` covers a 180-stroke tall board through a cold-cache continuous
+  zoom sweep (average frame and p95 frame).
 - A `drawing` object may carry `canvas_board: true` to be the Work's single whole-canvas
   ink board. It spans the 1080-wide sheet and grows vertically as strokes are added;
   its sheet-height computation has no extra trailing margin, so growing the board does

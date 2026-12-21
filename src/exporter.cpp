@@ -460,6 +460,8 @@ QJsonObject objectExportJson(const CanvasObject &object)
     QJsonObject json = object.toJson();
     if (object.kind == QLatin1String("visual")) {
         json.insert(QStringLiteral("visual_display"), CanvasVisuals::display(object));
+    } else if (object.kind == QLatin1String("drawing")) {
+        json.insert(QStringLiteral("drawing_display"), CanvasStrokes::display(object));
     }
     return json;
 }

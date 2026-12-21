@@ -1170,6 +1170,77 @@ int main(int argc, char **argv)
         }), 6});
     }
 
+    // 8f. Tall whole-canvas drawing board (180 strokes x 18 samples) during a
+    // continuous zoom sweep. Tiles render only while needed for the current
+    // viewport at the resolution required for close inspection; cached tiles
+    // stay reusable while zooming out. Cold-cache sweeps include tile renders
+    // so both ordinary frames and refresh spikes are measured.
+    {
+        CanvasWork work;
+        work.id = QStringLiteral("bench-tall-board");
+        work.title = QStringLiteral("Bench tall drawing board");
+        work.created = work.modified = QDateTime::currentDateTime();
+        CanvasObject board;
+        board.id = QStringLiteral("board");
+        board.kind = QStringLiteral("drawing");
+        board.canvasBoard = true;
+        board.x = 0;
+        board.y = 0;
+        board.w = 1080;
+        board.h = 3600;
+        for (int s = 0; s < 180; ++s) {
+            CanvasStroke stroke;
+            stroke.id = QStringLiteral("stroke-%1").arg(s);
+            stroke.color = (s % 2) ? QStringLiteral("#f0c36b") : QStringLiteral("#9fb4d8");
+            stroke.width = 2.5 + (s % 5) * 0.7;
+            stroke.opacity = 0.85;
+            const qreal cx = 80 + (s * 73 % 920);
+            const qreal cy = 60 + (s * 137 % 3300);
+            for (int k = 0; k < 18; ++k) {
+                const qreal a = k * 0.35;
+                const qreal x = cx + std::cos(a) * (26 + (s % 7) * 3) + k * 2.0;
+                const qreal y = cy + std::sin(a) * (18 + (s % 5) * 2) + k * 1.2;
+                stroke.points.append(QPointF(qBound<qreal>(0.0, x, 1080.0) / 1080.0,
+                                             qBound<qreal>(0.0, y, 3600.0) / 3600.0));
+                if (s % 3) {
+                    stroke.pressures.append(0.25 + 0.75 * std::fabs(std::sin(a * 0.8 + s)));
+                }
+            }
+            board.strokes.append(stroke);
+        }
+        work.objects.append(board);
+        CanvasWidget canvas;
+        canvas.resize(900, 700);
+        canvas.show();
+        QVector<double> sweepAverages;
+        QVector<double> allFrames;
+        for (int run = 0; run < 5; ++run) {
+            canvas.setCanvas(work);
+            canvas.fitWorldRect(QRectF(0, 300, 1080, 900));
+            QApplication::processEvents();
+            canvas.repaint();
+            QApplication::processEvents();
+            QElapsedTimer sweep;
+            sweep.start();
+            for (int frame = 0; frame < 32; ++frame) {
+                canvas.zoomAround(QPointF(450, 350), frame < 16 ? 1.10 : 1.0 / 1.10);
+                QElapsedTimer one;
+                one.start();
+                canvas.repaint();
+                QApplication::processEvents();
+                allFrames.append(one.nsecsElapsed() / 1e6);
+            }
+            sweepAverages.append(sweep.nsecsElapsed() / 1e6 / 32.0);
+        }
+        std::sort(sweepAverages.begin(), sweepAverages.end());
+        std::sort(allFrames.begin(), allFrames.end());
+        const double average = sweepAverages.at(sweepAverages.size() / 2);
+        const double p95 = allFrames.at(qBound(0, int(allFrames.size() * 0.95),
+                                               int(allFrames.size()) - 1));
+        results.append({"canvas tall board continuous zoom", average, 8});
+        results.append({"canvas tall board zoom p95 frame", p95, 16});
+    }
+
     // 9. Block extraction (background, once per document, cached forever):
     //    per-page cost on the 66-page benchmark PDF, geometry from pdfium.
     {
