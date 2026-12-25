@@ -146,3 +146,62 @@ the system/app-data eng.traineddata path; it is not modified.
 OCR results are derived text cached in AppDataLocation/ocr.sqlite keyed by the
 source SHA-256, page, and OCR recipe (engine version, language, DPI). They are
 search/liquid aids and never replace the immutable source bytes.
+
+================================================================================
+4. ONNX Runtime — inference runtime for formula recognition
+================================================================================
+
+Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+Upstream: https://github.com/microsoft/onnxruntime (release 1.32.0; see
+third_party/onnxruntime/VERSION). Loaded at runtime, never linked. Its own
+third-party notices are in third_party/onnxruntime/ThirdPartyNotices.txt and
+must ship with the library.
+
+================================================================================
+5. PP-DocLayoutV3 — layout / formula detection model
+================================================================================
+
+Copyright (c) PaddlePaddle Authors. Licensed under the Apache License,
+Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+Upstream: https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx
+Changed: the weights are stored as 16-bit floats (tools/formula-training/half.py).
+The exact file is pinned (size and SHA-256) in resources/formula-models.json.
+
+================================================================================
+6. Pix2Text MFR 1.5 and MFR 1.0 — formula recognition models
+================================================================================
+
+Copyright (c) 2022-2025 Breezedeus (Pix2Text). Licensed under the MIT License.
+Upstream: https://huggingface.co/breezedeus/pix2text-mfr-1.5 and
+https://huggingface.co/breezedeus/pix2text-mfr
+Changed: trained further by this project (tools/formula-training) and stored as
+16-bit floats. Training used formula text from im2latex-100k (CC0) and drew it
+with, among others, Jost, League Spartan and Outfit (SIL OFL 1.1); no font or
+dataset is included.
+The exact files are pinned (size and SHA-256) in resources/formula-models.json.
+
+================================================================================
+7. MicroTeX — LaTeX math renderer (built from source, statically linked)
+================================================================================
+
+MicroTeX, Copyright (c) 2020 Nano Michael. Licensed under the MIT License
+(full copy in third_party/microtex/LICENSE).
+Upstream: https://github.com/NanoMichael/MicroTeX (branch openmath, commit
+086f4eb740270b28bd0c61a0a359aea9300d61ae; see third_party/microtex/VERSION).
+
+================================================================================
+8. XITS Math — math typeface used by the LaTeX renderer
+================================================================================
+
+XITS Math 1.302. Copyright (c) 2001-2010, STI Pub Companies, with Reserved
+Font Name STIX Fonts; Copyright (c) 1998-2003, MicroPress, Inc., with Reserved
+Font Name TM Math; Copyright (c) 1990, Elsevier, Inc.; Copyright (c) 2014,
+2015, (URW)++ Design & Development; Copyright (c) 2009-2019, Khaled Hosny;
+Copyright (c) 2019, Daniel Benjamin Miller.
+Upstream: https://github.com/aliftype/xits
+
+Licensed under the SIL Open Font License, Version 1.1: full text in
+third_party/microtex/res/xits/OFL.txt (FONTLOG.txt alongside). The font is
+embedded in the binary's resources as MicroTeX's .clm2 font data (metrics and
+glyph outlines converted from XITSMath-Regular.otf by MicroTeX's otf2clm
+tool); it is not installed or registered as a system font.

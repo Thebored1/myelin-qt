@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.19)
 
 project(MyelinNotes VERSION 0.1.0 LANGUAGES CXX)
 
@@ -54,6 +54,9 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
 endif()
 
 qt_standard_project_setup()
+
+# MicroTeX (MIT) + XITS Math (OFL): LaTeX formula rendering (src/latexrender.h).
+include(cmake/microtex.cmake)
 
 option(MYELIN_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(MYELIN_SANITIZE)
@@ -136,6 +139,7 @@ qt_add_library(myelin-core STATIC
     src/sourcepane_helpers.cpp
     src/sourcepane_liquid.cpp
     src/sourcepane_marks.cpp
+    src/sourcepane_formulas.cpp
     src/sourcepane_ui.cpp
     src/sourcepane_views.cpp
     src/pdfselectionview.h
@@ -159,6 +163,9 @@ qt_add_library(myelin-core STATIC
     src/paragraphindex.cpp
     src/ocr.h
     src/ocr.cpp
+    src/ocrlayout.h
+    src/ocrlayout.cpp
+    src/ocroverlay.cpp
     src/ocrindex.h
     src/ocrindex.cpp
     src/imageview.h
@@ -171,6 +178,19 @@ qt_add_library(myelin-core STATIC
     src/sourceblockindex.cpp
     src/pdfiumlib.h
     src/pdfiumlib.cpp
+    src/onnxlib.h
+    src/onnxlib.cpp
+    src/formulaengine.h
+    src/formulaengine.cpp
+    src/formulamatch.cpp
+    src/latexrender.h
+    src/latexrender.cpp
+    src/formulastore.h
+    src/formulastore.cpp
+    src/formulaindex.h
+    src/formulaindex.cpp
+    src/formulareview.h
+    src/formulareview.cpp
     src/liquidview.h
     src/liquidview_p.h
     src/liquidview.cpp
@@ -178,6 +198,7 @@ qt_add_library(myelin-core STATIC
     src/liquidview_input.cpp
     src/liquidview_layout.cpp
     src/liquidview_paint.cpp
+    src/liquidview_formulas.cpp
     src/liquidview_selection.cpp
     src/theme.h
     src/theme.cpp
@@ -211,6 +232,7 @@ qt_add_resources(myelin-core "publish"
     FILES resources/verify.py resources/reader.js resources/reader.html
           resources/canvas_reader.js resources/canvas_reader.html
           resources/harrier-model.json
+          resources/formula-models.json
 )
 
 # Bundled font (SIL Open Font License 1.1): the JetBrains Mono code face.
@@ -252,6 +274,48 @@ if(MYELIN_OCR_SINGLE_THREAD)
     target_link_libraries(myelin-core PUBLIC ${GOMP_LIBRARY})
 endif()
 configure_file("${PDFIUM_LIBRARY_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/${PDFIUM_LIBRARY_NAME}" COPYONLY)
+
+# ONNX Runtime (MIT, official release, third_party/onnxruntime) for formula
+# detection/recognition. Like pdfium it is loaded at runtime (onnxlib.h);
+# only the C API header is used at build time. Optional: without the library
+# formulas stay crops.
+set(ONNXRUNTIME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime)
+if(WIN32)
+    set(ONNXRUNTIME_LIBRARY_NAME "onnxruntime.dll")
+elseif(APPLE)
+    set(ONNXRUNTIME_LIBRARY_NAME "libonnxruntime.dylib")
+else()
+    set(ONNXRUNTIME_LIBRARY_NAME "libonnxruntime.so")
+endif()
+set(ONNXRUNTIME_LIBRARY_SOURCE "${ONNXRUNTIME_DIR}/lib/${ONNXRUNTIME_LIBRARY_NAME}" CACHE FILEPATH
+    "Platform ONNX Runtime shared library copied next to the executables")
+target_include_directories(myelin-core PRIVATE ${ONNXRUNTIME_DIR}/include)
+if(EXISTS "${ONNXRUNTIME_LIBRARY_SOURCE}")
+    target_compile_definitions(myelin-core PRIVATE
+        MYELIN_ONNXRUNTIME_SOURCE_PATH="${ONNXRUNTIME_LIBRARY_SOURCE}")
+    configure_file("${ONNXRUNTIME_LIBRARY_SOURCE}"
+        "${CMAKE_CURRENT_BINARY_DIR}/${ONNXRUNTIME_LIBRARY_NAME}" COPYONLY)
+else()
+    message(STATUS "ONNX Runtime library not found at ${ONNXRUNTIME_LIBRARY_SOURCE}: formula recognition disabled unless a system libonnxruntime is present")
+endif()
+
+# The formula models ship with the app: the files named and pinned in
+# resources/formula-models.json. A build runs from the source tree's copy.
+set(FORMULA_MODELS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/formula-models)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/resources/formula-models.json FORMULA_MANIFEST)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS resources/formula-models.json)
+string(JSON FORMULA_MODEL_COUNT LENGTH "${FORMULA_MANIFEST}" files)
+math(EXPR FORMULA_MODEL_LAST "${FORMULA_MODEL_COUNT} - 1")
+set(FORMULA_MODEL_FILES)
+foreach(i RANGE ${FORMULA_MODEL_LAST})
+    string(JSON FORMULA_MODEL_NAME GET "${FORMULA_MANIFEST}" files ${i} filename)
+    if(NOT EXISTS "${FORMULA_MODELS_DIR}/${FORMULA_MODEL_NAME}")
+        message(FATAL_ERROR "Formula model missing: ${FORMULA_MODELS_DIR}/${FORMULA_MODEL_NAME}")
+    endif()
+    list(APPEND FORMULA_MODEL_FILES "${FORMULA_MODELS_DIR}/${FORMULA_MODEL_NAME}")
+endforeach()
+target_compile_definitions(myelin-core PRIVATE
+    MYELIN_FORMULA_MODELS_SOURCE_PATH="${FORMULA_MODELS_DIR}")
 if(APPLE)
     enable_language(OBJCXX)
     target_sources(myelin-core PRIVATE src/windowchrome_mac.mm)
@@ -266,6 +330,7 @@ target_link_libraries(myelin-core PUBLIC
     z
     ${CMAKE_DL_LIBS}
 )
+target_link_libraries(myelin-core PRIVATE myelin-microtex)
 
 qt_add_executable(myelin-notes src/main.cpp)
 target_link_libraries(myelin-notes PRIVATE myelin-core)
@@ -295,6 +360,8 @@ if(MYELIN_BUILD_BENCH)
 
     qt_add_executable(semantic-test tests/semantic_test.cpp)
     target_link_libraries(semantic-test PRIVATE myelin-core)
+    target_compile_definitions(semantic-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME semantic COMMAND semantic-test)
 
     qt_add_executable(selection-test tests/selection_test.cpp)
@@ -323,6 +390,17 @@ if(MYELIN_BUILD_BENCH)
     target_link_libraries(ocr-test PRIVATE myelin-core Qt6::Test)
     add_test(NAME ocr COMMAND ocr-test)
 
+    qt_add_executable(latexrender-test tests/latexrender_test.cpp)
+    target_link_libraries(latexrender-test PRIVATE myelin-core Qt6::Test)
+    add_test(NAME latexrender COMMAND latexrender-test)
+
+    qt_add_executable(formula-test tests/formula_test.cpp)
+    target_link_libraries(formula-test PRIVATE myelin-core Qt6::Test SQLite3::SQLite3)
+    target_compile_definitions(formula-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME formula COMMAND formula-test)
+    set_tests_properties(formula PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     set_tests_properties(performance network-dialog formatting semantic selection regression fundamentals canvas-contract ocr
         PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     set_tests_properties(performance PROPERTIES TIMEOUT 300)
@@ -343,6 +421,24 @@ install(TARGETS myelin-notes
 install(FILES LICENSE-THIRD-PARTY
     DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes
 )
+# Libraries loaded at runtime go to a private folder (see candidates() in
+# pdfiumlib.cpp and onnxlib.cpp), beside the program on Windows.
+if(WIN32)
+    set(MYELIN_PRIVATE_LIBDIR ${CMAKE_INSTALL_BINDIR})
+else()
+    set(MYELIN_PRIVATE_LIBDIR lib/myelin-notes)
+endif()
+install(PROGRAMS "${PDFIUM_LIBRARY_SOURCE}" DESTINATION ${MYELIN_PRIVATE_LIBDIR})
+install(FILES ${PDFIUM_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes/pdfium)
+install(DIRECTORY ${PDFIUM_DIR}/licenses DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes/pdfium)
+if(EXISTS "${ONNXRUNTIME_LIBRARY_SOURCE}")
+    install(PROGRAMS "${ONNXRUNTIME_LIBRARY_SOURCE}" DESTINATION ${MYELIN_PRIVATE_LIBDIR})
+    install(FILES ${ONNXRUNTIME_DIR}/LICENSE ${ONNXRUNTIME_DIR}/ThirdPartyNotices.txt
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes/onnxruntime)
+endif()
+install(FILES ${FORMULA_MODEL_FILES}
+        ${FORMULA_MODELS_DIR}/LICENSE-Apache-2.0 ${FORMULA_MODELS_DIR}/LICENSE-MIT
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes/models/formula)
 
 
 

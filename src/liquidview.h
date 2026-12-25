@@ -1,5 +1,6 @@
 #pragma once
 
+#include "formulastore.h"
 #include "sourceblock.h"
 
 #include <QAbstractScrollArea>
@@ -128,10 +129,28 @@ public:
     QPointF cropViewPoint(int blockIndex, const QPointF &pagePoint) const;
     bool hasCropSelection() const { return m_cropBlock >= 0 && m_cropAnchor != m_cropFocus; }
 
+    // Formula readings of scanned formulas (derived, per page) and the
+    // user's corrections. A formula crop's text becomes the OCR words around
+    // its formulas plus each formula's LaTeX ($...$), so copy gives LaTeX;
+    // formulas that need review carry a small badge that opens the review.
+    void setFormulaPage(int page, const QVector<FormulaRecord> &records);
+    void setFormulaCorrections(const QVector<FormulaCorrection> &corrections);
+    void clearFormulas();
+    bool hasFormulas() const { return !m_formulaPages.isEmpty(); }
+    int formulaFlagCount() const;            // formulas needing review
+    // Pages in view first, then the pages just around it.
+    QVector<int> visiblePages() const;
+    // Test hook: crop text (as copied) of block `index`.
+    QString cropText(int index) const;
+
 signals:
     void selectionChanged();
     void pinRequested();
     void transientCleared();
+    // Debounced; drives lazy formula recognition (visible pages first).
+    void visiblePagesChanged(const QVector<int> &pages);
+    // Review one formula (box on page), or every formula when page < 0.
+    void formulaReviewRequested(int page, const QRectF &box);
 
 protected:
     bool viewportEvent(QEvent *event) override; // touchpad pinch
@@ -227,13 +246,25 @@ private:
 
     QPointer<QPdfDocument> m_pdf;
     QImage m_image;
-    QPdfPageRenderer *m_renderer = nullptr;
+    quint64 m_nextCropId = 0;              // crop render requests
     QHash<int, QImage> m_crops;            // block index -> crop at m_width
     QHash<quint64, int> m_pendingCrops;    // request -> block index
     QHash<int, quint64> m_cropRequested;
     QString m_sourcePath;
-    mutable void *m_pdfiumDoc = nullptr;   // FPDF_DOCUMENT, opened lazily
+    // FPDF_DOCUMENT for crop text and crop renders, opened lazily; shared
+    // with the render worker, guarded by Pdfium::mutex().
+    struct PdfiumDoc
+    {
+        QString path;
+        void *document = nullptr;
+        bool closed = false;
+    };
+    std::shared_ptr<PdfiumDoc> m_pdfiumDoc;
+    void cropRendered(quint64 id, const QImage &image);
     mutable QHash<int, CropChars> m_cropChars; // block index -> characters
+    // Scans: crop text comes from the page's OCR words (page -> words).
+    mutable QHash<int, QVector<QPair<QRectF, QString>>> m_ocrWords;
+    bool ocrCropChars(int index, CropChars &out) const;
     int m_cropBlock = -1;                  // crop holding the crop selection
     int m_cropAnchor = 0;                  // character positions in CropChars
     int m_cropFocus = 0;                   // exclusive end when ordered
@@ -244,6 +275,27 @@ private:
     int m_pressCrop = -1;                  // press off text: lightbox on release
     QPointF m_pressAt;
     int m_hoverCrop = -1;                  // crop under the mouse (expand button)
+
+    // Formula layer (liquidview_formulas.cpp).
+    QHash<int, QVector<FormulaRecord>> m_formulaPages;     // page -> readings
+    QVector<FormulaCorrection> m_formulaCorrections;
+    QHash<int, QVector<int>> m_formulaBlocksByPage;        // page -> formula block indices
+    QHash<int, QVector<int>> m_blockFormulas;              // block -> record indices on its page
+    QHash<int, int> m_formulaFlags;                        // block -> formulas needing review
+    QTimer *m_pagesTimer = nullptr;
+    QVector<int> m_lastPages;
+    void indexFormulaBlocks();
+    void updateFormulaPage(int page);
+    bool formulaCropChars(int index, CropChars &out) const;
+    QRectF formulaBadge(int index, qreal top) const;
+    // Formula record (index on the block's page) under a viewport point, -1.
+    int formulaAt(int index, const QPointF &viewPoint) const;
+    void schedulePagesUpdate();
+    void emitVisiblePages();
+    void paintFormulaBadge(QPainter *painter, int index, qreal top) const;
+    void addFormulaActions(class QMenu *menu, const QPoint &viewPoint, QAction **review,
+                           QAction **copyLatex, QAction **reviewAll, int *page, QRectF *box,
+                           QString *latex);
 
     QString m_placeholder;
     QString m_findQuery;

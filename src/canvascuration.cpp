@@ -115,7 +115,13 @@ QByteArray normalizeStageSnapshotBytes(const QByteArray &raw, QString *error)
         if (error) *error = QStringLiteral("The selected revision is not a canvas snapshot.");
         return {};
     }
-    CanvasWork work = CanvasWork::fromJson(doc.object());
+    QJsonObject json = doc.object();
+    CanvasStore::bindLegacySources(json);
+    CanvasWork work = CanvasWork::fromJson(json);
+    if (work.id.isEmpty()) {
+        if (error) *error = QStringLiteral("The selected revision can't be read.");
+        return {};
+    }
     work.stages.clear();
     work.alternatives.clear();
     QJsonObject object = work.toJson();

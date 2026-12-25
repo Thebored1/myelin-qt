@@ -1,0 +1,109 @@
+{
+  "id": "formula-v5",
+  "directory": "models/formula",
+  "files": [
+    {
+      "role": "layout",
+      "filename": "pp-doclayoutv3-f16.onnx",
+      "sizeBytes": 65635143,
+      "sha256": "c85607da10f2b3c53c066c7a577abed72d026b2c3776e725b46e10e8cab58bf2",
+      "source": "PP-DocLayoutV3 (PaddlePaddle), weights stored as float16 by tools/formula-training/half.py; original: https://huggingface.co/PaddlePaddle/PP-DocLayoutV3_onnx/resolve/46bbdf188bb0a772c08aed74882ce7e51a8f1ea6/inference.onnx",
+      "license": "Apache-2.0"
+    },
+    {
+      "role": "mfr-a-encoder",
+      "filename": "reader-a-encoder-v5.onnx",
+      "sizeBytes": 43912461,
+      "sha256": "c86e18e1c276d3b9ff586a1357efeb88bdc8c5db7ad5e45084e1e0a11725f5ea",
+      "source": "Pix2Text MFR 1.5 (https://huggingface.co/breezedeus/pix2text-mfr-1.5) trained further with tools/formula-training",
+      "license": "MIT"
+    },
+    {
+      "role": "mfr-a-decoder",
+      "filename": "reader-a-decoder-v5.onnx",
+      "sizeBytes": 16184539,
+      "sha256": "e6af394a1c53dafd0666ab626012e61f584c0483bfb06563cbbd54047de253cd",
+      "source": "Pix2Text MFR 1.5 (https://huggingface.co/breezedeus/pix2text-mfr-1.5) trained further with tools/formula-training",
+      "license": "MIT"
+    },
+    {
+      "role": "mfr-a-tokenizer",
+      "filename": "reader-a-tokenizer.json",
+      "sizeBytes": 113168,
+      "sha256": "4ffbeb2143e6a38324bb6111b7a8109530d38a076a8439aa5777535f0a32758a",
+      "source": "Pix2Text MFR 1.5 (https://huggingface.co/breezedeus/pix2text-mfr-1.5) trained further with tools/formula-training",
+      "license": "MIT"
+    },
+    {
+      "role": "mfr-b-encoder",
+      "filename": "reader-b-encoder-v5.onnx",
+      "sizeBytes": 43898681,
+      "sha256": "874582e66c3255a1837bfe0fa1957a3de0419fde98f14a7b975a19f3b0fee798",
+      "source": "Pix2Text MFR 1.0 (https://huggingface.co/breezedeus/pix2text-mfr) trained further with tools/formula-training",
+      "license": "MIT"
+    },
+    {
+      "role": "mfr-b-decoder",
+      "filename": "reader-b-decoder-v5.onnx",
+      "sizeBytes": 15219399,
+      "sha256": "3bb2e695f1355eae39b1c9bf11896fb9ac9b2d2a8d00e8b339186fc17593d241",
+      "source": "Pix2Text MFR 1.0 (https://huggingface.co/breezedeus/pix2text-mfr) trained further with tools/formula-training",
+      "license": "MIT"
+    },
+    {
+      "role": "mfr-b-tokenizer",
+      "filename": "reader-b-tokenizer.json",
+      "sizeBytes": 39161,
+      "sha256": "3e2ab757277d22639bec28c9d7972e352d3d1dba223051fa674002dc5ab64df3",
+      "source": "Pix2Text MFR 1.0 (https://huggingface.co/breezedeus/pix2text-mfr) trained further with tools/formula-training",
+      "license": "MIT"
+    }
+  ],
+  "mfr": {
+    "a": {
+      "name": "Reader A (from Pix2Text MFR 1.5)",
+      "decoderStartTokenId": 1,
+      "eosTokenId": 2,
+      "cleanUpSpaces": false
+    },
+    "b": {
+      "name": "Reader B (from Pix2Text MFR 1.0)",
+      "decoderStartTokenId": 2,
+      "eosTokenId": 2,
+      "cleanUpSpaces": true
+    },
+    "imageSize": 384,
+    "maxTokens": 512
+  },
+  "layout": {
+    "name": "PP-DocLayoutV3",
+    "imageSize": 800,
+    "labels": [
+      "abstract",
+      "algorithm",
+      "aside_text",
+      "chart",
+      "content",
+      "display_formula",
+      "doc_title",
+      "figure_title",
+      "footer",
+      "footer_image",
+      "footnote",
+      "formula_number",
+      "header",
+      "header_image",
+      "image",
+      "inline_formula",
+      "number",
+      "paragraph_title",
+      "reference",
+      "reference_content",
+      "seal",
+      "table",
+      "text",
+      "vertical_text",
+      "vision_footnote"
+    ]
+  }
+}

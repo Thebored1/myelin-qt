@@ -2,6 +2,7 @@
 
 #include "theme.h"
 
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QImageReader>
 #include <QKeyEvent>
@@ -287,6 +288,51 @@ NotesTable::NotesTable(QWidget *parent)
     verticalScrollBar()->setSingleStep(kRow / 2);
 }
 
+NotesTable::GridMetrics NotesTable::gridMetrics(int w) const
+{
+    GridMetrics g;
+    const int avail = qMax(180, w - 2 * g.pad);
+    int cols = qMax(1, (avail + g.gap) / (220 + g.gap));
+    if (w >= 480) cols = qMax(2, cols);
+    g.cols = cols;
+    g.cardW = qMax(140, (avail - (cols - 1) * g.gap) / cols);
+    g.thumbH = qBound(132, qRound(g.cardW * 0.78), 224);
+    g.footerH = 50;
+    g.cardH = g.thumbH + g.footerH;
+    return g;
+}
+
+void NotesTable::setViewMode(ViewMode mode)
+{
+    if (m_viewMode == mode) return;
+    m_viewMode = mode;
+    m_hover = -1;
+    m_headerHover = -1;
+    updateScroll();
+    viewport()->update();
+}
+
+void NotesTable::ensureFocusVisible()
+{
+    if (m_focus < 0 || m_focus >= m_rows.size()) return;
+    const int bar = verticalScrollBar()->value();
+    if (m_viewMode == ViewMode::Grid) {
+        const GridMetrics g = gridMetrics(viewport()->width());
+        const int rowIdx = m_focus / g.cols;
+        const int top = g.topPad + rowIdx * (g.cardH + g.gap);
+        const int bottom = top + g.cardH;
+        if (top < bar) verticalScrollBar()->setValue(top);
+        else if (bottom > bar + viewport()->height())
+            verticalScrollBar()->setValue(bottom - viewport()->height() + g.bottomPad);
+        return;
+    }
+    const int top = m_rowTops.value(m_focus);
+    const int height = m_rowTops.value(m_focus + 1) - top;
+    if (top < bar) verticalScrollBar()->setValue(top);
+    else if (top + height > bar + viewport()->height() - kHeader)
+        verticalScrollBar()->setValue(top + height - viewport()->height() + kHeader);
+}
+
 NotesTable::Columns NotesTable::columns(int w) const
 {
     Columns c;
@@ -294,7 +340,7 @@ NotesTable::Columns NotesTable::columns(int w) const
     c.showModified = w >= 640;
     c.showPreview = w >= 460;
     c.modifiedW = c.showModified ? 150 : 0;
-    c.sourcesW = 64;
+    c.sourcesW = m_showCountColumn ? 64 : 0;
     c.kindW = 62;
     c.xKind = pad + 10;
     c.xModified = w - pad - c.modifiedW;
@@ -362,8 +408,9 @@ void NotesTable::requestThumbnail(const QString &path)
         reader.setAutoTransform(true);
         const QSize original = reader.size();
         if (original.isValid() && original.width() > 0 && original.height() > 0) {
-            // Decode only the thumbnail scale, preserving cover aspect later.
-            const QSize scaled = original.scaled(QSize(360, 240), Qt::KeepAspectRatio);
+            // Decode at grid-card resolution so both table thumbnails and
+            // are.na-style image cards stay crisp without decoding full files.
+            const QSize scaled = original.scaled(QSize(560, 440), Qt::KeepAspectRatio);
             reader.setScaledSize(scaled.expandedTo(QSize(1, 1)));
             image = reader.read();
         }
@@ -431,8 +478,39 @@ void NotesTable::setCurrentId(const QString &id)
     viewport()->update();
 }
 
+void NotesTable::setEmptyText(const QString &text)
+{
+    if (text == m_emptyText) return;
+    m_emptyText = text;
+    viewport()->update();
+}
+
+void NotesTable::setCountColumn(const QString &header, bool visible)
+{
+    if (m_countHeader == header && m_showCountColumn == visible) return;
+    m_countHeader = header;
+    m_showCountColumn = visible;
+    if (!visible && m_sortColumn == SourcesColumn) {
+        m_sortColumn = ModifiedColumn;
+        m_sortAscending = false;
+        applySort();
+        updateScroll();
+    }
+    viewport()->update();
+}
+
 void NotesTable::updateScroll()
 {
+    if (m_viewMode == ViewMode::Grid) {
+        const GridMetrics g = gridMetrics(viewport()->width());
+        const int totalRows = (int(m_rows.size()) + g.cols - 1) / g.cols;
+        const int content = totalRows == 0
+            ? 0
+            : g.topPad + totalRows * g.cardH + (totalRows - 1) * g.gap + g.bottomPad;
+        verticalScrollBar()->setRange(0, qMax(0, content - viewport()->height()));
+        verticalScrollBar()->setPageStep(viewport()->height());
+        return;
+    }
     const int rowsHeight = m_rowTops.isEmpty() ? 0 : m_rowTops.last();
     const int content = kHeader + rowsHeight + 8;
     verticalScrollBar()->setRange(0, qMax(0, content - viewport()->height()));
@@ -447,6 +525,21 @@ void NotesTable::resizeEvent(QResizeEvent *event)
 
 int NotesTable::rowAt(const QPoint &point) const
 {
+    if (m_viewMode == ViewMode::Grid) {
+        if (m_rows.isEmpty()) return -1;
+        const GridMetrics g = gridMetrics(viewport()->width());
+        const int x = point.x() - g.pad;
+        const int y = point.y() + verticalScrollBar()->value() - g.topPad;
+        if (x < 0 || y < 0) return -1;
+        const int stepX = g.cardW + g.gap;
+        const int stepY = g.cardH + g.gap;
+        const int col = x / stepX;
+        const int rowIdx = y / stepY;
+        if (col < 0 || col >= g.cols) return -1;
+        if ((x % stepX) >= g.cardW || (y % stepY) >= g.cardH) return -1;
+        const int index = rowIdx * g.cols + col;
+        return index >= 0 && index < m_rows.size() ? index : -1;
+    }
     const int y = point.y() + verticalScrollBar()->value() - kHeader;
     if (point.y() < kHeader || y < 0 || m_rowTops.isEmpty()) return -1;
     auto it = std::upper_bound(m_rowTops.cbegin(), m_rowTops.cend(), y);
@@ -457,13 +550,14 @@ int NotesTable::rowAt(const QPoint &point) const
 
 int NotesTable::headerAt(const QPoint &point) const
 {
+    if (m_viewMode == ViewMode::Grid) return -1;
     if (point.y() < 0 || point.y() >= kHeader) return -1;
     const Columns c = columns(viewport()->width());
     const int x = point.x();
     if (x >= c.xKind && x < c.xKind + c.kindW) return KindColumn;
     if (x >= c.xNote && x < c.xNote + c.noteW) return ItemColumn;
     if (c.showPreview && x >= c.xPreview && x < c.xPreview + c.previewW) return PreviewColumn;
-    if (x >= c.xSources && x < c.xSources + c.sourcesW) return SourcesColumn;
+    if (m_showCountColumn && x >= c.xSources && x < c.xSources + c.sourcesW) return SourcesColumn;
     if (c.showModified && x >= c.xModified && x < c.xModified + c.modifiedW) return ModifiedColumn;
     return -1;
 }
@@ -473,15 +567,100 @@ void NotesTable::paintEvent(QPaintEvent *)
     QPainter p(viewport());
     p.setRenderHint(QPainter::Antialiasing);
     const int w = viewport()->width();
-    const int pad = 16;
-    const Columns c = columns(w);
-
     const int scroll = verticalScrollBar()->value();
     const QFont regular = sized(this, 13);
     const QFont small = sized(this, 12);
     const QFont monoSmall = mono(this, 12);
     const QFontMetrics fmRegular(regular);
     const QFontMetrics fmSmall(small);
+
+    if (m_viewMode == ViewMode::Grid) {
+        if (m_rows.isEmpty()) {
+            p.setFont(regular);
+            p.setPen(Theme::TextMuted);
+            const QString empty = m_emptyText.isEmpty() ? tr("No images here yet.") : m_emptyText;
+            p.drawText(viewport()->rect().adjusted(24, 0, -24, 0),
+                       Qt::AlignCenter | Qt::TextWordWrap, empty);
+            return;
+        }
+        const GridMetrics g = gridMetrics(w);
+        const int stepY = g.cardH + g.gap;
+        const int totalRows = (int(m_rows.size()) + g.cols - 1) / g.cols;
+        const int firstRow = qMax(0, (scroll - g.topPad) / stepY);
+        const int lastRow = qMin(totalRows - 1, (scroll + viewport()->height() - g.topPad) / stepY);
+        for (int r = firstRow; r <= lastRow; ++r) {
+            const int cardY = g.topPad + r * stepY - scroll;
+            for (int col = 0; col < g.cols; ++col) {
+                const int i = r * g.cols + col;
+                if (i >= m_rows.size()) break;
+                const Row &row = m_rows.at(i);
+                const int cardX = g.pad + col * (g.cardW + g.gap);
+                const QRectF card(cardX, cardY, g.cardW, g.cardH);
+                const bool current = row.id == m_currentId;
+                const bool hot = i == m_hover || (i == m_focus && hasFocus());
+                p.setPen(QPen(current || hot ? Theme::BorderHi : Theme::Border, 1));
+                p.setBrush(current ? Theme::Selected : hot ? Theme::Hover : Theme::Raised);
+                p.drawRoundedRect(card, Theme::RadiusCard, Theme::RadiusCard);
+
+                const QRectF frame(card.left() + 8, card.top() + 8,
+                                   card.width() - 16, g.thumbH - 12);
+                QPainterPath clip;
+                clip.addRoundedRect(frame, Theme::RadiusControl, Theme::RadiusControl);
+                p.save();
+                p.setClipPath(clip);
+                p.fillRect(frame, Theme::Canvas);
+                const QString imgPath = row.thumbnail;
+                if (!imgPath.isEmpty()) {
+                    const auto cached = m_thumbnails.constFind(imgPath);
+                    const bool loaded = cached != m_thumbnails.constEnd()
+                        && !cached.value().isNull();
+                    if (!loaded) requestThumbnail(imgPath);
+                    if (loaded) {
+                        // Fit whole image inside the block frame like an are.na card.
+                        const QSizeF srcSize(cached.value().size());
+                        const qreal scale = qMin(frame.width() / qMax<qreal>(1, srcSize.width()),
+                                                 frame.height() / qMax<qreal>(1, srcSize.height()));
+                        const QSizeF drawn(srcSize.width() * scale, srcSize.height() * scale);
+                        const QRectF dest(frame.left() + (frame.width() - drawn.width()) / 2.0,
+                                          frame.top() + (frame.height() - drawn.height()) / 2.0,
+                                          drawn.width(), drawn.height());
+                        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                        p.drawImage(dest, cached.value());
+                    }
+                }
+                p.restore();
+
+                const int textX = int(card.left()) + 10;
+                const int textW = int(card.width()) - 20;
+                const int titleY = int(frame.bottom()) + 6;
+                p.setFont(regular);
+                p.setPen(Theme::Text);
+                p.drawText(QRect(textX, titleY, textW, 20),
+                           Qt::AlignLeft | Qt::AlignVCenter,
+                           fmRegular.elidedText(row.title, Qt::ElideRight, textW));
+
+                const QString metaRight = row.sources > 0
+                    ? QString::number(row.sources)
+                    : QLocale().toString(row.modified, QStringLiteral("MMM d"));
+                p.setFont(monoSmall);
+                const int rightW = QFontMetrics(monoSmall).horizontalAdvance(metaRight) + 8;
+                p.setPen(Theme::TextMuted);
+                p.drawText(QRect(textX + textW - rightW, titleY + 20, rightW, 18),
+                           Qt::AlignRight | Qt::AlignVCenter, metaRight);
+
+                const QString metaLeft = !row.preview.isEmpty() ? row.preview : row.kindTag;
+                p.setFont(small);
+                p.setPen(Theme::TextDim);
+                p.drawText(QRect(textX, titleY + 20, qMax(20, textW - rightW - 4), 18),
+                           Qt::AlignLeft | Qt::AlignVCenter,
+                           fmSmall.elidedText(metaLeft, Qt::ElideRight, qMax(20, textW - rightW - 4)));
+            }
+        }
+        return;
+    }
+
+    const int pad = 16;
+    const Columns c = columns(w);
 
     if (!m_rowTops.isEmpty()) {
         auto firstIt = std::upper_bound(m_rowTops.cbegin(), m_rowTops.cend(), scroll);
@@ -553,10 +732,12 @@ void NotesTable::paintEvent(QPaintEvent *)
                                fmRegular.elidedText(row.preview, Qt::ElideRight, previewW));
                 }
             }
-            p.setFont(monoSmall);
-            p.setPen(row.sources > 0 ? Theme::TextDim : Theme::TextMuted);
-            p.drawText(QRect(c.xSources, y, c.sourcesW, rowH), Qt::AlignLeft | Qt::AlignVCenter,
-                       row.sources > 0 ? QString::number(row.sources) : QStringLiteral("—"));
+            if (m_showCountColumn) {
+                p.setFont(monoSmall);
+                p.setPen(row.sources > 0 ? Theme::TextDim : Theme::TextMuted);
+                p.drawText(QRect(c.xSources, y, c.sourcesW, rowH), Qt::AlignLeft | Qt::AlignVCenter,
+                           row.sources > 0 ? QString::number(row.sources) : QStringLiteral("—"));
+            }
             if (c.showModified) {
                 p.setPen(Theme::TextDim);
                 p.drawText(QRect(c.xModified, y, c.modifiedW, rowH),
@@ -591,12 +772,15 @@ void NotesTable::paintEvent(QPaintEvent *)
     drawHeader(KindColumn, tr("Kind"), c.xKind, c.kindW);
     drawHeader(ItemColumn, tr("Item"), c.xNote, c.noteW);
     if (c.showPreview) drawHeader(PreviewColumn, tr("Preview"), c.xPreview, c.previewW);
-    drawHeader(SourcesColumn, tr("Works"), c.xSources, c.sourcesW);
+    if (m_showCountColumn) drawHeader(SourcesColumn, m_countHeader, c.xSources, c.sourcesW);
     if (c.showModified) drawHeader(ModifiedColumn, tr("Modified"), c.xModified, c.modifiedW);
     if (m_rows.isEmpty()) {
         p.setFont(regular);
-        p.drawText(QRect(0, kHeader, w, 80), Qt::AlignCenter,
-                   tr("No imported media here yet."));
+        p.setPen(Theme::TextMuted);
+        const QString empty = m_emptyText.isEmpty()
+            ? tr("No imported media here yet.") : m_emptyText;
+        p.drawText(QRect(24, kHeader, qMax(0, w - 48), qMax(80, viewport()->height() - kHeader)),
+                   Qt::AlignCenter | Qt::TextWordWrap, empty);
     }
 }
 
@@ -623,8 +807,15 @@ void NotesTable::leaveEvent(QEvent *)
 
 void NotesTable::mouseReleaseEvent(QMouseEvent *event)
 {
-    if (event->button() != Qt::LeftButton) return;
     const QPoint pos = event->position().toPoint();
+    if (event->button() == Qt::RightButton) {
+        const int row = rowAt(pos);
+        if (row >= 0 && contextRequested) {
+            contextRequested(m_rows.at(row).id, viewport()->mapToGlobal(pos));
+        }
+        return;
+    }
+    if (event->button() != Qt::LeftButton) return;
     const int header = headerAt(pos);
     if (header >= 0) {
         sortBy(SortColumn(header));
@@ -640,14 +831,23 @@ void NotesTable::keyPressEvent(QKeyEvent *event)
         QAbstractScrollArea::keyPressEvent(event);
         return;
     }
-    if (event->key() == Qt::Key_Down || event->key() == Qt::Key_Up) {
+    if (m_viewMode == ViewMode::Grid) {
+        const GridMetrics g = gridMetrics(viewport()->width());
+        int delta = 0;
+        if (event->key() == Qt::Key_Right) delta = 1;
+        else if (event->key() == Qt::Key_Left) delta = -1;
+        else if (event->key() == Qt::Key_Down) delta = g.cols;
+        else if (event->key() == Qt::Key_Up) delta = -g.cols;
+        if (delta != 0) {
+            const int base = m_focus < 0 ? 0 : m_focus;
+            m_focus = qBound(0, base + delta, int(m_rows.size()) - 1);
+            ensureFocusVisible();
+            viewport()->update();
+            return;
+        }
+    } else if (event->key() == Qt::Key_Down || event->key() == Qt::Key_Up) {
         m_focus = qBound(0, m_focus + (event->key() == Qt::Key_Down ? 1 : -1), int(m_rows.size()) - 1);
-        const int top = m_rowTops.value(m_focus);
-        const int height = m_rowTops.value(m_focus + 1) - top;
-        const int bar = verticalScrollBar()->value();
-        if (top < bar) verticalScrollBar()->setValue(top);
-        else if (top + height > bar + viewport()->height() - kHeader)
-            verticalScrollBar()->setValue(top + height - viewport()->height() + kHeader);
+        ensureFocusVisible();
         viewport()->update();
         return;
     }
@@ -661,6 +861,15 @@ void NotesTable::keyPressEvent(QKeyEvent *event)
 // ---------------------------------------------------------------- HomeSearchList
 
 namespace {
+bool isSearchImagePath(const QString &path)
+{
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    return suffix == QLatin1String("png") || suffix == QLatin1String("jpg")
+        || suffix == QLatin1String("jpeg") || suffix == QLatin1String("webp")
+        || suffix == QLatin1String("bmp") || suffix == QLatin1String("gif")
+        || suffix == QLatin1String("tif") || suffix == QLatin1String("tiff");
+}
+
 class HomeSearchDelegate : public QStyledItemDelegate
 {
 public:
@@ -668,7 +877,7 @@ public:
 
     QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override
     {
-        return QSize(option.rect.width(), option.fontMetrics.height() * 3 + 18);
+        return QSize(option.rect.width(), qMax(66, option.fontMetrics.height() * 3 + 18));
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &option, const QModelIndex &index) const override
@@ -682,8 +891,40 @@ public:
             p->drawRoundedRect(QRectF(r), Theme::RadiusControl, Theme::RadiusControl);
         }
         const QFontMetrics fm = option.fontMetrics;
-        const int x = r.left() + 12;
-        const int width = r.width() - 24;
+        int x = r.left() + 12;
+        int width = r.width() - 24;
+        const QString path = index.data(HomeSearch::PathRole).toString();
+        if (isSearchImagePath(path)) {
+            const int thumbW = 76;
+            const int thumbH = qMax(36, r.height() - 10);
+            const QRectF frame(r.left() + 10, r.top() + (r.height() - thumbH) / 2.0, thumbW, thumbH);
+            QPainterPath clip;
+            clip.addRoundedRect(frame, Theme::RadiusControl, Theme::RadiusControl);
+            p->save();
+            p->setRenderHint(QPainter::Antialiasing);
+            p->setClipPath(clip);
+            p->fillRect(frame, Theme::Canvas);
+            if (auto *list = dynamic_cast<HomeSearchList *>(parent())) {
+                const QImage thumb = list->thumbnailFor(path);
+                if (!thumb.isNull()) {
+                    const QSizeF srcSize(thumb.size());
+                    const qreal scale = qMin(frame.width() / qMax<qreal>(1, srcSize.width()),
+                                             frame.height() / qMax<qreal>(1, srcSize.height()));
+                    const QSizeF drawn(srcSize.width() * scale, srcSize.height() * scale);
+                    const QRectF dest(frame.left() + (frame.width() - drawn.width()) / 2.0,
+                                      frame.top() + (frame.height() - drawn.height()) / 2.0,
+                                      drawn.width(), drawn.height());
+                    p->setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    p->drawImage(dest, thumb);
+                }
+            }
+            p->restore();
+            p->setPen(QPen(Theme::Border, 1));
+            p->setBrush(Qt::NoBrush);
+            p->drawRoundedRect(frame, Theme::RadiusControl, Theme::RadiusControl);
+            x = int(frame.right()) + 12;
+            width = qMax(40, r.right() - 12 - x);
+        }
         const QString kind = index.data(HomeSearch::KindRole).toString();
         const QString head = index.data(Qt::DisplayRole).toString();
         p->setFont(option.font);
@@ -724,6 +965,47 @@ HomeSearchList::HomeSearchList(QWidget *parent)
     setPalette(pal);
     viewport()->setPalette(pal);
     hide();
+}
+
+QImage HomeSearchList::thumbnailFor(const QString &path)
+{
+    if (path.isEmpty()) return {};
+    const auto cached = m_thumbnails.constFind(path);
+    if (cached != m_thumbnails.constEnd()) return cached.value();
+    requestThumbnail(path);
+    return {};
+}
+
+void HomeSearchList::requestThumbnail(const QString &path)
+{
+    if (path.isEmpty() || m_thumbPending.contains(path) || m_thumbnails.contains(path)) return;
+    m_thumbPending.insert(path);
+    QPointer<HomeSearchList> self(this);
+    QThreadPool::globalInstance()->start([self, path] {
+        QImage image;
+        QImageReader reader(path);
+        reader.setAutoTransform(true);
+        const QSize original = reader.size();
+        if (original.isValid() && original.width() > 0 && original.height() > 0) {
+            const QSize scaled = original.scaled(QSize(240, 180), Qt::KeepAspectRatio);
+            reader.setScaledSize(scaled.expandedTo(QSize(1, 1)));
+            image = reader.read();
+        }
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, path, image] {
+            if (!self) return;
+            self->m_thumbPending.remove(path);
+            self->m_thumbnails.insert(path, image);
+            if (self->m_thumbnails.size() > 256) {
+                for (auto it = self->m_thumbnails.begin(); it != self->m_thumbnails.end();) {
+                    if (it.key() != path) it = self->m_thumbnails.erase(it);
+                    else ++it;
+                    if (self->m_thumbnails.size() <= 192) break;
+                }
+            }
+            self->viewport()->update();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void HomeSearchList::setSearchItems(const QVector<HomeSearch::Item> &items)

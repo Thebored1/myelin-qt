@@ -71,6 +71,14 @@ void ActivityBar::finishJob(const QString &key)
     refresh();
 }
 
+bool ActivityBar::hasJob(const QString &key) const
+{
+    for (const Job &job : m_jobs) {
+        if (job.key == key) return true;
+    }
+    return false;
+}
+
 QString ActivityBar::currentText() const
 {
     if (m_jobs.isEmpty()) return {};
@@ -110,7 +118,7 @@ void ActivityBar::paintEvent(QPaintEvent *)
     const QRectF track(width() - kBarWidth, (height() - kBarHeight) / 2.0, kBarWidth, kBarHeight);
     QPainterPath trackPath;
     trackPath.addRoundedRect(track, 2, 2);
-    p.fillPath(trackPath, Theme::Raised);
+    p.fillPath(trackPath, Theme::BorderHi);
     p.setClipPath(trackPath);
     if (job.total > 0) {
         const qreal fraction = qBound(0.0, qreal(job.done) / job.total, 1.0);

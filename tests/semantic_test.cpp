@@ -28,6 +28,8 @@
 #include <QApplication>
 #include <QString>
 #include <QTemporaryDir>
+
+#include <sqlite3.h>
 #include <QTextBlock>
 #include <cstdio>
 
@@ -445,6 +447,76 @@ int main(int argc, char **argv)
               "orphan marks are pruned, live marks stay");
         check(marks.replaceAll(docSha, {}, &markError) && marks.load(docSha).isEmpty(),
               "source marks can be cleared");
+    }
+
+    // Block store schema 0 -> 1: the active set is exactly the latest
+    // extraction ("live"). Golden v0 fixture holds a ghost: a whole-page scan
+    // crop that the version-match rule kept active beside the OCR text.
+    {
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("v0.sqlite"));
+        QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) + QStringLiteral("/tests/fixtures/sourceblocks_v0.sql"));
+        check(fixture.open(QIODevice::ReadOnly), "v0 block store fixture is readable");
+        {
+            sqlite3 *db = nullptr;
+            sqlite3_open(path.toUtf8().constData(), &db);
+            check(sqlite3_exec(db, fixture.readAll().constData(), nullptr, nullptr, nullptr) == SQLITE_OK,
+                  "v0 block store fixture loads");
+            sqlite3_close(db);
+        }
+        const QByteArray sha(32, 'X');
+        const QByteArray liveText(32, '\x01'), oldText(32, '\x02'), ghost(32, '\x03'), ocr(32, '\x04');
+        SourceBlockStore store(path);
+        QString storeError;
+        check(store.open(&storeError), "v0 block store opens and migrates");
+        check(store.schemaVersion() == SourceBlockStore::kSchemaVersion, "v0 store is at the current schema");
+        QSet<QByteArray> live;
+        for (const SourceBlock &block : store.activeAll(sha)) live.insert(block.id);
+        check(live == QSet<QByteArray>({liveText, ghost, ocr}),
+              "migration keeps exactly the rows the old rule showed");
+
+        // Re-extraction (OCR arrived): the page is OCR text only now.
+        SourceBlock text;
+        check(store.blockById(liveText, &text), "live text row reads back");
+        SourceBlock ocrBlock;
+        check(store.blockById(ocr, &ocrBlock), "ocr row reads back");
+        ocrBlock.order = 5;
+        ocrBlock.kind = QStringLiteral("heading");
+        const QVector<QPair<QString, quint32>> versions{
+            {QStringLiteral("text"), 12}, {QStringLiteral("visual"), 7}, {QStringLiteral("ocr"), 1}};
+        check(store.ingestAll(sha, {text, ocrBlock}, versions, &storeError), "re-extraction ingests");
+        const QVector<SourceBlock> after = store.activeAll(sha);
+        live.clear();
+        for (const SourceBlock &block : after) live.insert(block.id);
+        check(live == QSet<QByteArray>({liveText, ocr}),
+              "a block the new extraction drops (same recipe version) stops being shown");
+        bool reordered = false;
+        for (const SourceBlock &block : after) {
+            if (block.id == ocr) reordered = block.order == 5 && block.kind == QLatin1String("heading");
+        }
+        check(reordered, "a block extracted again takes its new order and kind");
+        SourceBlock read;
+        check(store.blockById(ghost, &read), "a dropped block stays readable for anchors");
+        check(store.pruneSuperseded({ghost}, &storeError) == 1 && store.blockById(ghost, &read)
+                  && !store.blockById(oldText, &read),
+              "prune keeps referenced dropped blocks and deletes the rest");
+        check(store.pruneSuperseded({}, &storeError) == 1 && !store.blockById(ghost, &read),
+              "an unreferenced dropped block is pruned");
+
+        // A file from a newer app is refused, never downgraded.
+        {
+            sqlite3 *db = nullptr;
+            const QString newer = dir.filePath(QStringLiteral("newer.sqlite"));
+            sqlite3_open(newer.toUtf8().constData(), &db);
+            sqlite3_exec(db, "PRAGMA user_version = 99", nullptr, nullptr, nullptr);
+            sqlite3_close(db);
+            SourceBlockStore future(newer);
+            check(!future.open(&storeError), "a newer block store schema is refused");
+        }
+        // Restart: reopening a migrated store is a no-op.
+        SourceBlockStore again(path);
+        check(again.open(&storeError) && again.activeAll(sha).size() == 2,
+              "migrated store reopens with the same live set");
     }
 
     // PDF extraction, pdfplumber-style through pdfium: a two-column page with

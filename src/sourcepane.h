@@ -5,6 +5,7 @@
 
 #include <QColor>
 #include <QHash>
+#include <QSet>
 #include <QWidget>
 #include <QVector>
 
@@ -16,6 +17,12 @@
 #include "ocr.h"
 
 class HistoryStore;
+class FormulaIndex;
+class QTimer;
+class FormulaCorrections;
+class FormulaCorrectionStore;
+class FormulaReviewDialog;
+struct FormulaRecord;
 class LiquidView;
 class SourceDock;
 class ImageSourceView;
@@ -44,6 +51,12 @@ public:
     // The "+ Source" menu, so it can also be opened from outside the pane.
     QMenu *addMenu() const { return m_addMenu; }
     void loadNoteDocuments(const QVector<QString> &paths, bool hasNote);
+    // Viewing an individual Workspace item: no work exists until the user edits it.
+    void setWorkspaceViewing(bool workspaceViewing);
+    bool workspaceViewing() const { return m_workspaceViewing; }
+    // Rebind the active file to a newly created Note's private copy without
+    // resetting the viewer state (page, zoom, selection, undo history, marks).
+    void rebindCurrentPath(const QString &newPath, bool hasNote);
     // Full Source surface inside a Canvas excursion: keep every viewing /
     // evidence capability, hide note-attachment controls and the source dock.
     void setExcursionMode(bool excursion);
@@ -75,6 +88,8 @@ public:
     // Turns a picked file into the note's private copy (empty = failed).
     void setImporter(std::function<QString(const QString &)> importer);
     void setHistoryStore(HistoryStore *store);
+    // Background formula recognition for Liquid (scanned formulas -> LaTeX).
+    void setFormulaIndex(FormulaIndex *index);
     void openHistory();
     void showAnchor(const Anchor &anchor, AnchorStatus status, int matchCount);
     // Highlight a semantic-search paragraph (page-local offsets) and scroll
@@ -141,6 +156,9 @@ signals:
     void findRequested();
     // The pane hides itself when the note has no sources.
     void hasDocumentsChanged(bool hasDocuments);
+    void backRequested();
+    void marksEdited();
+    void workspacePromotionRequested();
 
 private slots:
     void addDocument();
@@ -235,6 +253,7 @@ private:
     QTextDocument *textDocument() const;
     QString loadedText();
     SourceDock *m_dock = nullptr;
+    QPushButton *m_backButton = nullptr;
     QPushButton *m_addButton = nullptr;
     QPushButton *m_removeButton = nullptr;
     QPushButton *m_pinButton = nullptr;
@@ -242,6 +261,7 @@ private:
     class QMenu *m_addMenu = nullptr;
     class QHBoxLayout *m_tabs = nullptr;
     bool m_hasNote = false;
+    bool m_workspaceViewing = false;
     bool m_excursionMode = false;
     bool m_paragraphHighlightActive = false;
     LiquidView *m_liquidView = nullptr;
@@ -308,6 +328,25 @@ private:
     QString m_blockPath;
     QString m_blockRequestedPath;
     QByteArray m_blockDocSha;
+    // Formula layer (sourcepane_formulas.cpp).
+    void startFormulas();
+    void onFormulaPage(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records);
+    void openFormulaReview(int page, const QRectF &box);
+    FormulaIndex *m_formulaIndex = nullptr;
+    std::unique_ptr<FormulaCorrectionStore> m_formulaFixStore;
+    FormulaCorrections *m_formulaFixes = nullptr;
+    QByteArray m_formulaSha;
+    QHash<int, QVector<QRectF>> m_formulaBlocks;
+    QHash<int, QVector<FormulaRecord>> m_formulaRecords;
+    FormulaReviewDialog *m_formulaReview = nullptr;
+    // Displayed formulas found in what the layout took for prose: the page is
+    // laid out again with them as crops, once per page.
+    void noteHiddenDisplays(int page, const QVector<FormulaRecord> &records);
+    void relayoutFormulas(bool all);
+    QSet<int> m_hiddenDisplays;   // pages waiting for a new layout
+    QSet<int> m_relaidPages;      // pages laid out with their formulas already
+    QTimer *m_relayoutTimer = nullptr;
+    bool m_relayoutRequested = false;
     QVector<SourceBlock> m_currentBlocks;
     // Block lookups for the active set (built once per load, O(1)/O(log n)
     // per query): id -> index, page -> indices sorted by textStart.

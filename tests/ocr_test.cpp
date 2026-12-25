@@ -5,6 +5,8 @@
 #include "anchor.h"
 #include "ocr.h"
 #include "ocrindex.h"
+#include "ocrlayout.h"
+#include "liquidview_p.h"
 #include "searchindex.h"
 #include "sourceblock.h"
 #include "sourcepane.h"
@@ -38,7 +40,9 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <cmath>
 #include <cstdio>
+#include <sqlite3.h>
 #include <memory>
 #ifdef Q_OS_LINUX
 #include <sys/stat.h>
@@ -108,6 +112,85 @@ static QImage tallTextImage(const QString &text)
     return image;
 }
 
+// A raw Tesseract page built by hand: paragraphs in Tesseract's order, each a
+// list of lines of (word, box, confidence). Text/offsets as recognize() makes
+// them ("\n" between lines, "\n\n" between paragraphs).
+struct RawWord { QString text; QRectF box; int confidence = 95; };
+using RawLine = QVector<RawWord>;
+static OcrPage rawPage(int pageIndex, const QVector<QVector<RawLine>> &paragraphs,
+                       const QVector<QRectF> &visuals = {})
+{
+    OcrPage page;
+    page.status = OcrStatus::Recognized;
+    page.page = pageIndex;
+    page.pageSize = QSizeF(612, 792);
+    page.visuals = visuals;
+    for (const QVector<RawLine> &lines : paragraphs) {
+        if (!page.text.isEmpty()) page.text += QStringLiteral("\n\n");
+        OcrParagraph para;
+        para.start = int(page.text.size());
+        for (int l = 0; l < lines.size(); ++l) {
+            if (l > 0) page.text += QLatin1Char('\n');
+            for (int w = 0; w < lines.at(l).size(); ++w) {
+                if (w > 0) page.text += QLatin1Char(' ');
+                const RawWord &raw = lines.at(l).at(w);
+                OcrWord word;
+                word.text = raw.text;
+                word.box = raw.box;
+                word.confidence = raw.confidence;
+                word.start = int(page.text.size());
+                page.text += raw.text;
+                word.end = int(page.text.size());
+                page.words.append(word);
+                para.box = para.box.isNull() ? raw.box : para.box.united(raw.box);
+            }
+        }
+        para.end = int(page.text.size());
+        para.text = page.text.mid(para.start, para.end - para.start);
+        page.paragraphs.append(para);
+    }
+    return page;
+}
+
+// Words laid left to right from x on a baseline at y, 6 pt tall.
+static RawLine words(const QString &line, qreal x, qreal y, qreal height = 6)
+{
+    RawLine out;
+    for (const QString &w : line.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+        const qreal width = w.size() * 4.2;
+        out.append({w, QRectF(x, y, width, height)});
+        x += width + 3;
+    }
+    return out;
+}
+
+// A two-up scan page like Coxeter p. 4-5: two columns, a running head on
+// each, a first line Tesseract split off, i-dot specks read as a line
+// inside a sentence, a drawing Tesseract missed (only its labels came out)
+// with its caption, and a word hyphenated across lines.
+static OcrPage twoUpScan(int pageIndex, const QString &leftHead, const QString &rightHead)
+{
+    RawLine specky = words(QStringLiteral("Then we no longer need the"), 343, 541);
+    for (const QString &speck : {QStringLiteral("i"), QStringLiteral("inci"), QStringLiteral("ition")}) {
+        specky.append({speck, QRectF(460 + specky.size() * 9, 541, 6, 0.7)});
+    }
+    specky += words(QStringLiteral("questionable principle"), 441, 541);
+    return rawPage(pageIndex, {
+        {words(leftHead, 14, 195)},
+        {words(QStringLiteral("Of the thirteen books the first six may be very briefly described as deal-"), 13, 206),
+         words(QStringLiteral("ing respectively with triangles and rectangles and circles and the rest."), 13, 215)},
+        {{{QStringLiteral("B"), QRectF(60, 300, 5, 6)}, {QStringLiteral("C"), QRectF(200, 300, 5, 6)}}},
+        {words(QStringLiteral("Figure 1.3a"), 130, 330)},
+        {words(QStringLiteral("The pedagogical difficulty is sometimes avoided by joining things up here."), 15, 345)},
+        {words(rightHead, 448, 192)},
+        {words(QStringLiteral("1.26 If ABC is a triangle with D on the side BC extended, while D' is"), 352, 375)},
+        {words(QStringLiteral("analogously related to another triangle so that the two are congruent."), 343, 384),
+         specky,
+         words(QStringLiteral("of superposition in order to prove Euclid I.4 here."), 343, 550)},
+    });
+}
+
+
 int main(int argc, char **argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -120,6 +203,167 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Myelin Notes"));
     QApplication::setOrganizationName(QStringLiteral("Myelin"));
+
+
+    // OCR layout repair (pure; no Tesseract): reading order, specks,
+    // split first lines, running heads, figures Tesseract missed.
+    {
+        const OcrPage raw = twoUpScan(10, QStringLiteral("4 TRIANGLES"), QStringLiteral("CONGRUENCE"));
+        const OcrPage page = OcrLayout::refine(raw);
+        check(page.valid(), "refined scan page stays valid");
+        bool exact = true;
+        for (const OcrParagraph &para : page.paragraphs) {
+            exact = exact && page.text.mid(para.start, para.end - para.start) == para.text;
+        }
+        for (const OcrWord &word : page.words) {
+            exact = exact && page.text.mid(word.start, word.end - word.start) == word.text;
+        }
+        check(exact, "refined paragraph and word offsets index the refined text exactly");
+        check(page.text.indexOf(QStringLiteral("Of the thirteen")) < page.text.indexOf(QStringLiteral("analogously")),
+              "the left column is read before the right column");
+        check(!page.text.contains(QStringLiteral(" inci ")) && !page.text.contains(QStringLiteral(" ition"))
+                  && page.text.contains(QStringLiteral("need the questionable")),
+              "i-dot specks read as words are dropped");
+        int merged = -1;
+        for (int i = 0; i < page.paragraphs.size(); ++i) {
+            if (page.paragraphs.at(i).text.startsWith(QStringLiteral("1.26 If ABC"))) merged = i;
+        }
+        check(merged >= 0 && page.paragraphs.at(merged).text.contains(QStringLiteral("analogously"))
+                  && page.paragraphs.at(merged).kind == QLatin1String("paragraph"),
+              "a first line Tesseract split off rejoins its paragraph and is not a heading");
+        bool caption = false;
+        for (const OcrParagraph &para : page.paragraphs) {
+            if (para.text == QLatin1String("Figure 1.3a")) caption = para.kind == QLatin1String("caption");
+        }
+        check(caption, "a figure caption is a caption");
+        bool figure = false;
+        for (const QRectF &visual : page.visuals) {
+            figure = figure || (visual.top() >= 220 && visual.bottom() <= 330 && visual.left() <= 20
+                                && visual.contains(QPointF(62, 303)));
+        }
+        check(figure, "a drawing Tesseract missed becomes a figure above its caption");
+        check(!page.text.contains(QStringLiteral("B C")), "the drawing's labels join the figure");
+        check(OcrLayout::refine(raw).text == page.text, "refinement is deterministic");
+
+        const OcrPage next = OcrLayout::refine(
+            twoUpScan(11, QStringLiteral("6 TRIANGLES"), QStringLiteral("CONGRUENCE")));
+        QHash<QString, int> keys;
+        for (const OcrPage *p : {&page, &next}) {
+            QSet<QString> pageKeys;
+            for (const OcrLayout::EdgeLine &edge : OcrLayout::edgeLines(*p)) pageKeys.insert(edge.key);
+            for (const QString &key : pageKeys) ++keys[key];
+        }
+        QStringList furniture;
+        for (int i : OcrLayout::furniture(page, keys)) furniture.append(page.paragraphs.at(i).text);
+        check(furniture.contains(QStringLiteral("4 TRIANGLES")) && furniture.contains(QStringLiteral("CONGRUENCE"))
+                  && furniture.size() == 2,
+              "running heads repeated across pages are furniture, nothing else is");
+        const OcrPage single = OcrLayout::refine(
+            twoUpScan(12, QStringLiteral("8 TRIANGLES"), QStringLiteral("REFLECTION 7")));
+        QStringList alone;
+        for (int i : OcrLayout::furniture(single, {})) alone.append(single.paragraphs.at(i).text);
+        check(alone.contains(QStringLiteral("REFLECTION 7")) && alone.contains(QStringLiteral("8 TRIANGLES")),
+              "a capitalised head carrying a page number is furniture on its own");
+
+        // Tables of contents: Tesseract reads one paragraph per column; the
+        // rows come back, and a two-up spine is never crossed.
+        {
+            QVector<QVector<RawLine>> columns;
+            for (qreal x : {20.0, 345.0}) {     // left and right book page
+                QVector<RawLine> numbers, titles, pages;
+                for (int r = 0; r < 3; ++r) {
+                    const qreal y = 300 + r * 9;
+                    numbers.append(words(QStringLiteral("19.%1").arg(r + 1), x, y));
+                    titles.append(words(r == 0 ? QStringLiteral("The use of two parameters on a surface")
+                                               : QStringLiteral("Directions on a surface"), x + 25, y));
+                    pages.append(words(QString::number(342 + r * 3), x + 205, y));
+                }
+                columns += {numbers, titles, pages};
+            }
+            const OcrPage toc = OcrLayout::refine(rawPage(5, columns));
+            int tables = 0;
+            bool rows = false;
+            for (const OcrParagraph &para : toc.paragraphs) {
+                if (para.kind != QLatin1String("table")) continue;
+                ++tables;
+                rows = rows || para.text.startsWith(QStringLiteral("19.1 The use of two parameters on a surface 342\n19.2"));
+            }
+            check(tables == 2 && rows,
+                  "a contents page keeps its rows, one table per book page");
+        }
+        // Mathematics: formula lines are cut out of their paragraph (shown
+        // as the scan); prose, headings, citations and captions are not.
+        {
+            const OcrPage math = OcrLayout::refine(rawPage(14, {
+                {words(QStringLiteral("In describing a triangle ABC it is customary to call the sides"), 20, 200),
+                 words(QStringLiteral("a = BC, b = CA, c = AB,"), 80, 209),
+                 words(QStringLiteral("the semiperimeter"), 20, 218),
+                 words(QStringLiteral("s = (a + b + c)/2,"), 100, 227),
+                 words(QStringLiteral("the angles A, B, C, and the area of the triangle."), 20, 236)},
+                {words(QStringLiteral("1.4 THE MEDIANS AND THE CENTROID"), 20, 260)},
+                {words(QStringLiteral("G.H. Hardy [2, p. 26]"), 150, 280)},
+                {words(QStringLiteral("Figure 5.4a Figure 5.4b"), 100, 300)},
+            }));
+            QStringList formulas;
+            QString heading;
+            for (const OcrParagraph &para : math.paragraphs) {
+                if (para.kind == QLatin1String("formula")) formulas.append(para.text);
+                if (para.kind == QLatin1String("heading")) heading = para.text;
+            }
+            check(formulas == QStringList({QStringLiteral("a = BC, b = CA, c = AB,"),
+                                           QStringLiteral("s = (a + b + c)/2,")}),
+                  "displayed formulas become formula blocks, prose and citations do not");
+            check(heading == QLatin1String("1.4 THE MEDIANS AND THE CENTROID"),
+                  "a capitalised section title is a heading, not a formula");
+            check(math.text.contains(QStringLiteral("s = (a + b + c)/2,")),
+                  "formula text stays in the page for search");
+        }
+
+        // The formula detector finds displays Tesseract read as prose: their
+        // lines become a formula paragraph (with the equation number on the
+        // row), the page text and every offset stay as they were.
+        {
+            const OcrPage page = OcrLayout::refine(rawPage(3, {
+                {words(QStringLiteral("In the notation of vectors this becomes the relation"), 20, 200),
+                 words(QStringLiteral("dr dx dy which is"), 90, 212),
+                 words(QStringLiteral("where the letters have the meaning given above."), 20, 224)},
+            }));
+            QRectF display;
+            for (const OcrWord &word : page.words) {
+                if (word.box.center().y() > 208 && word.box.center().y() < 222 && word.text != QLatin1String("is")) {
+                    display |= word.box;
+                }
+            }
+            const OcrPage cut = OcrLayout::withDisplays(page, {display});
+            QStringList kinds, texts;
+            bool exact = true;
+            for (const OcrParagraph &para : cut.paragraphs) {
+                kinds.append(para.kind);
+                texts.append(para.text);
+                exact = exact && cut.text.mid(para.start, para.end - para.start) == para.text;
+            }
+            check(kinds == QStringList({QStringLiteral("paragraph"), QStringLiteral("formula"),
+                                        QStringLiteral("paragraph")}),
+                  "a detected display is cut out of its paragraph");
+            check(texts.value(1) == QLatin1String("dr dx dy which is"), "the rest of its row goes with it");
+            check(exact && cut.text == page.text && cut.words.size() == page.words.size(),
+                  "cutting out displays leaves the page text and offsets alone");
+            check(OcrLayout::withDisplays(page, {}).paragraphs.size() == page.paragraphs.size()
+                      && OcrLayout::withDisplays(page, {QRectF(400, 700, 50, 10)}).paragraphs.size()
+                             == page.paragraphs.size(),
+                  "displays elsewhere change nothing");
+        }
+
+        // Display-only dehyphenation of OCR text.
+        const QString hyphenated = QStringLiteral("deal-\ning with");
+        const QString shown = LiquidDetail::displayText(hyphenated, false, true);
+        check(shown.size() == hyphenated.size() && shown.at(4) == QChar(0x00AD) && shown.at(5) == QChar(0x200B),
+              "OCR line-break hyphen shows as a soft hyphen, offsets unchanged");
+        check(LiquidDetail::displayText(hyphenated).at(4) == QLatin1Char('-'),
+              "native text keeps its printed hyphen");
+        check(LiquidDetail::displayText(QStringLiteral("well-\nKnown"), false, true).at(4) == QLatin1Char('-'),
+              "a hyphen before a capital stays");
+    }
 
     QString ocrError;
     const bool available = Ocr::available(&ocrError);
@@ -171,8 +415,75 @@ int main(int argc, char **argv)
         check(hasOcr && hasText, "image extraction yields OCR blocks with page-local offsets");
 
         OcrPage cached;
-        check(OcrCache::instance().page(sha, 0, &cached) && cached.text == page.text,
-              "OCR page is cached by source SHA + recipe");
+        check(OcrCache::instance().page(sha, 0, &cached)
+                  && cached.text == OcrLayout::refine(page).text,
+              "OCR page is cached by source SHA + recipe and read layout-refined");
+
+        // Liquid blocks of a two-up scan: Tesseract's column order, running
+        // heads as margin blocks, the figure placed right before its caption.
+        {
+            const QString blank = sandbox.filePath(QStringLiteral("two-up-scan.pdf"));
+            {
+                QPdfWriter writer(blank);
+                writer.setPageSize(QPageSize(QPageSize::Letter));
+                QPainter painter(&writer);
+                painter.fillRect(QRect(0, 0, 10, 10), Qt::white);
+                writer.newPage();
+                painter.fillRect(QRect(0, 0, 10, 10), Qt::white);
+                writer.newPage();
+                painter.fillRect(QRect(0, 0, 10, 10), Qt::white);
+            }
+            const QByteArray scanSha = AnchorResolver::fileSha256(blank);
+            const QString recipe = Ocr::recipe();
+            const QStringList heads{QStringLiteral("4 TRIANGLES"), QStringLiteral("6 TRIANGLES"),
+                                    QStringLiteral("8 TRIANGLES")};
+            for (int i = 0; i < 3; ++i) {
+                OcrPage raw = twoUpScan(i, heads.at(i), QStringLiteral("CONGRUENCE"));
+                raw.recipe = recipe;
+                check(OcrCache::instance().storePage(scanSha, raw), "two-up scan page is cached");
+            }
+            bool pending = true;
+            QString error;
+            const QVector<SourceBlock> blocks = SourceBlockExtractor::extract(
+                blank, scanSha, {}, &error, &pending);
+            QVector<SourceBlock> first;
+            for (const SourceBlock &block : blocks) {
+                if (block.page == 0) first.append(block);
+            }
+            auto at = [&](const QString &prefix) {
+                for (int i = 0; i < first.size(); ++i) {
+                    if (first.at(i).text.startsWith(prefix)) return i;
+                }
+                return -1;
+            };
+            int figure = -1;
+            for (int i = 0; i < first.size(); ++i) {
+                if (first.at(i).recipe == QLatin1String("visual")) figure = i;
+            }
+            const int head = at(QStringLiteral("4 TRIANGLES"));
+            const int rightHead = at(QStringLiteral("CONGRUENCE"));
+            check(!pending && head >= 0 && first.at(head).kind == QLatin1String("margin")
+                      && rightHead >= 0 && first.at(rightHead).kind == QLatin1String("margin"),
+                  "running heads of a scan are margin blocks, hidden from Liquid");
+            check(at(QStringLiteral("Of the thirteen")) < at(QStringLiteral("The pedagogical"))
+                      && at(QStringLiteral("The pedagogical")) < at(QStringLiteral("1.26 If ABC")),
+                  "scan blocks follow the columns, not the page height");
+            check(figure >= 0 && figure + 1 == at(QStringLiteral("Figure 1.3a")),
+                  "the figure comes right before its caption");
+            bool formulaCrop = false;
+            bool formulaText = false;
+            for (const SourceBlock &block : blocks) {
+                if (block.kind == QLatin1String("formula")) {
+                    formulaCrop = formulaCrop || block.recipe == QLatin1String("visual");
+                    formulaText = formulaText || block.recipe != QLatin1String("visual");
+                }
+            }
+            Q_UNUSED(formulaCrop);
+            check(!formulaText, "formula blocks are never reflowed text");
+            int orders = 0;
+            for (int i = 0; i < first.size(); ++i) orders += first.at(i).order == i ? 1 : 0;
+            check(orders == first.size(), "block order is the reading order without gaps");
+        }
 
         SearchIndex index(sandbox.filePath(QStringLiteral("search.sqlite")));
         index.indexSource(QStringLiteral("doc-image"), imagePath);
@@ -799,6 +1110,161 @@ int main(int argc, char **argv)
                 }
             }
         }
+    }
+
+    // White lettering over a busy picture: page OCR reads nothing, the overlay
+    // pass does; the same picture without lettering stays empty.
+    {
+        QImage picture(900, 560, QImage::Format_RGB32);
+        quint32 seed = 7;
+        for (int y = 0; y < picture.height(); ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(picture.scanLine(y));
+            for (int x = 0; x < picture.width(); ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                const int noise = int(seed >> 27);
+                line[x] = qRgb(int(120 + 60 * std::sin(x / 23.0) * std::cos(y / 31.0)) + noise,
+                               int(80 + 50 * std::sin((x + 2 * y) / 37.0)) + noise,
+                               int(60 + 40 * std::cos((2 * x - y) / 29.0)) + noise);
+            }
+        }
+        const QSizeF size(picture.size());
+        const OcrPage bare = Ocr::recognizePicture(picture, size, 0);
+        check(bare.completed() && bare.text.trimmed().isEmpty() && !bare.overlay,
+              "a picture without lettering yields no text");
+
+        QPainter painter(&picture);
+        QFont font(QStringLiteral("DejaVu Serif"));
+        font.setPixelSize(84);
+        painter.setFont(font);
+        painter.setPen(Qt::white);
+        painter.drawText(QRect(0, 130, 900, 120), Qt::AlignCenter, QStringLiteral("Quiet Harbour"));
+        painter.drawText(QRect(0, 250, 900, 120), Qt::AlignCenter, QStringLiteral("Morning"));
+        painter.end();
+        const OcrPage titled = Ocr::recognizePicture(picture, size, 0);
+        check(titled.valid() && titled.overlay
+                  && titled.text.simplified().contains(QStringLiteral("Quiet Harbour Morning")),
+              "lettering over a picture is read as one phrase");
+        bool boxed = !titled.words.isEmpty();
+        for (const OcrWord &word : titled.words) {
+            boxed = boxed && titled.text.mid(word.start, word.end - word.start) == word.text
+                && QRectF(100, 120, 700, 260).contains(word.box);
+        }
+        check(boxed, "overlay words carry exact offsets and boxes in image pixels");
+        const OcrPage refined = OcrLayout::refine(OcrPage::fromJson(titled.toJson()));
+        check(refined.overlay && refined.text == titled.text && refined.visuals.size() == 1,
+              "overlay text survives the cache and layout pass, with the picture kept as a figure");
+        const OcrPage cancelled = Ocr::recognizePicture(picture, size, 0, [] { return true; });
+        check(cancelled.status == OcrStatus::Cancelled, "the overlay pass can be cancelled");
+
+        // In Liquid the picture is the block to look at; its text is not
+        // repeated in the reading column.
+        const QString path = sandbox.filePath(QStringLiteral("titled-picture.png"));
+        check(picture.save(path), "titled picture fixture is writable");
+        const QByteArray sha = AnchorResolver::fileSha256(path);
+        int finishes = 0;
+        QVector<bool> changes;
+        OcrIndex ocr;
+        QObject::connect(&ocr, &OcrIndex::finished,
+                         [&](const QString &, const QByteArray &, bool changed) {
+            ++finishes;
+            changes.append(changed);
+        });
+        for (int round = 1; round <= 2; ++round) {
+            ocr.request(path);
+            QElapsedTimer timer;
+            timer.start();
+            while (finishes < round && timer.elapsed() < 30000) {
+                QApplication::processEvents(QEventLoop::AllEvents, 10);
+                QThread::msleep(2);
+            }
+        }
+        check(changes == QVector<bool>({true, false}),
+              "OCR reports a change only when it cached something new");
+        QString error;
+        int figures = 0;
+        bool textInColumn = false;
+        for (const SourceBlock &block : SourceBlockExtractor::extract(path, sha, {}, &error)) {
+            if (block.kind == QLatin1String("figure")) ++figures;
+            else if (block.kind != QLatin1String("margin")) textInColumn = true;
+        }
+        check(figures == 1 && !textInColumn, "Liquid shows a titled picture as one figure");
+    }
+
+    // ocr.sqlite 0 -> 1: recognized and multi-page rows keep their text under
+    // the new recipe; single pages without text are read again.
+    {
+        const QString path = sandbox.filePath(QStringLiteral("ocr-v0.sqlite"));
+        const QString recipe = Ocr::recipe();
+        const QString before = recipe.left(recipe.lastIndexOf(QStringLiteral("|overlay=")));
+        const QByteArray withText(32, 'a');
+        const QByteArray noText(32, 'b');
+        const QByteArray book(32, 'c');
+        const QByteArray other(32, 'd');
+        sqlite3 *db = nullptr;
+        sqlite3_open(path.toUtf8().constData(), &db);
+        sqlite3_exec(db, "CREATE TABLE ocr_pages(doc_sha BLOB NOT NULL, page INTEGER NOT NULL, "
+                         "recipe TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(doc_sha, page));"
+                         "CREATE TABLE ocr_docs(doc_sha BLOB PRIMARY KEY, recipe TEXT NOT NULL, "
+                         "page_count INTEGER NOT NULL DEFAULT 0);", nullptr, nullptr, nullptr);
+        auto insert = [&](const QByteArray &sha, int page, const QString &rowRecipe,
+                          const QByteArray &data) {
+            sqlite3_stmt *stmt = nullptr;
+            sqlite3_prepare_v2(db, "INSERT INTO ocr_pages VALUES (?1, ?2, ?3, ?4)", -1, &stmt, nullptr);
+            sqlite3_bind_blob(stmt, 1, sha.constData(), int(sha.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 2, page);
+            const QByteArray r = rowRecipe.toUtf8();
+            sqlite3_bind_text(stmt, 3, r.constData(), int(r.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_text(stmt, 4, data.constData(), int(data.size()), SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        };
+        const QByteArray words = "{\"status\":3,\"text\":\"kept\",\"words\":[{\"text\":\"kept\"}]}";
+        insert(withText, 0, before, words);
+        insert(noText, 0, before, "");
+        insert(book, 0, before, "");
+        insert(book, 1, before, words);
+        insert(other, 0, QStringLiteral("another engine"), words);
+        sqlite3_close(db);
+        OcrCache &cache = OcrCache::instance();
+        const QString restore = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + QStringLiteral("/ocr.sqlite");
+        cache.setDatabasePath(path);
+        check(cache.checked(withText, 0, recipe), "migration keeps a recognized image");
+        check(!cache.checked(noText, 0, recipe), "migration re-reads an image without text");
+        check(cache.checkedPages(book, recipe) == 2, "migration keeps every page of a document");
+        check(!cache.checked(other, 0, recipe), "migration leaves other engines' pages stale");
+        cache.setDatabasePath(restore);
+    }
+
+    // A file deleted while queued still finishes (Home counts outstanding
+    // files), and cache totals are counted on the worker.
+    {
+        OcrIndex ocr;
+        const QString missing = sandbox.filePath(QStringLiteral("deleted-while-queued.pdf"));
+        bool finished = false;
+        int documents = -1;
+        int pages = -1;
+        QObject::connect(&ocr, &OcrIndex::finished, [&](const QString &path, const QByteArray &sha) {
+            if (path == missing && sha.isEmpty()) finished = true;
+        });
+        QObject::connect(&ocr, &OcrIndex::statsReady, [&](int d, int p) {
+            documents = d;
+            pages = p;
+        });
+        ocr.request(missing);
+        ocr.requestStats();
+        QElapsedTimer timer;
+        timer.start();
+        while ((!finished || pages < 0) && timer.elapsed() < 5000) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(2);
+        }
+        check(finished, "a file deleted while queued for OCR is reported finished");
+        int expectedDocs = 0;
+        int expectedPages = 0;
+        OcrCache::instance().stats(&expectedDocs, &expectedPages);
+        check(documents == expectedDocs && pages == expectedPages,
+              "OCR totals are counted on the worker and match the cache");
     }
 
     if (failures == 0) std::printf("ocr tests ok\n");

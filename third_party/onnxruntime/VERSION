@@ -1,0 +1,4 @@
+onnxruntime 1.32.0 (MIT), official release https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0
+archive: onnxruntime-linux-x64-1.32.0.tgz sha256 bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+commit: fab30a46491a40f5e4c968b80e8a59acbbb91b53
+Only the C API header is used at build time; the library is loaded at runtime (dlopen), never linked.

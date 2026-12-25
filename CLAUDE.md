@@ -68,10 +68,20 @@ cmake --build build && (cd build && ctest --output-on-failure)
   ~4.5 ms (re-renders only the two paragraphs; was ~700 ms), full render ~0.9 ms, cursor move on anchor line ~0.06 ms, keystroke
   ~0.15 ms, PDF drag ~4 ms per frame, Ctrl+K search ~0 ms GUI cost and
   ~4 ms keystroke-to-results, Ctrl+F note keystroke ~1.5 ms / PDF ~0.01 ms GUI cost (pages scanned on the find thread) and ~0.8 ms to the first match, activity bar update ~0.1 ms, note editor resize re-wrap ~6 ms / sideways block scroll ~1.5 ms, liquid view (1k blocks) load ~3 ms / resize
-  ~2 ms / scroll+paint ~1.5 ms / drag ~0.6 ms / crop text drag ~0.7 ms, block extraction ~10 ms/page.
+  ~2 ms / scroll+paint ~1.5 ms / drag ~0.6 ms / crop text drag ~0.7 ms, block extraction ~10 ms/page,
+  OCR page layout refine ~1.5 ms (dense 1.3k-word page), liquid formula
+  page arrival ~0.2 ms / formula crop text ~0.2 ms / scroll+paint with
+  formula layer ~0.5 ms.
 - PDF geometry comes from pdfium (third_party/pdfium, dlopen'd, see
   src/pdfiumlib.h); QtPdf page text stays the offset authority. Never get
   geometry through QPdfDocument::getSelection*: each call re-parses the page.
+  Render a page region (crops, lightbox, copy region) with
+  `Pdfium::renderRegion`, never QtPdf's `setScaledClipRect`: it shows the
+  wrong region of scanned pages at small scales.
+- Formula recognition (ONNX Runtime, dlopen'd; models pinned by SHA-256 in
+  `resources/formula-models.json`) runs only on the FormulaIndex worker,
+  visible Liquid pages first, results stored per page in formula.sqlite.
+  Models must be permissively licensed: never an AGPL detector.
 - Search queries never run on the GUI thread (reader thread, latest query
   wins via sqlite3_interrupt). Long text sources are indexed in ~3000-char
   sections: big FTS5 rows make ranking/snippets slow.

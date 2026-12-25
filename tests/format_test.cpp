@@ -315,4 +315,27 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
    printf("%s precise source edit signal and undo save (typed %d %d %d, undo %d, changed %d)\n",
           typedOk&&undoOk?"ok  ":"FAIL",typedStart,typedRemoved,typedAdded,lastStart,changed);
  }
+ { // Pressing Enter in a new note must re-render the line just left and keep
+   // only the caret's new line raw; new blocks have no line mapping yet.
+   MarkdownEditor n; n.resize(700,500); n.show();
+   n.setMarkdownSource(QString()); QApplication::processEvents();
+   QTest::keyClicks(&n, QStringLiteral("# Heading"));
+   QTest::keyClick(&n, Qt::Key_Return);
+   QTest::keyClicks(&n, QStringLiteral("Body text"));
+   QApplication::processEvents();
+   int rawBlocks = 0;
+   QString headingText;
+   for (QTextBlock b = n.document()->begin(); b.isValid(); b = b.next()) {
+     const QBrush brush = b.blockFormat().background();
+     if (brush.style() != Qt::NoBrush && brush.color().alpha() > 0) ++rawBlocks;
+     if (b.text().contains(QStringLiteral("Heading"))) headingText = b.text();
+   }
+   const bool ok = n.markdownSource() == QStringLiteral("# Heading\nBody text")
+                   && rawBlocks == 1 && headingText.contains(QStringLiteral("Heading"))
+                   && !headingText.contains(QLatin1Char('#'));
+   if (!ok) ++fails;
+   printf("%s Enter re-renders completed lines while typing (%s, raw=%d, heading=%s)\n",
+          ok ? "ok  " : "FAIL", qPrintable(n.markdownSource().replace('\n', "\\n")),
+          rawBlocks, qPrintable(headingText));
+ }
  printf("\n%d failure(s)\n",fails); return fails?1:0; }

@@ -81,12 +81,65 @@ bool SourceBlockStore::open(QString *error)
         m_db = nullptr;
         return false;
     }
-    // Added after the first release of the store; fails harmlessly if present.
+    // Added before the store was schema-versioned; fail harmlessly if present.
     sqlite3_exec(m_db, "ALTER TABLE blocks ADD COLUMN display_spaces BLOB", nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE documents ADD COLUMN ocr_recipe_version INTEGER NOT NULL DEFAULT 0",
                  nullptr, nullptr, nullptr);
     sqlite3_exec(m_db, "ALTER TABLE documents ADD COLUMN ocr_pending INTEGER NOT NULL DEFAULT 0",
                  nullptr, nullptr, nullptr);
+    if (!migrate(error)) {
+        sqlite3_close(m_db);
+        m_db = nullptr;
+        return false;
+    }
+    return true;
+}
+
+int SourceBlockStore::schemaVersion() const
+{
+    if (!m_db) return -1;
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(m_db, "PRAGMA user_version", -1, &stmt, nullptr);
+    int version = -1;
+    if (stmt && sqlite3_step(stmt) == SQLITE_ROW) version = sqlite3_column_int(stmt, 0);
+    if (stmt) sqlite3_finalize(stmt);
+    return version;
+}
+
+bool SourceBlockStore::migrate(QString *error)
+{
+    // Pure N -> N+1 steps, each in its own transaction with its version bump.
+    const int version = schemaVersion();
+    if (version < 0 || version > kSchemaVersion) {
+        if (error) {
+            *error = QStringLiteral("Block store schema %1 is newer than this app (%2).")
+                         .arg(version).arg(kSchemaVersion);
+        }
+        return false;
+    }
+    if (version < 1) {
+        // 0 -> 1: the active set is the exact block list of the latest
+        // extraction ("live"), not every row whose recipe version matches.
+        // Rows that matched the old rule start live so nothing disappears;
+        // the OCR recipe bump re-extracts documents and drops stale rows.
+        const char *step = R"SQL(
+BEGIN IMMEDIATE;
+ALTER TABLE blocks ADD COLUMN live INTEGER NOT NULL DEFAULT 0;
+UPDATE blocks SET live = 1 WHERE EXISTS (SELECT 1 FROM documents d
+    WHERE d.doc_sha = blocks.doc_sha
+      AND ((blocks.recipe = 'text' AND blocks.recipe_version = d.text_recipe_version)
+        OR (blocks.recipe = 'visual' AND blocks.recipe_version = d.visual_recipe_version)
+        OR (blocks.recipe = 'ocr' AND blocks.recipe_version = d.ocr_recipe_version)));
+CREATE INDEX IF NOT EXISTS blocks_live ON blocks(doc_sha, live, page, order_index);
+PRAGMA user_version = 1;
+COMMIT;
+)SQL";
+        if (sqlite3_exec(m_db, step, nullptr, nullptr, nullptr) != SQLITE_OK) {
+            if (error) *error = QString::fromUtf8(sqlite3_errmsg(m_db));
+            sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -111,10 +164,24 @@ bool insertBlocks(sqlite3 *db, const QByteArray &docSha, const QString &recipe, 
                   const QVector<SourceBlock> &blocks)
 {
     sqlite3_stmt *insert = nullptr;
+    // The new extraction is the live set: earlier rows of this recipe stop
+    // being live (they stay readable for anchors until pruned), and a row
+    // the extraction produces again takes its current order and kind.
+    sqlite3_stmt *retire = nullptr;
+    sqlite3_prepare_v2(db, "UPDATE blocks SET live = 0 WHERE doc_sha = ?1 AND recipe = ?2 AND live = 1",
+                       -1, &retire, nullptr);
+    if (!retire) return false;
+    bindSha(retire, 1, docSha);
+    bindText(retire, 2, recipe);
+    const bool retired = sqlite3_step(retire) == SQLITE_DONE;
+    sqlite3_finalize(retire);
+    if (!retired) return false;
     sqlite3_prepare_v2(db,
-        "INSERT OR IGNORE INTO blocks(block_id, doc_sha, recipe, recipe_version, page, "
+        "INSERT INTO blocks(block_id, doc_sha, recipe, recipe_version, page, "
         "x, y, w, h, text_start, text_end, text, order_index, kind, visual_fingerprint, "
-        "display_spaces) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)", -1,
+        "display_spaces, live) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,1) "
+        "ON CONFLICT(block_id) DO UPDATE SET live = 1, order_index = excluded.order_index, "
+        "kind = excluded.kind", -1,
         &insert, nullptr);
     if (!insert) return false;
     bool ok = true;
@@ -276,7 +343,7 @@ bool SourceBlockStore::hasActive(const QByteArray &docSha, const QString &recipe
     if (version == 0) return false;
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db,
-        "SELECT 1 FROM blocks WHERE doc_sha=?1 AND recipe=?2 AND recipe_version=?3 LIMIT 1",
+        "SELECT 1 FROM blocks WHERE doc_sha=?1 AND recipe=?2 AND recipe_version=?3 AND live=1 LIMIT 1",
         -1, &stmt, nullptr);
     if (!stmt) return false;
     bindSha(stmt, 1, docSha);
@@ -317,20 +384,12 @@ QVector<SourceBlock> SourceBlockStore::activeAll(const QByteArray &docSha) const
 {
     QVector<SourceBlock> blocks;
     if (!m_db) return blocks;
-    const quint32 text = documentVersion(m_db, docSha, QStringLiteral("text"));
-    const quint32 visual = documentVersion(m_db, docSha, QStringLiteral("visual"));
-    const quint32 ocr = documentVersion(m_db, docSha, QStringLiteral("ocr"));
     const QByteArray sql = QByteArrayLiteral("SELECT ") + kSelectColumns
-        + QByteArrayLiteral(" FROM blocks WHERE doc_sha=?1 AND ((recipe='text' AND recipe_version=?2)"
-                            " OR (recipe='visual' AND recipe_version=?3)"
-                            " OR (recipe='ocr' AND recipe_version=?4)) ORDER BY page, order_index");
+        + QByteArrayLiteral(" FROM blocks WHERE doc_sha=?1 AND live=1 ORDER BY page, order_index");
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr);
     if (!stmt) return blocks;
     bindSha(stmt, 1, docSha);
-    sqlite3_bind_int(stmt, 2, int(text));
-    sqlite3_bind_int(stmt, 3, int(visual));
-    sqlite3_bind_int(stmt, 4, int(ocr));
     while (sqlite3_step(stmt) == SQLITE_ROW) blocks.append(readBlock(stmt));
     sqlite3_finalize(stmt);
     return blocks;
@@ -345,7 +404,7 @@ QVector<SourceBlock> SourceBlockStore::activeBlocks(const QByteArray &docSha,
     if (version == 0) return blocks;
     const QByteArray sql = QByteArrayLiteral("SELECT ") + kSelectColumns
         + QByteArrayLiteral(" FROM blocks WHERE doc_sha=?1 AND recipe=?2 AND recipe_version=?3 "
-                            "ORDER BY page, order_index");
+                            "AND live=1 ORDER BY page, order_index");
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr);
     if (!stmt) return blocks;
@@ -367,7 +426,7 @@ QVector<SourceBlock> SourceBlockStore::blocksForPage(const QByteArray &docSha,
     if (version == 0) return blocks;
     const QByteArray sql = QByteArrayLiteral("SELECT ") + kSelectColumns
         + QByteArrayLiteral(" FROM blocks WHERE doc_sha=?1 AND recipe=?2 AND recipe_version=?3 "
-                            "AND page=?4 ORDER BY order_index");
+                            "AND page=?4 AND live=1 ORDER BY order_index");
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db, sql.constData(), -1, &stmt, nullptr);
     if (!stmt) return blocks;
@@ -386,10 +445,7 @@ QVector<QByteArray> SourceBlockStore::activeIds(const QByteArray &docSha) const
     if (!m_db) return ids;
     sqlite3_stmt *stmt = nullptr;
     sqlite3_prepare_v2(m_db,
-        "SELECT b.block_id FROM blocks b JOIN documents d ON d.doc_sha = b.doc_sha "
-        "WHERE b.doc_sha = ?1 AND ((b.recipe = 'text' AND b.recipe_version = d.text_recipe_version)"
-        " OR (b.recipe = 'visual' AND b.recipe_version = d.visual_recipe_version)"
-        " OR (b.recipe = 'ocr' AND b.recipe_version = d.ocr_recipe_version))",
+        "SELECT block_id FROM blocks WHERE doc_sha = ?1 AND live = 1",
         -1, &stmt, nullptr);
     if (!stmt) return ids;
     bindSha(stmt, 1, docSha);
@@ -495,11 +551,7 @@ int SourceBlockStore::pruneSuperseded(const QSet<QByteArray> &referenced, QStrin
     }
     sqlite3_finalize(insert);
     if (sqlite3_exec(m_db,
-            "DELETE FROM blocks WHERE block_id NOT IN (SELECT id FROM keep_blocks)"
-            " AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.doc_sha = blocks.doc_sha"
-            " AND ((blocks.recipe = 'text' AND blocks.recipe_version = d.text_recipe_version)"
-            " OR (blocks.recipe = 'visual' AND blocks.recipe_version = d.visual_recipe_version)"
-            " OR (blocks.recipe = 'ocr' AND blocks.recipe_version = d.ocr_recipe_version)))",
+            "DELETE FROM blocks WHERE live = 0 AND block_id NOT IN (SELECT id FROM keep_blocks)",
             nullptr, nullptr, nullptr) != SQLITE_OK) {
         return fail();
     }

@@ -64,6 +64,7 @@
 
 #include <zlib.h>
 
+#include <utility>
 #include <algorithm>
 
 #include "sourcepane_p.h"
@@ -176,6 +177,7 @@ void SourcePane::requestBlocksForCurrent()
             m_liquidView->setBlocks(m_currentBlocks);
             refreshLiquidMarks();
         }
+        startFormulas();
         applyLiquidTarget(m_pendingLiquidPage < 0 && m_pendingLiquidOffset < 0);
         if (m_pendingLiquidPage >= 0) {
             m_liquidView->scrollToPosition({m_pendingLiquidPage, m_pendingLiquidY});
@@ -290,6 +292,14 @@ void SourcePane::onBlocksReady(const QString &path, const QByteArray &docSha,
         }
     }
     if (m_blockRequestedPath == path) m_blockRequestedPath.clear();
+    if (std::exchange(m_relayoutRequested, false) && !m_liquidView->blocks().isEmpty()
+        && m_liquidView->blocks().constFirst().docSha256 == docSha) {
+        // Same source, some paragraphs now cut around their formulas: stay put.
+        const LiquidView::Position position = m_liquidView->topPosition();
+        m_liquidView->setBlocks(m_currentBlocks);
+        refreshLiquidMarks();
+        if (position.page >= 0) m_liquidView->scrollToPosition(position);
+    }
     if (m_liquidMode && m_index >= 0 && m_index < m_paths.size() && m_paths.at(m_index) == path) {
         requestBlocksForCurrent();
     }

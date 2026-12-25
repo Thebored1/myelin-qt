@@ -62,6 +62,7 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
@@ -115,6 +116,12 @@ private:
     void switchToNote(const QString &id);
     void switchToCanvas(const QString &id);
     void openDocument(const QString &id, bool deferSources = true);
+    void openWorkspaceItem(const QString &path);
+    // False (and no note is left behind) when the source can't be copied. The
+    // user is told each time for an explicit action, once per file otherwise.
+    bool promoteWorkspaceItemToWork(bool explicitAction = true);
+    void pushNavCurrent();
+    void navigateBack();
     void openWork(const QString &id);
     void refreshCanvasViews();
     void updateCanvasActions();
@@ -149,7 +156,9 @@ private:
     void openHomeSearchItem(QListWidgetItem *item);
     void indexCanvasWork(const CanvasWork &canvas);
     void requestOcrForPath(const QString &path);
-    void reindexPathOwners(const QString &path);
+    // Re-index the works using this file once OCR is done with it. Without new
+    // text only an index that never finished is caught up; the rest is skipped.
+    void reindexPathOwners(const QString &path, bool textChanged);
     QString workTitle(const QString &id) const;
     // Home sidebar Sources library (mainwindow_library.cpp): rebuilt off the
     // GUI thread when the set of source uses changes; a source filters Home.
@@ -158,6 +167,11 @@ private:
     void setSourceFilter(const QByteArray &sha);
     void showSourceLibraryMenu(const QPoint &pos);
     void updateHomeCrumb();
+    void updateHomeStatsBar();
+    void showMediaContextMenu(const QString &id, const QPoint &globalPos);
+    // Below 900 px Home's sidebar steps aside; a compact Works menu replaces it.
+    void updateHomeSidebarLayout(int width);
+    void showCompactWorksMenu();
     // Rebuilds the sidebar work list. With selectCurrent true (filter typing)
     // it only keeps the current work selected when it still matches and never
     // opens a different work. Otherwise returns the work to open.
@@ -212,10 +226,27 @@ private:
     QHash<QString, class QPushButton *> m_formatButtons;
     SearchIndex *m_index = nullptr;
     OcrIndex *m_ocr = nullptr;
+    QSet<QString> m_ocrPendingPaths;
+    int m_ocrCompleted = 0;
+    bool m_ocrActive = false;
+    int m_ocrDocs = -1; // cached totals from OcrIndex::statsReady; -1 = not counted yet
+    int m_ocrPages = 0;
+    QString m_promotionWarnedPath;
+    QSet<QString> m_ftsPendingPaths;
     class FormulaIndex *m_formulas = nullptr;
     ParagraphIndex *m_paragraphs = nullptr;
     SearchPalette *m_palette = nullptr;
     class QStackedWidget *m_screens = nullptr;
+    struct NavEntry
+    {
+        enum Kind { Home, Note, Document, Canvas, Workspace } kind = Home;
+        QString idOrPath;
+        bool operator==(const NavEntry &other) const {
+            return kind == other.kind && idOrPath == other.idOrPath;
+        }
+    };
+    QVector<NavEntry> m_navHistory;
+    bool m_navigatingBack = false;
     QWidget *m_homeScreen = nullptr;
     QPushButton *m_homeButton = nullptr;
     QWidget *m_noteScreen = nullptr;
@@ -251,6 +282,7 @@ private:
     QLabel *m_canvasStatus = nullptr;
     QWidget *m_editorPane = nullptr;
     QWidget *m_homeSidebar = nullptr;
+    QPushButton *m_compactWorksButton = nullptr;
     QListWidget *m_sourceLibrary = nullptr;
     QLabel *m_librarySection = nullptr;
     QLabel *m_libraryEmpty = nullptr;
@@ -274,13 +306,18 @@ private:
     MarkdownEditor *m_body = nullptr;
     QLineEdit *m_search = nullptr;
     HomeSearchList *m_homeSearchResults = nullptr;
+    QWidget *m_homeSearchDivider = nullptr;
     QLabel *m_homeSearchStatus = nullptr;
+    QLabel *m_homeStatsLeft = nullptr;
+    QLabel *m_homeStatsRight = nullptr;
     QTimer *m_homeSearchTimer = nullptr;
     quint64 m_homeFtsPending = 0;
     quint64 m_homeSemPending = 0;
     QString m_homeSearchQuery;
     QVector<HomeSearch::Item> m_homeFtsItems;
     QVector<HomeSearch::Item> m_homeSemItems;
+    QHash<QString, QString> m_homeMatchedPathSnippets;
+    QHash<QString, QString> m_homeMatchedWorkSnippets;
     QString m_homeSemanticStatus;
     bool m_homeFtsReady = false;
     bool m_homeSemReady = false;
@@ -306,6 +343,7 @@ private:
     QString m_currentId;
     QString m_currentDocumentId;
     QString m_currentCanvasId;
+    QString m_currentWorkspacePath;
     bool m_canvasDirty = false;
     int m_currentSource = -1;
     int m_previousSource = -1;

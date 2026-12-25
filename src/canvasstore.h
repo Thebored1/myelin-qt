@@ -263,6 +263,12 @@ public:
     // canvases) and verify recorded hashes against the actual bytes. Never
     // silently accepts replaced bytes or inconsistent manifest/object hashes.
     void ensureSourceHashes(CanvasWork &canvas);
+    // The first canvases recorded no source hashes at all, so they can't pass
+    // validation until each source is bound to bytes: the `known` hash of its
+    // path, or the private copy on disk. Runs before migration, which stays
+    // file-free; does nothing to records that carry a schema version. Returns
+    // whether anything was bound.
+    static bool bindLegacySources(QJsonObject &json, const QHash<QString, QByteArray> &known = {});
     bool verifySourceManifest(const CanvasWork &canvas, QStringList *errors = nullptr) const;
     // Stable Source-library identity for a content hash (persisted in the
     // source-library registry; revisions share library identity only when

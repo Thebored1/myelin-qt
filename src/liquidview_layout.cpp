@@ -144,7 +144,8 @@ const QString &LiquidView::display(int index) const
     QString &shown = m_display[index];
     if (!shown.isNull()) return shown;
     const SourceBlock &block = m_blocks.at(index);
-    const QString base = displayText(block.text, block.kind == QLatin1String("code"));
+    const QString base = displayText(block.text, block.kind == QLatin1String("code"),
+                                     block.recipe == QLatin1String("ocr"));
     if (block.displaySpaces.isEmpty()) {
         shown = base;
         return shown;

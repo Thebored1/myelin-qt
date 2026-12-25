@@ -18,7 +18,9 @@
 #include "paragraphrank.h"
 #include "homewidgets.h"
 #include "pdfselectionview.h"
+#include "formulastore.h"
 #include "liquidview.h"
+#include "ocrlayout.h"
 #include "pdfiumlib.h"
 #include "sourceblock.h"
 #include "searchindex.h"
@@ -117,6 +119,7 @@ int main(int argc, char **argv)
     QTemporaryDir data;
     qputenv("MYELIN_DISABLE_PARAGRAPH_INDEX", "1");
     qputenv("MYELIN_DISABLE_OCR", "1");
+    qputenv("MYELIN_DISABLE_FORMULAS", "1");
     qputenv("XDG_DATA_HOME", data.path().toUtf8());
     qputenv("XDG_CACHE_HOME", data.filePath(QStringLiteral("cache")).toUtf8());
     qputenv("HOME", data.path().toUtf8());
@@ -823,6 +826,79 @@ int main(int argc, char **argv)
         }
     }
 
+    // 8a. Liquid formula layer: scanned formula crops carry LaTeX readings
+    //     and review badges. Paint does one hash lookup per crop; a page of
+    //     readings arriving, the visible-page report that drives the lazy
+    //     recogniser and a crop's text layer must stay cheap.
+    {
+        QVector<SourceBlock> blocks;
+        for (int i = 0; i < 1000; ++i) {
+            SourceBlock block;
+            const bool formula = i % 5 == 2;
+            block.recipe = formula ? QStringLiteral("visual") : QStringLiteral("text");
+            block.kind = formula ? QStringLiteral("formula") : QStringLiteral("paragraph");
+            block.page = i / 20;
+            block.order = i % 20;
+            block.box = QRectF(72, 72 + (i % 20) * 30, 450, 28);
+            block.text = formula ? QString()
+                : QStringLiteral("Since the triangle is a figure with base a and height r, its area is half ar. ")
+                      .repeated(1 + i % 3);
+            block.textStart = 0;
+            block.textEnd = int(block.text.size());
+            block.docSha256 = QByteArray(32, 'f');
+            block.id = SourceBlockRules::makeTextId(QByteArray(32, 'f'), block.page, block.box,
+                                                    block.text + QString::number(i), 4);
+            blocks.append(block);
+        }
+        auto pageRecords = [&](int page) {
+            QVector<FormulaRecord> records;
+            for (int k = 0; k < 20; ++k) {
+                if (k % 5 != 2) continue;
+                FormulaRecord r;
+                r.page = page;
+                r.index = int(records.size());
+                r.kind = QStringLiteral("display");
+                r.box = QRectF(140, 72 + k * 30 + 4, 300, 20);
+                r.latexA = QStringLiteral("\\Delta = \\frac { 1 } { 2 } ( a + b + c ) r = s r .");
+                r.latexB = k % 10 == 2 ? r.latexA : QStringLiteral("\\Delta = \\sharp ( a + b + c ) r = s r .");
+                r.matchA = r.matchB = 0.8;
+                records.append(r);
+            }
+            return records;
+        };
+        LiquidView liquid;
+        liquid.resize(520, 760);
+        liquid.show();
+        liquid.setBlocks(blocks);
+        for (int page = 0; page < 50; ++page) liquid.setFormulaPage(page, pageRecords(page));
+        liquid.viewport()->repaint();
+        int formulaPage = 0;
+        results.append({"liquid formula page arrives", medianMs(40, [&] {
+            const int page = formulaPage++ % 50;
+            liquid.setFormulaPage(page, pageRecords(page));
+        }), 1});
+        int scrollStep = 0;
+        results.append({"liquid scroll + paint (formula layer)", medianMs(40, [&] {
+            QScrollBar *bar = liquid.verticalScrollBar();
+            bar->setValue((++scrollStep * 700) % qMax(1, bar->maximum()));
+            liquid.viewport()->repaint();
+        }), 8});
+        results.append({"liquid visible pages", medianMs(40, [&] {
+            const QVector<int> pages = liquid.visiblePages();
+            if (pages.isEmpty()) std::fprintf(stderr, "perf-bench: no visible pages\n");
+        }), 0.5});
+        int textStep = 0;
+        results.append({"liquid formula crop text", medianMs(40, [&] {
+            liquid.setFormulaPage(textStep % 50, pageRecords(textStep % 50)); // drop the cache
+            const QString text = liquid.cropText(((textStep++ % 50) * 20) + 2);
+            if (!text.contains(QLatin1String("$$"))) std::fprintf(stderr, "perf-bench: formula text missing\n");
+        }), 1});
+        if (liquid.formulaFlagCount() == 0) {
+            std::fprintf(stderr, "perf-bench: formula layer flagged nothing\n");
+            return 2;
+        }
+    }
+
     // 8b. Notes editor soft wrap: a resize reflows prose at the 70ch measure
     //     and rebuilds the scroll-block layouts; horizontal block scrolling
     //     paints on every wheel step. Both are new hot paths.
@@ -1228,6 +1304,47 @@ int main(int argc, char **argv)
                                                int(allFrames.size()) - 1));
         results.append({"canvas tall board continuous zoom", average, 8});
         results.append({"canvas tall board zoom p95 frame", p95, 16});
+    }
+
+    // OCR layout refinement runs on every OCR page read (OcrCache::page),
+    // including on the GUI thread when an OCR hit or mark is shown. Dense
+    // two-column scan page: 2 x 50 lines x 13 words, specks and a figure.
+    {
+        OcrPage raw;
+        raw.status = OcrStatus::Recognized;
+        raw.pageSize = QSizeF(612, 792);
+        raw.visuals = {QRectF(360, 300, 200, 80)};
+        for (int column = 0; column < 2; ++column) {
+            for (int para = 0; para < 10; ++para) {
+                if (!raw.text.isEmpty()) raw.text += QStringLiteral("\n\n");
+                OcrParagraph p;
+                p.start = int(raw.text.size());
+                for (int line = 0; line < 5; ++line) {
+                    if (line > 0) raw.text += QLatin1Char('\n');
+                    const qreal y = 60 + (para * 5 + line) * 13.5;
+                    for (int w = 0; w < 13; ++w) {
+                        if (w > 0) raw.text += QLatin1Char(' ');
+                        OcrWord word;
+                        word.text = (w % 5 == 4) ? QStringLiteral("i") : QStringLiteral("geometry");
+                        word.box = QRectF(20 + column * 300 + w * 21, y, 18, w % 5 == 4 ? 0.8 : 6.5);
+                        word.confidence = 90;
+                        word.start = int(raw.text.size());
+                        raw.text += word.text;
+                        word.end = int(raw.text.size());
+                        raw.words.append(word);
+                        p.box = p.box.isNull() ? word.box : p.box.united(word.box);
+                    }
+                }
+                p.end = int(raw.text.size());
+                p.text = raw.text.mid(p.start, p.end - p.start);
+                raw.paragraphs.append(p);
+            }
+        }
+        int kept = 0;
+        results.append({"OCR page layout refine (1.3k words)", medianMs(30, [&] {
+            kept = int(OcrLayout::refine(raw).words.size());
+        }), 2});
+        if (kept == 0) std::fprintf(stderr, "perf-bench: OCR refine kept no words\n");
     }
 
     // 9. Block extraction (background, once per document, cached forever):

@@ -1,6 +1,7 @@
 #include "canvaswidget.h"
 
 #include "canvaswidget_p.h"
+#include "canvasstore.h"
 #include "historystore.h"
 
 #include <QJsonDocument>
@@ -143,10 +144,18 @@ void CanvasWidget::restoreHistoryEntry(const HistoryEntry &entry)
     update();
 }
 
-void CanvasWidget::restoreFromCanvasBytes(const QByteArray &bytes)
+CanvasWork CanvasWidget::canvasFromSnapshot(const QByteArray &bytes) const
+{
+    QJsonObject json = QJsonDocument::fromJson(bytes).object();
+    CanvasStore::bindLegacySources(json, m_canvas.sourceHashes);
+    return CanvasWork::fromJson(json);
+}
+
+bool CanvasWidget::restoreFromCanvasBytes(const QByteArray &bytes)
 {
     HistoryEntry entry;
-    entry.canvas = CanvasWork::fromJson(QJsonDocument::fromJson(bytes).object());
+    entry.canvas = canvasFromSnapshot(bytes);
+    if (entry.canvas.id != m_canvas.id) return false;
     for (const QString &id : std::as_const(m_selectionIds)) {
         for (const CanvasObject &object : entry.canvas.objects) {
             if (object.id == id) {
@@ -165,6 +174,7 @@ void CanvasWidget::restoreFromCanvasBytes(const QByteArray &bytes)
         }
     }
     restoreHistoryEntry(entry);
+    return true;
 }
 
 void CanvasWidget::undo()
@@ -177,8 +187,10 @@ void CanvasWidget::undo()
         const HistoryStore::Revision rev = m_history->revision(
             QStringLiteral("canvas"), m_canvas.id, newId);
         const QByteArray bytes = m_history->snapshot(rev);
-        if (bytes.isEmpty()) return;
-        restoreFromCanvasBytes(bytes);
+        if (bytes.isEmpty() || !restoreFromCanvasBytes(bytes)) {
+            m_history->redo(QStringLiteral("canvas"), m_canvas.id); // stay on what is shown
+            return;
+        }
         emit historyChanged();
         emit edited();
         return;
@@ -203,8 +215,10 @@ void CanvasWidget::redo()
         const HistoryStore::Revision rev = m_history->revision(
             QStringLiteral("canvas"), m_canvas.id, newId);
         const QByteArray bytes = m_history->snapshot(rev);
-        if (bytes.isEmpty()) return;
-        restoreFromCanvasBytes(bytes);
+        if (bytes.isEmpty() || !restoreFromCanvasBytes(bytes)) {
+            m_history->undo(QStringLiteral("canvas"), m_canvas.id); // stay on what is shown
+            return;
+        }
         emit historyChanged();
         emit edited();
         return;
@@ -223,13 +237,16 @@ bool CanvasWidget::restoreHistoryRevision(qint64 revisionId)
 {
     if (!m_history || m_canvas.id.isEmpty()) return false;
     flushPendingHistory();
+    // Read it before recording the restore, so a bad snapshot changes nothing.
+    const QByteArray stored = m_history->snapshot(m_history->revision(
+        QStringLiteral("canvas"), m_canvas.id, revisionId));
+    if (canvasFromSnapshot(stored).id != m_canvas.id) return false;
     const qint64 newId = m_history->restore(QStringLiteral("canvas"), m_canvas.id, revisionId);
     if (newId <= 0) return false;
     const HistoryStore::Revision rev = m_history->revision(
         QStringLiteral("canvas"), m_canvas.id, newId);
     const QByteArray bytes = m_history->snapshot(rev);
-    if (bytes.isEmpty()) return false;
-    restoreFromCanvasBytes(bytes);
+    if (bytes.isEmpty() || !restoreFromCanvasBytes(bytes)) return false;
     emit historyChanged();
     emit edited();
     return true;

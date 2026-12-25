@@ -24,6 +24,7 @@ public:
     void setJob(const QString &key, const QString &label, int done = 0, int total = 0);
     void finishJob(const QString &key);
     bool hasJobs() const { return !m_jobs.isEmpty(); }
+    bool hasJob(const QString &key) const;
     // The text currently shown (tests).
     QString currentText() const;
 

@@ -15,6 +15,8 @@
 #include "paragraphindex.h"
 #include "searchindex.h"
 #include "searchpalette.h"
+#include "formulaindex.h"
+#include "formulastore.h"
 #include "ocrindex.h"
 #include "ocr.h"
 #include "markdownrenderer.h"
@@ -73,6 +75,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QTextBrowser>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSplitter>
@@ -157,6 +160,11 @@ MainWindow::MainWindow(QWidget *parent)
     if (!qEnvironmentVariableIsSet("MYELIN_DISABLE_OCR")) {
         m_ocr = new OcrIndex(this);
     }
+    // Scanned formulas -> LaTeX, lazily for the source open in Liquid. The
+    // models are optional (pinned in resources/formula-models.json).
+    if (!qEnvironmentVariableIsSet("MYELIN_DISABLE_FORMULAS")) {
+        m_formulas = new FormulaIndex(FormulaStore::defaultPath(), this);
+    }
 
     // One-time upgrade of older notes: numbered anchor links (anchor:N)
     // become stable IDs (anchor:ID). Bookkeeping, so `modified` is kept.
@@ -169,6 +177,7 @@ MainWindow::MainWindow(QWidget *parent)
 
     buildUi();
     m_sources->setHistoryStore(m_history);
+    if (m_formulas) m_sources->setFormulaIndex(m_formulas);
     m_canvas->setHistoryStore(m_history);
     m_canvas->setCanvasStore(m_canvases);
     connectSignals();
@@ -277,6 +286,13 @@ void MainWindow::connectSignals()
     connect(m_sources, &SourcePane::documentsChanged, this, &MainWindow::onDocumentsChanged);
     connect(m_sources, &SourcePane::currentChanged, this, &MainWindow::onSourceChanged);
     connect(m_sources, &SourcePane::quotesPinned, this, &MainWindow::onQuotesPinned);
+    connect(m_sources, &SourcePane::backRequested, this, &MainWindow::navigateBack);
+    connect(m_sources, &SourcePane::marksEdited, this, [this] {
+        if (!m_currentWorkspacePath.isEmpty()) promoteWorkspaceItemToWork(false);
+    });
+    connect(m_sources, &SourcePane::workspacePromotionRequested, this, [this] {
+        if (!m_currentWorkspacePath.isEmpty()) promoteWorkspaceItemToWork();
+    });
     connect(m_sources, &SourcePane::blocksAssigned, this, &MainWindow::onBlocksAssigned);
     // Background work shows in the footer so slow (CPU-only) runs never
     // look stuck. Keys are per source so parallel files show separately.
@@ -290,16 +306,35 @@ void MainWindow::connectSignals()
     });
     connect(m_index, &SearchIndex::sourceProgress, this,
             [this](const QString &path, int done, int total) {
+                m_ftsPendingPaths.insert(path);
                 m_activity->setJob(QStringLiteral("fts:") + path,
                                    tr("Indexing %1").arg(QFileInfo(path).fileName()), done, total);
+                updateHomeStatsBar();
             });
     connect(m_index, &SearchIndex::sourceFinished, this, [this](const QString &path) {
+        m_ftsPendingPaths.remove(path);
         m_activity->finishJob(QStringLiteral("fts:") + path);
+        updateHomeStatsBar();
     });
     if (m_ocr) {
         connect(m_ocr, &OcrIndex::progress, this, [this](const QString &path, int page, int pages) {
-            m_activity->setJob(QStringLiteral("ocr:") + path,
-                               tr("OCR %1").arg(QFileInfo(path).fileName()), page, pages);
+            m_ocrActive = true;
+            m_ocrPendingPaths.insert(path);
+            if (pages <= 1) {
+                const int total = m_ocrCompleted + int(m_ocrPendingPaths.size());
+                if (total > 1) {
+                    m_activity->setJob(QStringLiteral("ocr:batch"),
+                                       tr("OCR %1").arg(QFileInfo(path).fileName()),
+                                       m_ocrCompleted, total);
+                } else {
+                    m_activity->setJob(QStringLiteral("ocr:") + path,
+                                       tr("OCR %1").arg(QFileInfo(path).fileName()), 0, 0);
+                }
+            } else {
+                m_activity->setJob(QStringLiteral("ocr:") + path,
+                                   tr("OCR %1").arg(QFileInfo(path).fileName()), page, pages);
+            }
+            updateHomeStatsBar();
         });
         connect(m_ocr, &OcrIndex::pageReady, this,
                 [this](const QString &path, const QByteArray &sha, int page) {
@@ -322,10 +357,43 @@ void MainWindow::connectSignals()
                 }
             }
         });
+        connect(m_ocr, &OcrIndex::statsReady, this, [this](int documents, int pages) {
+            m_ocrDocs = documents;
+            m_ocrPages = pages;
+            updateHomeStatsBar();
+        });
         connect(m_ocr, &OcrIndex::finished, this,
-                [this](const QString &path, const QByteArray &) {
+                [this](const QString &path, const QByteArray &, bool changed) {
             m_activity->finishJob(QStringLiteral("ocr:") + path);
-            reindexPathOwners(path);
+            if (m_ocrPendingPaths.remove(path)) {
+                ++m_ocrCompleted;
+            }
+            if (m_ocrPendingPaths.isEmpty()) {
+                m_ocrCompleted = 0;
+                m_ocrActive = false;
+                m_activity->finishJob(QStringLiteral("ocr:batch"));
+                m_ocr->requestStats();
+            } else if (m_activity->hasJob(QStringLiteral("ocr:batch"))) {
+                const int total = m_ocrCompleted + int(m_ocrPendingPaths.size());
+                m_activity->setJob(QStringLiteral("ocr:batch"),
+                                   tr("OCR %1").arg(QFileInfo(path).fileName()),
+                                   m_ocrCompleted, total);
+            }
+            reindexPathOwners(path, changed);
+            updateHomeStatsBar();
+        });
+    }
+    if (m_formulas) {
+        connect(m_formulas, &FormulaIndex::progress, this, [this](const QString &path, int done, int total) {
+            if (done < total) {
+                m_activity->setJob(QStringLiteral("formula:") + path,
+                                   tr("Formulas %1").arg(QFileInfo(path).fileName()), done, total);
+            } else {
+                m_activity->finishJob(QStringLiteral("formula:") + path);
+            }
+        });
+        connect(m_formulas, &FormulaIndex::unavailable, this, [](const QString &reason) {
+            qWarning("formula recognition unavailable: %s", qPrintable(reason));
         });
     }
     if (m_paragraphs) {
@@ -367,6 +435,12 @@ void MainWindow::connectSignals()
     homeAction->setShortcutContext(Qt::WindowShortcut);
     connect(homeAction, &QAction::triggered, this, &MainWindow::showHome);
     addAction(homeAction);
+
+    auto *backAction = new QAction(this);
+    backAction->setShortcut(QKeySequence::Back);
+    backAction->setShortcutContext(Qt::WindowShortcut);
+    connect(backAction, &QAction::triggered, this, &MainWindow::navigateBack);
+    addAction(backAction);
 
     auto *saveAction = new QAction(this);
     saveAction->setShortcut(QKeySequence::Save);
@@ -474,54 +548,159 @@ void MainWindow::connectSignals()
     addAction(exportAction);
 
     connect(helpAction, &QAction::triggered, this, [this] {
-        QMessageBox::information(this, tr("Keyboard shortcuts"),
-            tr("Editing\n"
-               "  Backspace / Delete  Delete selection or previous/next character\n"
-               "  Enter               New line\n"
-               "  Tab                 Insert a tab\n"
-               "  Ctrl+A              Select all\n"
-               "  Ctrl+C / X / V      Copy / cut / paste\n"
-               "  Ctrl+Z              Undo\n"
-               "  Ctrl+Y, Ctrl+Shift+Z Redo\n"
-               "  Arrows, Home/End    Move cursor (hold Shift to select)\n"
-               "\nNotes\n"
-               "  Ctrl+N              New work\n"
-               "  Alt+Home            Home: all work and recents\n"
-               "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
-               "  Ctrl+F              Find in the note or source (whichever has focus)\n"
-               "                      (Enter / Shift+Enter: next / previous)\n"
-               "  Ctrl+Shift+F        Filter the work list\n"
-               "  Ctrl+1..9          Show source N (press again to return)\n"
-               "  Hold Ctrl           Expand source names at bottom\n"
-               "  Ctrl+K             Find/cite the paragraph at the cursor\n"
-               "                      (↑↓ previews in the PDF, Enter cites)\n"
-               "  Ctrl+Shift+E       Export note with anchors\n"
-               "\nFormatting (toolbar, or type the Markdown)\n"
-               "  Ctrl+B / Ctrl+I    Bold / italic\n"
-               "  Alt+Shift+5        Strikethrough\n"
-               "  Ctrl+E             Inline code\n"
-               "  Ctrl+Shift+K       Link\n"
-               "  Ctrl+Alt+0…4       Normal text / Heading 1–4\n"
-               "  Ctrl+Shift+8/7/9   Bullets / numbers / checklist\n"
-               "  Ctrl+Shift+.       Quote\n"
-               "  Ctrl+Alt+C         Code block\n"
-               "  F1                  This help\n"
-               "\nOffline paragraph model\n"
-               "  Harrier-OSS-v1-0.6B Q4_K_M (MIT), served locally by llama-server.\n"
-               "  SHA-256 is pinned in resources/harrier-model.json; the licence\n"
-               "  notices are in LICENSE-THIRD-PARTY. Nothing leaves this computer."));
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Keyboard shortcuts"));
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *browser = new QTextBrowser(&dialog);
+        browser->setObjectName(QStringLiteral("KeyboardShortcutsText"));
+        browser->setFrameShape(QFrame::NoFrame);
+        browser->setOpenExternalLinks(false);
+        browser->setPlainText(tr("Editing\n"
+            "  Backspace / Delete  Delete selection or previous/next character\n"
+            "  Enter               New line\n"
+            "  Tab                 Insert a tab\n"
+            "  Ctrl+A              Select all\n"
+            "  Ctrl+C / X / V      Copy / cut / paste\n"
+            "  Ctrl+Z              Undo\n"
+            "  Ctrl+Y, Ctrl+Shift+Z Redo\n"
+            "  Arrows, Home/End    Move cursor (hold Shift to select)\n"
+            "\nNotes\n"
+            "  Ctrl+N              New work\n"
+            "  Alt+Home            Home: all work and recents\n"
+            "  Ctrl+S              Save now (also autosaves after 500 ms)\n"
+            "  Ctrl+F              Find in the note or source (whichever has focus)\n"
+            "                      (Enter / Shift+Enter: next / previous)\n"
+            "  Ctrl+Shift+F        Filter the work list\n"
+            "  Ctrl+1..9           Show source N (press again to return)\n"
+            "  Hold Ctrl           Expand source names at bottom\n"
+            "  Ctrl+K              Find/cite the paragraph at the cursor\n"
+            "                      (↑↓ previews in the PDF, Enter cites)\n"
+            "  Ctrl+Shift+E        Export note or canvas\n"
+            "\nFormatting (toolbar, or type the Markdown)\n"
+            "  Ctrl+B / Ctrl+I     Bold / italic\n"
+            "  Alt+Shift+5         Strikethrough\n"
+            "  Ctrl+E              Inline code\n"
+            "  Ctrl+Shift+K        Link\n"
+            "  Ctrl+Alt+0…4        Normal text / Heading 1–4\n"
+            "  Ctrl+Shift+8/7/9    Bullets / numbers / checklist\n"
+            "  Ctrl+Shift+.        Quote\n"
+            "  Ctrl+Alt+C          Code block\n"
+            "\nCanvas (with the canvas focused)\n"
+            "  Del                 Delete selected object\n"
+            "  F2                  Edit selected object\n"
+            "  Ctrl+A              Select all objects\n"
+            "  Ctrl+G / Ctrl+Shift+G  Group / ungroup selection\n"
+            "  Ctrl+] / Ctrl+[     Bring forward / send backward\n"
+            "  Ctrl+Shift+] / [    Bring to front / send to back\n"
+            "  Arrows              Nudge (hold Shift for ×10)\n"
+            "  Esc                 Leave Draw, capture or free inspect\n"
+            "\nOffline paragraph model\n"
+            "  Harrier-OSS-v1-0.6B Q4_K_M (MIT), served locally by llama-server.\n"
+            "  SHA-256 is pinned in resources/harrier-model.json; the licence\n"
+            "  notices are in LICENSE-THIRD-PARTY. Nothing leaves this computer."));
+        layout->addWidget(browser, 1);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.resize(560, 560);
+        dialog.exec();
     });
     addAction(helpAction);
 }
 
 void MainWindow::showHome()
 {
+    if (m_screens->currentWidget() != m_homeScreen) {
+        pushNavCurrent();
+    }
     flushPendingSave();
     saveSourcePaneWidth();
     rebuildRecent();
     m_screens->setCurrentWidget(m_homeScreen);
+    if (m_homeSidebar) updateHomeSidebarLayout(width());
     m_homeButton->setEnabled(false);
     m_notesTable->setFocus();
+}
+
+void MainWindow::pushNavCurrent()
+{
+    if (m_navigatingBack || !m_screens) return;
+    NavEntry current;
+    if (m_screens->currentWidget() == m_homeScreen) {
+        current = {NavEntry::Home, {}};
+    } else if (m_screens->currentWidget() == m_canvasScreen && !m_currentCanvasId.isEmpty()) {
+        current = {NavEntry::Canvas, m_currentCanvasId};
+    } else if (m_screens->currentWidget() == m_noteScreen) {
+        if (!m_currentId.isEmpty()) current = {NavEntry::Note, m_currentId};
+        else if (!m_currentDocumentId.isEmpty()) current = {NavEntry::Document, m_currentDocumentId};
+        else if (!m_currentWorkspacePath.isEmpty()) current = {NavEntry::Workspace, m_currentWorkspacePath};
+        else return;
+    } else {
+        return;
+    }
+    if (!m_navHistory.isEmpty() && m_navHistory.last() == current) return;
+    m_navHistory.append(current);
+    if (m_navHistory.size() > 50) m_navHistory.removeFirst();
+}
+
+void MainWindow::navigateBack()
+{
+    m_navigatingBack = true;
+    bool handled = false;
+    while (!m_navHistory.isEmpty()) {
+        const NavEntry target = m_navHistory.takeLast();
+        if (target.kind == NavEntry::Home) {
+            if (m_screens->currentWidget() != m_homeScreen) {
+                showHome();
+                handled = true;
+                break;
+            }
+            continue;
+        }
+        if (target.kind == NavEntry::Note && m_store->note(target.idOrPath)) {
+            if (m_screens->currentWidget() != m_noteScreen || m_currentId != target.idOrPath) {
+                switchToNote(target.idOrPath);
+                showNoteScreen();
+                handled = true;
+                break;
+            }
+            continue;
+        }
+        if (target.kind == NavEntry::Document && m_documents->document(target.idOrPath)) {
+            if (m_screens->currentWidget() != m_noteScreen
+                || m_currentDocumentId != target.idOrPath) {
+                openDocument(target.idOrPath, false);
+                showNoteScreen();
+                handled = true;
+                break;
+            }
+            continue;
+        }
+        if (target.kind == NavEntry::Canvas && m_canvases->canvas(target.idOrPath)) {
+            if (m_screens->currentWidget() != m_canvasScreen
+                || m_currentCanvasId != target.idOrPath) {
+                switchToCanvas(target.idOrPath);
+                showNoteScreen();
+                handled = true;
+                break;
+            }
+            continue;
+        }
+        if (target.kind == NavEntry::Workspace && QFileInfo::exists(target.idOrPath)) {
+            if (m_screens->currentWidget() != m_noteScreen
+                || m_currentWorkspacePath != target.idOrPath) {
+                openWorkspaceItem(target.idOrPath);
+                showNoteScreen();
+                handled = true;
+                break;
+            }
+            continue;
+        }
+    }
+    if (!handled && m_screens && m_screens->currentWidget() != m_homeScreen) {
+        showHome();
+    }
+    m_navigatingBack = false;
 }
 
 void MainWindow::showNoteScreen()
@@ -532,11 +711,13 @@ void MainWindow::showNoteScreen()
         m_canvas->setFocus();
         return;
     }
-    if (m_screens->currentWidget() == m_noteScreen) return;
+    if (m_screens->currentWidget() == m_noteScreen) {
+        return;
+    }
     m_screens->setCurrentWidget(m_noteScreen);
     m_homeButton->setEnabled(true);
     applySourcePaneWidth();
-    if (!m_currentDocumentId.isEmpty()) {
+    if (!m_currentDocumentId.isEmpty() || !m_currentWorkspacePath.isEmpty()) {
         m_sources->setFocus();
         return;
     }
@@ -638,17 +819,20 @@ void MainWindow::openSettings()
 }
 
 
+void MainWindow::resizeEvent(QResizeEvent *event)
+{
+    QMainWindow::resizeEvent(event);
+    // Keep the Home sidebar state in step even while another screen is open,
+    // otherwise its layout minimum can clamp a later attempt to go narrow.
+    if (m_homeSidebar) updateHomeSidebarLayout(event->size().width());
+}
+
 bool MainWindow::eventFilter(QObject *obj, QEvent *event)
 {
     if (obj == m_homeScreen && event->type() == QEvent::Resize && m_homeSidebar) {
         // Hide the sidebar under 900 px so Home (and the window) can be
-        // narrow; the notes table still lists every note.
-        const bool wide = static_cast<QResizeEvent *>(event)->size().width() >= 900;
-        if (wide != m_homeSidebar->isVisible()) {
-            m_homeSidebar->setVisible(wide);
-            // Without the sidebar the panel keeps an 8 px frame gap on the left.
-            m_homeScreen->layout()->setContentsMargins(wide ? 0 : 8, 0, 8, 8);
-        }
+        // narrow; the compact Works menu keeps works and New work reachable.
+        updateHomeSidebarLayout(width());
     }
     if (obj == m_formatBar && event->type() == QEvent::Resize) {
         layoutFormatBar();

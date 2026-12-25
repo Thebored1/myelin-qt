@@ -445,11 +445,12 @@ void MainWindow::attachOwnCopy(const QString &noteId, const SourceInfo &info, co
 void MainWindow::editSourceInfo(const QString &path)
 {
     if (!m_currentId.isEmpty()) flushPendingSave();
+    const bool fromWorkspace = !m_currentWorkspacePath.isEmpty() && path == m_currentWorkspacePath;
     const Note *current = m_currentId.isEmpty() ? nullptr : m_store->note(m_currentId);
-    if (!current) {
+    if (!current && !fromWorkspace) {
         return;
     }
-    const SourceInfo info = current->sourceInfo.value(path);
+    const SourceInfo info = current ? current->sourceInfo.value(path) : SourceInfo{};
 
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Source identity and licence"));
@@ -508,6 +509,13 @@ void MainWindow::editSourceInfo(const QString &path)
         return;
     }
 
+    QString targetPath = path;
+    if (!current && fromWorkspace) {
+        if (!promoteWorkspaceItemToWork()) return;
+        current = m_store->note(m_currentId);
+        if (!current) return;
+        if (!current->documents.isEmpty()) targetPath = current->documents.first();
+    }
     Note updated = *current;
     SourceInfo next = info; // keeps download origin
     next.kind = kind->currentData().toString();
@@ -523,7 +531,7 @@ void MainWindow::editSourceInfo(const QString &path)
         next.licence = picked;
         next.licenceSource = picked.isEmpty() ? QString() : QStringLiteral("user");
     }
-    updated.sourceInfo.insert(path, next);
+    updated.sourceInfo.insert(targetPath, next);
     m_store->save(updated);
     pushSourceLabels(updated);
 }

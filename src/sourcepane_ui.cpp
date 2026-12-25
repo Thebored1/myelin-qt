@@ -1,4 +1,5 @@
 #include "sourcepane.h"
+#include "pdfiumlib.h"
 #include "sourcedock.h"
 
 #include <QApplication>
@@ -245,6 +246,7 @@ void SourcePane::buildUi()
     m_pdfView->setAnnotationsChangedCallback([this] {
         saveSourceMarks();
         updateMarkButtons();
+        emit marksEdited();
     });
     m_pdfView->setSelectionChangedCallback([this] { updateMarkButtons(); });
     m_pdfView->setRegionSelectedCallback([this](int page, const QRectF &rect) {
@@ -271,7 +273,17 @@ void SourcePane::buildUi()
     auto *buttons = new QHBoxLayout(header);
     buttons->setContentsMargins(8, 6, 8, 6);
     buttons->setSpacing(4);
-    // The open source's name (switching is done from the dock below).
+    // Back for standalone media sits beside the open source's name; inside a
+    // note the Home button covers leaving the work, and the dock below switches
+    // sources.
+    m_backButton = new QPushButton(tr("← Back"), this);
+    m_backButton->setObjectName(QStringLiteral("SourceBackButton"));
+    m_backButton->setToolTip(tr("Back (Alt+Left)"));
+    m_backButton->setCursor(Qt::PointingHandCursor);
+    m_backButton->setFocusPolicy(Qt::NoFocus);
+    m_backButton->setVisible(false);
+    connect(m_backButton, &QPushButton::clicked, this, &SourcePane::backRequested);
+    buttons->addWidget(m_backButton);
     m_tabs = new QHBoxLayout;
     m_tabs->setContentsMargins(0, 0, 0, 0);
     m_tabs->setSpacing(2);
@@ -563,15 +575,8 @@ void SourcePane::buildUi()
     });
     connect(m_cropButton, &QPushButton::clicked, this, [this] {
         if (m_regionPage < 0 || m_regionRect.isEmpty() || !m_pdfDocument) return;
-        const QSizeF page = m_pdfDocument->pagePointSize(m_regionPage);
-        if (page.isEmpty()) return;
-        const qreal scale = 2.0;
-        QPdfDocumentRenderOptions options;
-        options.setScaledSize((page * scale).toSize());
-        const QRect clip = QRectF(m_regionRect.topLeft() * scale,
-                                  m_regionRect.size() * scale).toAlignedRect();
-        options.setScaledClipRect(clip);
-        const QImage image = m_pdfDocument->render(m_regionPage, clip.size(), options);
+        if (m_index < 0 || m_index >= m_paths.size()) return;
+        const QImage image = Pdfium::renderRegion(m_paths.at(m_index), m_regionPage, m_regionRect, 2.0);
         if (image.isNull()) return;
         QApplication::clipboard()->setImage(image);
         m_statusLabel->show();
@@ -652,10 +657,15 @@ void SourcePane::rebuildTabs()
                             .arg(label, QFileInfo(m_paths.at(i)).fileName()).arg(i + 1));
         tab->setContextMenuPolicy(Qt::CustomContextMenu);
         connect(tab, &QWidget::customContextMenuRequested, this, [this, i, tab](const QPoint &pos) {
-            QMenu menu(tab);
+            // Parent the menu to the pane, not the tab: accepting the action can
+            // promote the workspace item, which rebuilds and deletes the tab while
+            // this handler is still on the stack.
+            QMenu menu(this);
             QAction *info = menu.addAction(tr("Paper identifier and licence…"));
             if (menu.exec(tab->mapToGlobal(pos)) == info && i < m_paths.size()) {
-                emit sourceInfoRequested(m_paths.at(i));
+                const QString path = m_paths.at(i);
+                // Let the menu and its event unwind before the slot can rebuild tabs.
+                QTimer::singleShot(0, this, [this, path] { emit sourceInfoRequested(path); });
             }
         });
         tab->setCursor(Qt::PointingHandCursor);

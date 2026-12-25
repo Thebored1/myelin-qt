@@ -1,6 +1,8 @@
 #include "ocr.h"
 
 #include "anchor.h"
+#include "ocrlayout.h"
+#include "ocroverlay.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -180,6 +182,7 @@ QJsonObject OcrPage::toJson() const
     QJsonArray visualArray;
     for (const QRectF &r : visuals) visualArray.append(boxToJson(r));
     object.insert(QStringLiteral("visuals"), visualArray);
+    if (overlay) object.insert(QStringLiteral("overlay"), true);
     return object;
 }
 
@@ -194,6 +197,7 @@ OcrPage OcrPage::fromJson(const QJsonObject &object)
     result.text = object.value(QStringLiteral("text")).toString();
     result.recipe = object.value(QStringLiteral("recipe")).toString();
     result.engine = object.value(QStringLiteral("engine")).toString();
+    result.overlay = object.value(QStringLiteral("overlay")).toBool();
     for (const QJsonValue &v : object.value(QStringLiteral("paragraphs")).toArray()) {
         const QJsonObject o = v.toObject();
         OcrParagraph p;
@@ -348,20 +352,34 @@ QString trainedDataDigest(const QString &dataDir, const QString &lang)
     return QString::fromLatin1(combinedDigest.toHex());
 }
 
-QString recipeForDigest(const QString &lang, const QString &dataHash)
+// Everything but the picture-lettering pass; also the whole recipe before it.
+QString pageRecipeForDigest(const QString &lang, const QString &dataHash)
 {
     return QStringLiteral("tesseract|engine=%1|lang=%2|data=%3|dpi=%4|psm=auto|pre=gray8-alpha-white-autoinvert|pre_v=%5|orient=exif-auto+pdf-page-rotation|v=%6")
         .arg(engineVersion(), lang, dataHash).arg(kRenderDpi)
         .arg(kPreprocessVersion).arg(kRecipeVersion);
 }
 
+QString overlayRecipe()
+{
+    return QStringLiteral("|overlay=%1").arg(kOverlayVersion);
+}
+
+QString recipeForDigest(const QString &lang, const QString &dataHash)
+{
+    return pageRecipeForDigest(lang, dataHash) + overlayRecipe();
+}
+
+QString language()
+{
+    const QByteArray env = qgetenv("MYELIN_OCR_LANG");
+    return env.isEmpty() ? QStringLiteral("eng") : QString::fromLocal8Bit(env);
+}
+
 QString recipe()
 {
-    QString lang = QStringLiteral("eng");
-    const QByteArray env = qgetenv("MYELIN_OCR_LANG");
-    if (!env.isEmpty()) lang = QString::fromLocal8Bit(env);
-    const QString dataDir = tessdataPath();
-    return recipeForDigest(lang, trainedDataDigest(dataDir, lang));
+    const QString lang = language();
+    return recipeForDigest(lang, trainedDataDigest(tessdataPath(), lang));
 }
 
 bool isImagePath(const QString &path)
@@ -373,6 +391,22 @@ bool isImagePath(const QString &path)
         QStringLiteral("tif"), QStringLiteral("tiff")
     };
     return suffixes.contains(suffix);
+}
+
+bool usesOcr(const QString &path)
+{
+    return path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive) || isImagePath(path);
+}
+
+bool documentChecked(const QString &path, const QByteArray &docSha, const QString &recipe)
+{
+    int pages = 1;
+    if (path.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
+        QPdfDocument document;
+        if (document.load(path) != QPdfDocument::Error::None) return false;
+        pages = document.pageCount();
+    }
+    return OcrCache::instance().checkedPages(docSha, recipe) >= pages;
 }
 
 bool needsOcr(const QString &nativeText)
@@ -425,6 +459,75 @@ QImage renderPdfPage(QPdfDocument &document, int page, int dpi)
     return image;
 }
 
+QImage flattenOnWhite(const QImage &image)
+{
+    if (!image.hasAlphaChannel()) return image;
+    QImage white(image.size(), QImage::Format_RGB32);
+    white.fill(Qt::white);
+    QPainter painter(&white);
+    painter.drawImage(0, 0, image);
+    return white;
+}
+
+tesseract::TessBaseAPI *threadEngine(const QString &dataDir, const QString &lang,
+                                     const QString &dataDigest)
+{
+    // TessBaseAPI instances are not shared across threads. A thread-local
+    // instance avoids paying the init cost for every page; access from
+    // OcrCache is additionally serialized by its recognition mutex.
+    struct Engine
+    {
+        std::unique_ptr<tesseract::TessBaseAPI> api;
+        QString dataDir;
+        QString lang;
+        QString dataDigest;
+    };
+    static thread_local Engine engine;
+    if (!engine.api || engine.dataDir != dataDir || engine.lang != lang
+        || engine.dataDigest != dataDigest) {
+        if (engine.api) {
+            engine.api->End();
+            engine.api.reset();
+        }
+        engine.api.reset(new tesseract::TessBaseAPI());
+        if (engine.api->Init(dataDir.toUtf8().constData(), lang.toUtf8().constData(),
+                             tesseract::OEM_LSTM_ONLY) != 0) {
+            engine.api.reset();
+            return nullptr;
+        }
+        engine.api->SetPageSegMode(tesseract::PSM_AUTO);
+        engine.api->SetVariable("preserve_interword_spaces", "1");
+        engine.api->SetVariable("debug_file", "/dev/null"); // "Empty page!!" on stderr
+        // OCR is background work: one recognition at a time, one CPU core,
+        // so typing, scrolling and PDF drag stay on the other cores.
+        engine.api->SetVariable("tessedit_parallelize", "0");
+        engine.dataDir = dataDir;
+        engine.lang = lang;
+        engine.dataDigest = dataDigest;
+    }
+    return engine.api.get();
+}
+
+struct CancelContext
+{
+    std::function<bool()> cancelled;
+    bool fired = false;
+
+    bool check()
+    {
+        if (!fired && cancelled && cancelled()) fired = true;
+        return fired;
+    }
+    void watch(tesseract::ETEXT_DESC *monitor)
+    {
+        if (!cancelled) return;
+        monitor->cancel = [](void *context, int) -> bool {
+            return static_cast<CancelContext *>(context)->check();
+        };
+        monitor->cancel_this = this;
+    }
+};
+
 OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
                   std::function<bool()> cancelled)
 {
@@ -437,23 +540,12 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
 
     const QString dataDir = tessdataPath();
     if (dataDir.isEmpty()) return result;
-    QString lang = QStringLiteral("eng");
-    const QByteArray langEnv = qgetenv("MYELIN_OCR_LANG");
-    if (!langEnv.isEmpty()) lang = QString::fromLocal8Bit(langEnv);
+    const QString lang = language();
     const QString dataDigest = trainedDataDigest(dataDir, lang);
     result.recipe = recipeForDigest(lang, dataDigest);
 
-    // Flatten alpha onto white and convert to 8-bit grayscale; Tesseract's
-    // raw-image API expects one byte per pixel.
-    QImage flattened = image;
-    if (flattened.hasAlphaChannel()) {
-        QImage white(flattened.size(), QImage::Format_RGB32);
-        white.fill(Qt::white);
-        QPainter painter(&white);
-        painter.drawImage(0, 0, flattened);
-        painter.end();
-        flattened = white;
-    }
+    // Tesseract's raw-image API expects one byte per pixel.
+    QImage flattened = flattenOnWhite(image);
     if (flattened.format() != QImage::Format_Grayscale8) {
         flattened = flattened.convertToFormat(QImage::Format_Grayscale8);
     }
@@ -476,69 +568,23 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         if (count > 0 && sum / count < 128) flattened.invertPixels();
     }
 
-    // TessBaseAPI instances are not shared across threads. A thread-local
-    // instance avoids paying the init cost for every page; access from
-    // OcrCache is additionally serialized by its recognition mutex.
-    struct Engine
-    {
-        std::unique_ptr<tesseract::TessBaseAPI> api;
-        QString dataDir;
-        QString lang;
-        QString dataDigest;
-    };
-    static thread_local Engine engine;
-    if (!engine.api || engine.dataDir != dataDir || engine.lang != lang
-        || engine.dataDigest != dataDigest) {
-        if (engine.api) {
-            engine.api->End();
-            engine.api.reset();
-        }
-        engine.api.reset(new tesseract::TessBaseAPI());
-        if (engine.api->Init(dataDir.toUtf8().constData(), lang.toUtf8().constData(),
-                             tesseract::OEM_LSTM_ONLY) != 0) {
-            engine.api.reset();
-            return result;
-        }
-        engine.api->SetPageSegMode(tesseract::PSM_AUTO);
-        engine.api->SetVariable("preserve_interword_spaces", "1");
-        // OCR is background work: one recognition at a time, one CPU core,
-        // so typing, scrolling and PDF drag stay on the other cores.
-        engine.api->SetVariable("tessedit_parallelize", "0");
-        engine.dataDir = dataDir;
-        engine.lang = lang;
-        engine.dataDigest = dataDigest;
-    }
-    tesseract::TessBaseAPI *api = engine.api.get();
+    tesseract::TessBaseAPI *api = threadEngine(dataDir, lang, dataDigest);
+    if (!api) return result;
 #ifdef MYELIN_OCR_SINGLE_THREAD
     omp_set_num_threads(1);
 #endif
     api->SetImage(flattened.constBits(), flattened.width(), flattened.height(), 1,
                   flattened.bytesPerLine());
     api->SetSourceResolution(kRenderDpi);
-    struct CancelContext
-    {
-        std::function<bool()> cancelled;
-        bool fired = false;
-    } cancelContext{std::move(cancelled), false};
-    auto cancelCallback = [](void *ctx, int) -> bool {
-        auto *context = static_cast<CancelContext *>(ctx);
-        if (context && context->cancelled && context->cancelled()) {
-            context->fired = true;
-            return true;
-        }
-        return false;
-    };
+    CancelContext cancelContext{std::move(cancelled)};
     tesseract::ETEXT_DESC monitor;
-    if (cancelContext.cancelled) {
-        monitor.cancel = cancelCallback;
-        monitor.cancel_this = &cancelContext;
-    }
-    if (cancelContext.fired || (cancelContext.cancelled && cancelContext.cancelled())) {
+    cancelContext.watch(&monitor);
+    if (cancelContext.check()) {
         result.status = OcrStatus::Cancelled;
         return result;
     }
     const int recognizeResult = api->Recognize(&monitor);
-    if (cancelContext.fired || (cancelContext.cancelled && cancelContext.cancelled())) {
+    if (cancelContext.check()) {
         result.status = OcrStatus::Cancelled;
         return result;
     }
@@ -729,6 +775,80 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
     return result;
 }
 
+OcrPage recognizePicture(const QImage &image, const QSizeF &pageSize, int pageIndex,
+                         std::function<bool()> cancelled)
+{
+    OcrPage result = recognize(image, pageSize, pageIndex, cancelled);
+    if (!result.completed() || !result.text.trimmed().isEmpty()) return result;
+
+    const QString dataDir = tessdataPath();
+    const QString lang = language();
+    tesseract::TessBaseAPI *api = threadEngine(dataDir, lang, trainedDataDigest(dataDir, lang));
+    const QImage rgb = flattenOnWhite(image).convertToFormat(QImage::Format_RGB32);
+    if (!api || rgb.isNull()) return result;
+
+    // Twice the size reads thin lettering best; photos are held to 6 MP per
+    // reading so one picture never keeps the worker for long.
+    const qreal scale = qMin(2.0, std::sqrt(6e6 / (qreal(rgb.width()) * rgb.height())));
+    CancelContext cancelContext{std::move(cancelled)};
+    auto read = [&](bool light, int threshold) {
+        QVector<OcrWord> words;
+        const QImage mask = OcrOverlay::mask(rgb, light, threshold, scale);
+        if (mask.isNull()) return words;
+        api->SetImage(mask.constBits(), mask.width(), mask.height(), 1, int(mask.bytesPerLine()));
+        api->SetSourceResolution(kRenderDpi);
+        tesseract::ETEXT_DESC monitor;
+        cancelContext.watch(&monitor);
+        if (api->Recognize(&monitor) != 0 || cancelContext.check()) return words;
+        std::unique_ptr<tesseract::ResultIterator> it(api->GetIterator());
+        if (!it) return words;
+        it->Begin();
+        if (it->Empty(tesseract::RIL_WORD)) return words;
+        do {
+            int l = 0, t = 0, r = 0, b = 0;
+            if (!it->BoundingBox(tesseract::RIL_WORD, &l, &t, &r, &b)) continue;
+            const std::unique_ptr<char[]> raw(it->GetUTF8Text(tesseract::RIL_WORD));
+            OcrWord word;
+            word.text = raw ? wordTextCleanup(QString::fromUtf8(raw.get())) : QString();
+            if (word.text.isEmpty()) continue;
+            word.confidence = qRound(it->Confidence(tesseract::RIL_WORD));
+            word.box = QRectF(QPointF(l, t) / scale, QPointF(r, b) / scale)
+                           .translated(-OcrOverlay::kMargin, -OcrOverlay::kMargin)
+                           .intersected(QRectF(rgb.rect()));
+            if (!word.box.isEmpty()) words.append(word);
+        } while (it->Next(tesseract::RIL_WORD));
+        return words;
+    };
+    QVector<QVector<OcrWord>> readings[2];
+    api->SetPageSegMode(tesseract::PSM_SPARSE_TEXT);
+    for (const bool light : {true, false}) {
+        for (const int threshold : OcrOverlay::kThresholds) {
+            if (cancelContext.check()) break;
+            readings[light ? 0 : 1].append(read(light, threshold));
+        }
+    }
+    api->SetPageSegMode(tesseract::PSM_AUTO);
+    api->Clear();
+    if (cancelContext.check()) {
+        result.status = OcrStatus::Cancelled;
+        return result;
+    }
+
+    QVector<OcrWord> words = OcrOverlay::choose(readings[0], readings[1]);
+    if (words.isEmpty()) return result;
+    const qreal scaleX = pageSize.width() > 0 ? pageSize.width() / rgb.width() : 1.0;
+    const qreal scaleY = pageSize.height() > 0 ? pageSize.height() / rgb.height() : 1.0;
+    for (OcrWord &word : words) {
+        word.box = QRectF(word.box.x() * scaleX, word.box.y() * scaleY,
+                          word.box.width() * scaleX, word.box.height() * scaleY);
+    }
+    OcrOverlay::compose(words, &result);
+    result.overlay = true;
+    if (result.visuals.isEmpty()) result.visuals.append(QRectF(QPointF(0, 0), pageSize));
+    result.status = OcrStatus::Recognized;
+    return result;
+}
+
 } // namespace Ocr
 
 OcrCache &OcrCache::instance()
@@ -802,7 +922,46 @@ CREATE TABLE IF NOT EXISTS ocr_docs(
         closeLocked();
         return false;
     }
+    migrateLocked();
     return true;
+}
+
+// 0 -> 1: the picture-lettering pass joined the recipe. It changes nothing for
+// pages that have text or belong to a multi-page document, so those keep their
+// recognized page under the new recipe; single pages without text (every image
+// page OCR read nothing in) are read again.
+void OcrCache::migrateLocked() const
+{
+    sqlite3_stmt *stmt = nullptr;
+    int version = 0;
+    if (sqlite3_prepare_v2(m_db, "PRAGMA user_version", -1, &stmt, nullptr) == SQLITE_OK
+        && sqlite3_step(stmt) == SQLITE_ROW) {
+        version = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    if (version >= 1) return;
+    const QString recipe = Ocr::recipe();
+    const QString suffix = Ocr::overlayRecipe();
+    const QByteArray now = recipe.toUtf8();
+    const QByteArray before = recipe.chopped(suffix.size()).toUtf8();
+    bool ok = sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (!ok) return; // busy: the next open migrates
+    for (const char *sql : {
+             "UPDATE ocr_pages SET recipe = ?1 WHERE recipe = ?2 AND NOT ("
+             "(data = '' OR instr(data, '\"words\":[]') > 0) AND page = 0 AND doc_sha IN "
+             "(SELECT doc_sha FROM ocr_pages GROUP BY doc_sha HAVING count(*) = 1))",
+             "UPDATE ocr_docs SET recipe = ?1 WHERE recipe = ?2"}) {
+        stmt = nullptr;
+        ok = ok && sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK;
+        if (ok) {
+            appendUtf8(stmt, 1, now);
+            appendUtf8(stmt, 2, before);
+            ok = sqlite3_step(stmt) == SQLITE_DONE;
+        }
+        sqlite3_finalize(stmt);
+    }
+    ok = ok && sqlite3_exec(m_db, "PRAGMA user_version = 1; COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (!ok) sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
 }
 
 void OcrCache::closeLocked() const
@@ -838,7 +997,9 @@ bool OcrCache::page(const QByteArray &docSha, int pageNumber, OcrPage *out,
                 sqlite3_column_bytes(stmt, 1));
             const QJsonDocument json = QJsonDocument::fromJson(data);
             if (json.isObject()) {
-                OcrPage result = OcrPage::fromJson(json.object());
+                // The cache holds Tesseract's raw page; readers get the
+                // layout-repaired page (cheap, deterministic, no re-OCR).
+                OcrPage result = OcrLayout::refine(OcrPage::fromJson(json.object()));
                 if (result.valid()) {
                     *out = result;
                     found = true;
@@ -870,6 +1031,22 @@ bool OcrCache::checked(const QByteArray &docSha, int pageNumber,
     return found;
 }
 
+int OcrCache::checkedPages(const QByteArray &docSha, const QString &recipe) const
+{
+    if (docSha.size() != 32) return 0;
+    QMutexLocker lock(m_mutex);
+    if (!openLocked()) return 0;
+    sqlite3_stmt *stmt = nullptr;
+    sqlite3_prepare_v2(m_db, "SELECT count(*) FROM ocr_pages WHERE doc_sha = ?1 AND recipe = ?2",
+                       -1, &stmt, nullptr);
+    if (!stmt) return 0;
+    sqlite3_bind_blob(stmt, 1, docSha.constData(), int(docSha.size()), SQLITE_TRANSIENT);
+    appendUtf8(stmt, 2, recipe.toUtf8());
+    const int count = sqlite3_step(stmt) == SQLITE_ROW ? sqlite3_column_int(stmt, 0) : 0;
+    sqlite3_finalize(stmt);
+    return count;
+}
+
 bool OcrCache::hasOcrPages(const QByteArray &docSha, const QString &recipe) const
 {
     if (docSha.size() != 32) return false;
@@ -885,6 +1062,29 @@ bool OcrCache::hasOcrPages(const QByteArray &docSha, const QString &recipe) cons
     const bool found = sqlite3_step(stmt) == SQLITE_ROW;
     sqlite3_finalize(stmt);
     return found;
+}
+
+bool OcrCache::stats(int *docCount, int *pageCount) const
+{
+    if (docCount) *docCount = 0;
+    if (pageCount) *pageCount = 0;
+    QMutexLocker lock(m_mutex);
+    if (!openLocked()) return false;
+    auto queryCount = [this](const char *sql) {
+        sqlite3_stmt *stmt = nullptr;
+        int count = 0;
+        if (sqlite3_prepare_v2(m_db, sql, -1, &stmt, nullptr) == SQLITE_OK && stmt) {
+            if (sqlite3_step(stmt) == SQLITE_ROW) count = sqlite3_column_int(stmt, 0);
+        }
+        sqlite3_finalize(stmt);
+        return count;
+    };
+    // Pages skipped because a native text layer was usable are cached as an
+    // empty row; they are not OCR'd pages and must not inflate the status count
+    // (it used to show "1 docs (4 pages)" for one image + a 3-page text PDF).
+    if (docCount) *docCount = queryCount("SELECT count(*) FROM ocr_docs");
+    if (pageCount) *pageCount = queryCount("SELECT count(*) FROM ocr_pages WHERE length(data) > 0");
+    return true;
 }
 
 bool OcrCache::storeSkipped(const QByteArray &docSha, int pageNumber, const QString &recipe)
@@ -978,7 +1178,7 @@ OcrPage OcrCache::ensurePdfPage(QPdfDocument &document, const QString &path,
         if (error) *error = result.status == OcrStatus::Cancelled
             ? QStringLiteral("OCR was cancelled.") : QStringLiteral("OCR failed.");
     }
-    return result;
+    return OcrLayout::refine(result);
 }
 
 OcrPage OcrCache::ensureImagePage(const QString &path, const QByteArray &docSha, QString *error)
@@ -998,7 +1198,7 @@ OcrPage OcrCache::ensureImagePage(const QString &path, const QByteArray &docSha,
         if (error) *error = loadError.isEmpty() ? QStringLiteral("Could not read image.") : loadError;
         return {};
     }
-    OcrPage result = Ocr::recognize(image, QSizeF(image.width(), image.height()), 0);
+    OcrPage result = Ocr::recognizePicture(image, QSizeF(image.width(), image.height()), 0);
     if (result.status == OcrStatus::Recognized) {
         QString storeError;
         if (!storePage(docSha, result, &storeError)) {
@@ -1010,7 +1210,7 @@ OcrPage OcrCache::ensureImagePage(const QString &path, const QByteArray &docSha,
         if (error) *error = result.status == OcrStatus::Cancelled
             ? QStringLiteral("OCR was cancelled.") : QStringLiteral("OCR failed.");
     }
-    return result;
+    return OcrLayout::refine(result);
 }
 
 bool OcrCache::pruneDocumentsExcept(const QSet<QByteArray> &keep, int *removed)
@@ -1040,9 +1240,12 @@ bool OcrCache::pruneDocumentsExcept(const QSet<QByteArray> &keep, int *removed)
     const int before = sqlite3_total_changes(m_db);
     bool ok = sqlite3_exec(m_db,
         "DELETE FROM ocr_pages WHERE doc_sha NOT IN (SELECT sha FROM keep_ocr_docs);"
-        "DELETE FROM ocr_docs WHERE doc_sha NOT IN (SELECT sha FROM keep_ocr_docs);"
-        "COMMIT; DELETE FROM keep_ocr_docs;", nullptr, nullptr, nullptr) == SQLITE_OK;
+        "DELETE FROM ocr_docs WHERE doc_sha NOT IN (SELECT sha FROM keep_ocr_docs);",
+        nullptr, nullptr, nullptr) == SQLITE_OK;
+    const int orphans = sqlite3_total_changes(m_db) - before; // not the temp rows below
+    ok = ok && sqlite3_exec(m_db, "COMMIT; DELETE FROM keep_ocr_docs;",
+                            nullptr, nullptr, nullptr) == SQLITE_OK;
     if (!ok) sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
-    if (ok && removed) *removed = sqlite3_total_changes(m_db) - before;
+    if (ok && removed) *removed = orphans;
     return ok;
 }

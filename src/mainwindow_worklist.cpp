@@ -108,7 +108,8 @@ QString workKindTag(const QString &kind, const QString &path = {})
     if (suffix == QLatin1String("pdf")) return QStringLiteral("PDF");
     if (suffix == QLatin1String("epub")) return QStringLiteral("EPUB");
     if (suffix == QLatin1String("html") || suffix == QLatin1String("htm")) return QStringLiteral("HTML");
-    if (suffix == QLatin1String("txt") || suffix == QLatin1String("md")) return QStringLiteral("TXT");
+    if (suffix == QLatin1String("md") || suffix == QLatin1String("markdown")) return QStringLiteral("MD");
+    if (suffix == QLatin1String("txt")) return QStringLiteral("TXT");
     return suffix.isEmpty() ? QStringLiteral("FILE") : suffix.left(4).toUpper();
 }
 
@@ -214,6 +215,143 @@ void MainWindow::ensureFilterCache()
     }
 }
 
+void MainWindow::updateHomeSidebarLayout(int width)
+{
+    if (!m_homeSidebar) return;
+    const bool wide = width >= 900;
+    if (wide != m_homeSidebar->isVisible()) {
+        m_homeSidebar->setVisible(wide);
+        // Without the sidebar the panel keeps an 8 px frame gap on the left.
+        m_homeScreen->layout()->setContentsMargins(wide ? 0 : 8, 0, 8, 8);
+    }
+    if (m_compactWorksButton) m_compactWorksButton->setVisible(!wide);
+    // The footer counts need the whole pane; hide the secondary OCR/index
+    // text on narrow widths instead of clipping "works" under it.
+    if (m_homeStatsRight) m_homeStatsRight->setVisible(wide);
+}
+
+void MainWindow::showCompactWorksMenu()
+{
+    if (!m_compactWorksButton) return;
+    QMenu menu(this);
+    QAction *newWork = menu.addAction(tr("New work…"));
+    newWork->setShortcut(QKeySequence(QStringLiteral("Ctrl+N")));
+    connect(newWork, &QAction::triggered, this, &MainWindow::openNewWork);
+    menu.addAction(tr("Import media…"), this, &MainWindow::importMedia);
+    menu.addSeparator();
+    if (m_workFilter) {
+        QMenu *show = menu.addMenu(tr("Show"));
+        for (int i = 0; i < m_workFilter->count(); ++i) {
+            QAction *choice = show->addAction(m_workFilter->itemText(i));
+            choice->setCheckable(true);
+            choice->setChecked(i == m_workFilter->currentIndex());
+            connect(choice, &QAction::triggered, this, [this, i] { m_workFilter->setCurrentIndex(i); });
+        }
+        menu.addSeparator();
+    }
+    if (m_list) {
+        for (int row = 0; row < m_list->count(); ++row) {
+            const QListWidgetItem *item = m_list->item(row);
+            if (!item) continue;
+            const QString id = item->data(Qt::UserRole).toString();
+            const QString kind = item->data(WorkList::KindRole).toString();
+            const QString label = kind.isEmpty() ? item->text()
+                : QStringLiteral("%1  ·  %2").arg(kind, item->text());
+            QAction *open = menu.addAction(label);
+            open->setToolTip(item->toolTip());
+            connect(open, &QAction::triggered, this, [this, id] {
+                openWork(id);
+                showNoteScreen();
+            });
+        }
+        if (m_list->count() == 0) {
+            QAction *empty = menu.addAction(tr("No works yet"));
+            empty->setEnabled(false);
+        }
+    }
+    menu.exec(m_compactWorksButton->mapToGlobal(QPoint(0, m_compactWorksButton->height())));
+}
+
+void MainWindow::showMediaContextMenu(const QString &id, const QPoint &globalPos)
+{
+    QMenu menu(this);
+    if (id.startsWith(QStringLiteral("workspace:"))) {
+        const QString path = id.mid(10);
+        const QFileInfo info(path);
+        for (const SourceDocument &document : m_documents->documents()) {
+            if (document.path != path) continue;
+            QAction *remove = menu.addAction(tr("Delete imported copy…"));
+            QAction *picked = menu.exec(globalPos);
+            if (picked != remove) return;
+            const auto answer = QMessageBox::question(
+                this, tr("Delete imported copy"),
+                tr("Delete the imported copy “%1”?\nThe original file and any Work using it are untouched.")
+                    .arg(info.fileName()),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer != QMessageBox::Yes) return;
+            const QString documentId = document.id;
+            if (m_currentDocumentId == documentId) m_currentDocumentId.clear();
+            if (m_documents->remove(documentId)) {
+                m_index->removeNote(documentId);
+                if (m_paragraphs) m_paragraphs->removeNote(documentId);
+                pruneOrphanedContent();
+                rebuildRecent();
+            } else {
+                QMessageBox::warning(this, tr("Delete imported copy"),
+                                     tr("The imported copy could not be deleted."));
+            }
+            return;
+        }
+        // A copy owned by a Note or Canvas is removed from that Work, never
+        // deleted behind its back from the Workspace list.
+        for (const Note &note : m_store->notes()) {
+            if (note.documents.contains(path)) {
+                menu.addAction(tr("Open note “%1”").arg(note.displayTitle()), this,
+                               [this, workId = note.id] { openWork(workId); showNoteScreen(); });
+            }
+        }
+        for (const CanvasWork &canvas : m_canvases->canvases()) {
+            bool uses = false;
+            for (const CanvasObject &object : canvas.objects) {
+                if (object.kind == QLatin1String("source") && object.sourcePath == path) {
+                    uses = true;
+                    break;
+                }
+            }
+            if (uses) {
+                menu.addAction(tr("Open canvas “%1”").arg(canvas.displayTitle()), this,
+                               [this, workId = canvas.id] {
+                                   openWork(workId);
+                                   showNoteScreen();
+                               });
+            }
+        }
+        if (!menu.isEmpty()) {
+            QAction *hint = menu.addAction(tr("This copy belongs to a Work; remove it there"));
+            hint->setEnabled(false);
+        }
+    } else if (id.startsWith(QStringLiteral("media:"))) {
+        const QByteArray sha = QByteArray::fromHex(id.mid(6).toLatin1());
+        for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
+            if (entry.sha != sha) continue;
+            for (int i = 0; i < entry.workIds.size(); ++i) {
+                const QString title = entry.workTitles.value(i, tr("Work"));
+                menu.addAction(tr("Open %1").arg(title), this,
+                               [this, workId = entry.workIds.at(i)] {
+                                   openWork(workId);
+                                   showNoteScreen();
+                               });
+            }
+            break;
+        }
+        menu.addSeparator();
+        menu.addAction(tr("Show individual copies in Workspace"), this, [this] {
+            if (m_homeScope) m_homeScope->setCurrent(1);
+        });
+    }
+    if (!menu.isEmpty()) menu.exec(globalPos);
+}
+
 QString MainWindow::populateWorkList(bool selectCurrent)
 {
     const QString preferredId = !m_currentCanvasId.isEmpty() ? m_currentCanvasId
@@ -229,22 +367,15 @@ QString MainWindow::populateWorkList(bool selectCurrent)
         QString path;
     };
     QVector<Entry> entries;
-    entries.reserve(m_store->notes().size() + m_documents->documents().size()
-                    + m_canvases->canvases().size());
+    entries.reserve(m_store->notes().size() + m_canvases->canvases().size());
     // The sidebar list is independent of Home's search and media tabs; only
-    // its own work-kind dropdown filters it.
+    // its own work-kind dropdown filters it. Simple imported media files are not
+    // works until associated with a Note or Canvas.
     const int workFilter = m_workFilter ? m_workFilter->currentData().toInt() : 0;
     for (const Note &note : m_store->notes()) {
         if (!workMatchesFilter(workFilter, QStringLiteral("note"))) continue;
         entries.append({note.id, note.displayTitle(), note.body.left(kPreviewLength),
                         QStringLiteral("note"), note.modified, {}});
-    }
-    for (const SourceDocument &document : m_documents->documents()) {
-        if (!workMatchesFilter(workFilter, QStringLiteral("document"), document.path)) continue;
-        const QString name = QFileInfo(document.path).fileName();
-        entries.append({document.id, document.displayTitle(),
-                        tr("Document · %1").arg(name), QStringLiteral("document"),
-                        document.modified, document.path});
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
         if (!workMatchesFilter(workFilter, QStringLiteral("canvas"))) continue;
@@ -345,11 +476,15 @@ void MainWindow::onSelectionChanged()
 
 void MainWindow::switchToNote(const QString &id)
 {
-    if (id != m_currentId || !m_currentDocumentId.isEmpty() || !m_currentCanvasId.isEmpty()) {
+    if (id != m_currentId || !m_currentDocumentId.isEmpty() || !m_currentCanvasId.isEmpty()
+        || !m_currentWorkspacePath.isEmpty()) {
+        pushNavCurrent();
         flushPendingSave();
         saveSourcePaneWidth(); // the work being left keeps its own width
         m_currentDocumentId.clear();
         m_currentCanvasId.clear();
+        m_currentWorkspacePath.clear();
+        m_sources->setWorkspaceViewing(false);
         m_canvasDirty = false;
         m_currentId = id;
         loadSourcePaneWidth();
@@ -438,43 +573,56 @@ void MainWindow::loadNoteIntoEditor(const QString &id)
 
 void MainWindow::rebuildRecent()
 {
-    // Home's main table is the workspace media library: every copied source
+    // Home's main table follows the scope selector: Works lists the works
+    // themselves (notes and canvases); Workspace lists every copied media item
     // (standalone documents, note attachments and canvas source copies),
-    // grouped by content identity, filtered by the segmented media tabs and
-    // the search query. The sidebar Work list stays independent.
+    // filtered by the segmented media tabs. The sidebar Work list stays
+    // independent.
     const QString filter = m_search->text().trimmed();
+    const QStringList filterTerms = filter.split(QRegularExpression(QStringLiteral("\\s+")),
+                                                 Qt::SkipEmptyParts);
+    auto containsAllTerms = [&filterTerms](const QString &haystack) {
+        if (filterTerms.isEmpty()) return true;
+        for (const QString &term : filterTerms) {
+            if (!haystack.contains(term, Qt::CaseInsensitive)) return false;
+        }
+        return true;
+    };
     const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
     const bool workspaceMode = m_homeScope && m_homeScope->current() == 1;
     QVector<NotesTable::Row> rows;
     if (!workspaceMode) {
-        rows.reserve(m_libraryEntries.size());
-        for (const SourceLibrary::Entry &entry : m_libraryEntries) {
-            if (mediaTab != 0 && mediaCategoryForSuffix(entry.suffix) != mediaTab) continue;
-            const QStringList usedBy = entry.workTitles;
-            if (!filter.isEmpty()) {
-                bool matches = entry.name.contains(filter, Qt::CaseInsensitive)
-                    || entry.paths.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive)
-                    || entry.workTitles.join(QLatin1Char('\n')).contains(filter, Qt::CaseInsensitive);
-                if (!matches) continue;
+        // Works scope: the actual works (notes and canvases), never media files.
+        rows.reserve(m_store->notes().size() + m_canvases->canvases().size());
+        for (const Note &note : m_store->notes()) {
+            const QString preview = note.body.simplified();
+            if (!filter.isEmpty()
+                && !containsAllTerms(note.displayTitle() + QLatin1Char('\n') + note.body)
+                && !m_homeMatchedWorkSnippets.contains(note.id)) {
+                continue;
             }
-            QStringList shown;
-            for (int i = 0; i < usedBy.size() && i < 3; ++i) shown.append(usedBy.at(i));
-            QString preview = shown.isEmpty() ? tr("Copied workspace media")
-                                              : tr("Used by %1").arg(shown.join(QStringLiteral(" · ")));
-            if (usedBy.size() > shown.size()) {
-                preview += tr(" · +%1 more").arg(usedBy.size() - shown.size());
+            QString shown = preview.isEmpty() ? tr("Empty note") : preview;
+            if (shown.size() > 240) shown.truncate(240);
+            rows.append({note.id, note.displayTitle(), shown, int(note.documents.size()),
+                         note.modified, false, false, workKindTag(QStringLiteral("note")), QString()});
+        }
+        for (const CanvasWork &canvas : m_canvases->canvases()) {
+            const QString objects = canvas.objects.size() == 1
+                ? tr("1 object") : tr("%1 objects").arg(canvas.objects.size());
+            const QString views = canvas.views.size() == 1
+                ? tr("1 view") : tr("%1 views").arg(canvas.views.size());
+            const QString summary = objects + QStringLiteral(" · ") + views;
+            if (!filter.isEmpty()
+                && !containsAllTerms(canvas.displayTitle() + QLatin1Char('\n') + summary)
+                && !m_homeMatchedWorkSnippets.contains(canvas.id)) {
+                continue;
             }
-            const QString primaryPath = entry.paths.value(0);
-            const QString tag = workKindTag(QStringLiteral("document"), primaryPath);
-            const QString thumbnail = mediaCategoryForSuffix(entry.suffix) == 2
-                ? primaryPath : QString();
-            rows.append({QStringLiteral("media:")
-                             + QString::fromLatin1(entry.sha.toHex()),
-                         entry.name,
-                         preview,
-                         int(entry.workIds.size()),
-                         entry.modified.isValid() ? entry.modified : QDateTime::currentDateTime(),
-                         false, false, tag, thumbnail});
+            int sources = 0;
+            for (const CanvasObject &object : canvas.objects) {
+                if (object.kind == QLatin1String("source")) ++sources;
+            }
+            rows.append({canvas.id, canvas.displayTitle(), summary, sources, canvas.modified,
+                         false, true, workKindTag(QStringLiteral("canvas")), QString()});
         }
     } else {
         // Workspace view: every private copy is an individual item; no work
@@ -485,14 +633,15 @@ void MainWindow::rebuildRecent()
                 const QString suffix = info.suffix().toLower();
                 const int category = mediaCategoryForSuffix(suffix);
                 if (mediaTab != 0 && category != mediaTab) continue;
+                const QString matchedSnippet = m_homeMatchedPathSnippets.value(path);
                 if (!filter.isEmpty()
-                    && !info.fileName().contains(filter, Qt::CaseInsensitive)
-                    && !path.contains(filter, Qt::CaseInsensitive)) {
+                    && !containsAllTerms(info.fileName() + QLatin1Char('\n') + path)
+                    && matchedSnippet.isEmpty()) {
                     continue;
                 }
                 rows.append({QStringLiteral("workspace:") + path,
                              info.fileName(),
-                             QString(),
+                             matchedSnippet,
                              0,
                              info.lastModified().isValid() ? info.lastModified()
                                                            : entry.modified,
@@ -506,9 +655,69 @@ void MainWindow::rebuildRecent()
         if (a.modified != b.modified) return a.modified > b.modified;
         return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
     });
+
+    QString emptyText;
+    if (!workspaceMode) {
+        emptyText = filter.isEmpty()
+            ? tr("No works yet.\nCreate a note or canvas with New work.")
+            : tr("No works match this search.");
+    } else if (!filter.isEmpty() && rows.isEmpty()) {
+        emptyText = tr("No Workspace items match this search.");
+    }
+    if (m_homeTabs) m_homeTabs->setVisible(workspaceMode);
+    m_notesTable->setEmptyText(emptyText);
+    m_notesTable->setCountColumn(workspaceMode ? QString() : tr("Sources"), !workspaceMode);
+    m_notesTable->setViewMode(workspaceMode && mediaTab == 2 ? NotesTable::ViewMode::Grid
+                                                             : NotesTable::ViewMode::Table);
     m_notesTable->setRows(rows);
     m_notesTable->setCurrentId(QString());
     refreshSourceLibrary();
+    updateHomeStatsBar();
+}
+
+void MainWindow::updateHomeStatsBar()
+{
+    if (!m_homeStatsLeft || !m_homeStatsRight) return;
+    int totalCopies = 0;
+    int images = 0;
+    int pdfs = 0;
+    int docs = 0;
+    for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
+        totalCopies += int(entry.paths.size());
+        const int category = mediaCategoryForSuffix(entry.suffix);
+        if (category == 2) images += int(entry.paths.size());
+        else if (category == 3) pdfs += int(entry.paths.size());
+        else if (category == 1) docs += int(entry.paths.size());
+    }
+    const int worksCount = int(m_store->notes().size() + m_canvases->canvases().size());
+    const int shownCount = m_notesTable ? m_notesTable->rowCount() : 0;
+    m_homeStatsLeft->setText(
+        tr("%1 shown  ·  %2 workspace files (%3 img · %4 pdf · %5 doc)  ·  %6 works")
+            .arg(shownCount)
+            .arg(totalCopies)
+            .arg(images)
+            .arg(pdfs)
+            .arg(docs)
+            .arg(worksCount));
+
+    QString ocrText;
+    if (!m_ocr) {
+        ocrText = tr("OCR off");
+    } else if (m_ocrActive && !m_ocrPendingPaths.isEmpty()) {
+        const int total = m_ocrCompleted + int(m_ocrPendingPaths.size());
+        ocrText = tr("OCR running %1/%2 (%3 left)")
+                      .arg(m_ocrCompleted)
+                      .arg(total)
+                      .arg(m_ocrPendingPaths.size());
+    } else if (m_ocrDocs < 0) {
+        ocrText = tr("OCR ready");
+    } else {
+        ocrText = tr("OCR done · %1 files (%2 pages)").arg(m_ocrDocs).arg(m_ocrPages);
+    }
+    const QString indexText = !m_ftsPendingPaths.isEmpty()
+        ? tr("Indexing %1").arg(m_ftsPendingPaths.size())
+        : tr("Index ready");
+    m_homeStatsRight->setText(QStringLiteral("%1  ·  %2").arg(ocrText, indexText));
 }
 
 void MainWindow::loadPendingSources()
@@ -562,7 +771,7 @@ void MainWindow::importMedia()
         this, tr("Import media"), QString(),
         tr("Media (*.pdf *.epub *.html *.htm *.txt *.md *.markdown *.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;All files (*)"));
     if (paths.isEmpty()) return;
-    QString firstId;
+    QString firstPath;
     QStringList failures;
     for (const QString &path : paths) {
         QString error;
@@ -572,9 +781,9 @@ void MainWindow::importMedia()
                                               error.isEmpty() ? tr("could not import") : error));
             continue;
         }
-        if (firstId.isEmpty()) firstId = document.id;
-        // Newly imported media joins the same search/OCR indexes as documents
-        // opened through New work → Open document.
+        if (firstPath.isEmpty()) firstPath = document.path;
+        // Newly imported media joins the same search/OCR indexes and opens as
+        // workspace media without creating a work until edited.
         m_index->indexSource(document.id, document.path);
         if (m_paragraphs) m_paragraphs->indexSource(document.id, document.path);
         requestOcrForPath(document.path);
@@ -582,12 +791,12 @@ void MainWindow::importMedia()
     if (!failures.isEmpty()) {
         QMessageBox::warning(this, tr("Import media"), failures.join(QLatin1Char('\n')));
     }
-    if (firstId.isEmpty()) return;
+    if (firstPath.isEmpty()) return;
     m_filterCacheValid = false;
     populateWorkList(true);
     refreshSourceLibrary();
     rebuildRecent();
-    openDocument(firstId);
+    openWorkspaceItem(firstPath);
     showNoteScreen();
     m_sources->setFocus();
 }
@@ -653,6 +862,7 @@ void MainWindow::openDocument(const QString &id, bool deferSources)
         return;
     }
 
+    pushNavCurrent();
     flushPendingSave();
     saveSourcePaneWidth(); // the work being left keeps its own width
     ++m_sourceLoadSerial;
@@ -663,6 +873,8 @@ void MainWindow::openDocument(const QString &id, bool deferSources)
     m_currentId.clear();
     m_currentDocumentId = id;
     m_currentCanvasId.clear();
+    m_currentWorkspacePath.clear();
+    m_sources->setWorkspaceViewing(false);
     m_canvasDirty = false;
     m_canvasSaveTimer->stop();
     loadSourcePaneWidth();
@@ -702,6 +914,134 @@ void MainWindow::openDocument(const QString &id, bool deferSources)
     m_previousSource = -1;
     updateEditorState();
     selectWorkInList(id);
+}
+
+void MainWindow::openWorkspaceItem(const QString &path)
+{
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        return;
+    }
+    if (path == m_currentWorkspacePath && m_currentId.isEmpty()
+        && m_currentDocumentId.isEmpty() && m_currentCanvasId.isEmpty()) {
+        if (!m_sources->documents().contains(path)) {
+            m_sources->setWorkspaceViewing(true);
+            m_sources->loadNoteDocuments({path}, false);
+            m_currentSource = m_sources->currentIndex();
+        }
+        selectWorkInList(QString());
+        return;
+    }
+
+    pushNavCurrent();
+    flushPendingSave();
+    saveSourcePaneWidth();
+    ++m_sourceLoadSerial;
+    m_sourcesPending = false;
+    m_pendingSourceNote.clear();
+
+    m_loading = true;
+    m_currentId.clear();
+    m_currentDocumentId.clear();
+    m_currentCanvasId.clear();
+    m_currentWorkspacePath = path;
+    m_canvasDirty = false;
+    if (m_canvasSaveTimer) m_canvasSaveTimer->stop();
+    loadSourcePaneWidth();
+    if (m_editorPane) m_editorPane->hide();
+    m_title->clear();
+    m_body->setMarkdownSource(QString());
+    m_lastCursorAnchor.clear();
+
+    m_sources->setKnownAnchors({});
+    m_sources->setReferencedAnchors({});
+    const QFileInfo info(path);
+    QHash<QString, QString> titles;
+    titles.insert(path, info.completeBaseName().isEmpty() ? info.fileName() : info.completeBaseName());
+    m_sources->setSourceTitles(titles);
+    QHash<QString, QString> labels;
+    labels.insert(path, tr("Workspace"));
+    m_sources->setSourceLabels(labels);
+    m_referenceBody.clear();
+    m_anchorRefCounts.clear();
+    m_anchorCountsValid = false;
+    m_currentSource = -1;
+    m_loading = false;
+    m_sources->setWorkspaceViewing(true);
+    m_sources->loadNoteDocuments({path}, false);
+    m_currentSource = m_sources->currentIndex();
+    m_previousSource = -1;
+    updateEditorState();
+    selectWorkInList(QString());
+}
+
+bool MainWindow::promoteWorkspaceItemToWork(bool explicitAction)
+{
+    if (m_currentWorkspacePath.isEmpty()) return false;
+    const QString sourcePath = m_currentWorkspacePath;
+    const QFileInfo info(sourcePath);
+
+    Note note;
+    QString imported;
+    if (info.isFile()) {
+        note = m_store->createNote();
+        imported = m_store->importSource(note.id, sourcePath);
+        if (imported.isEmpty()) m_store->remove(note.id);
+    }
+    if (imported.isEmpty()) {
+        // The item stays open as workspace media, so the next edit retries.
+        if (explicitAction || m_promotionWarnedPath != sourcePath) {
+            m_promotionWarnedPath = sourcePath;
+            // Not exec(): this can run inside the source view's mouse handling.
+            auto *box = new QMessageBox(
+                QMessageBox::Warning, tr("Create work"),
+                tr("Could not copy “%1” into a new note, so no note was created.").arg(info.fileName()),
+                QMessageBox::Ok, this);
+            box->setObjectName(QStringLiteral("PromotionFailed"));
+            box->setAttribute(Qt::WA_DeleteOnClose);
+            box->open();
+        }
+        return false;
+    }
+    m_promotionWarnedPath.clear();
+    m_currentWorkspacePath.clear();
+    m_currentId = note.id;
+
+    note.title = info.completeBaseName().isEmpty() ? info.fileName() : info.completeBaseName();
+    note.documents.append(imported);
+    QString firstPage;
+    if (imported.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
+        QPdfDocument doc;
+        if (doc.load(imported) == QPdfDocument::Error::None && doc.pageCount() > 0) {
+            firstPage = doc.getAllText(0).text();
+        }
+    }
+    note.sourceInfo.insert(imported, SourceInfo::detect(info.fileName(), firstPage));
+    m_store->save(note);
+
+    m_index->indexNote(note.id, note.title, note.body);
+    m_sources->rebindCurrentPath(imported, true);
+    pushSourceLabels(note);
+    m_index->indexSource(note.id, imported);
+    if (m_paragraphs) m_paragraphs->indexSource(note.id, imported);
+    requestOcrForPath(imported);
+
+    m_loading = true;
+    m_title->setText(note.title);
+    m_title->setCursorPosition(0);
+    m_body->setMarkdownSource(note.body);
+    m_referenceBody = note.body;
+    m_anchorRefCounts.clear();
+    m_anchorCountsValid = false;
+    m_status->setText(tr("Created work from workspace media"));
+    m_loading = false;
+
+    if (m_editorPane) m_editorPane->show();
+    loadSourcePaneWidth();
+    updateEditorState();
+    selectWorkInList(note.id);
+    initializeNoteHistory(note);
+    refreshSourceLibrary();
+    return true;
 }
 
 void MainWindow::deleteCurrentNote()
@@ -825,8 +1165,8 @@ void MainWindow::indexCanvasWork(const CanvasWork &canvas)
     }
     m_index->indexNote(canvas.id, canvas.displayTitle(), parts.join(QLatin1Char('\n')));
     for (const QString &path : std::as_const(sourcePaths)) {
-        m_index->indexSource(canvas.id, path, true);
-        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path, true);
+        m_index->indexSource(canvas.id, path);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path);
         requestOcrForPath(path);
     }
 }
@@ -836,24 +1176,25 @@ void MainWindow::requestOcrForPath(const QString &path)
     if (!m_ocr || path.isEmpty()) return;
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix != QLatin1String("pdf") && !Ocr::isImagePath(path)) return;
+    m_ocrPendingPaths.insert(path);
     m_ocr->request(path);
 }
 
-void MainWindow::reindexPathOwners(const QString &path)
+void MainWindow::reindexPathOwners(const QString &path, bool textChanged)
 {
     if (path.isEmpty()) return;
     bool indexed = false;
     for (const Note &note : m_store->notes()) {
         if (!note.documents.contains(path)) continue;
         indexed = true;
-        m_index->indexSource(note.id, path, true);
-        if (m_paragraphs) m_paragraphs->indexSource(note.id, path, true);
+        m_index->indexSource(note.id, path, textChanged);
+        if (m_paragraphs) m_paragraphs->indexSource(note.id, path, textChanged);
     }
     for (const SourceDocument &document : m_documents->documents()) {
         if (document.path != path) continue;
         indexed = true;
-        m_index->indexSource(document.id, path, true);
-        if (m_paragraphs) m_paragraphs->indexSource(document.id, path, true);
+        m_index->indexSource(document.id, path, textChanged);
+        if (m_paragraphs) m_paragraphs->indexSource(document.id, path, textChanged);
     }
     for (const CanvasWork &canvas : m_canvases->canvases()) {
         bool uses = false;
@@ -865,9 +1206,10 @@ void MainWindow::reindexPathOwners(const QString &path)
         }
         if (!uses) continue;
         indexed = true;
-        m_index->indexSource(canvas.id, path, true);
-        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path, true);
+        m_index->indexSource(canvas.id, path, textChanged);
+        if (m_paragraphs) m_paragraphs->indexSource(canvas.id, path, textChanged);
     }
+    if (!textChanged) return;
     if (m_sources) m_sources->refreshOcrSource(path);
     if (indexed && m_screens && m_screens->currentWidget() == m_homeScreen) {
         rebuildRecent();
@@ -884,11 +1226,17 @@ void MainWindow::clearHomeSearch()
     m_homeSearchQuery.clear();
     m_homeFtsItems.clear();
     m_homeSemItems.clear();
+    m_homeMatchedPathSnippets.clear();
+    m_homeMatchedWorkSnippets.clear();
     m_homeSemanticStatus.clear();
     if (m_homeSearchResults) m_homeSearchResults->setSearchItems({});
+    if (m_homeSearchDivider) m_homeSearchDivider->hide();
     if (m_homeSearchStatus) {
         m_homeSearchStatus->clear();
         m_homeSearchStatus->hide();
+    }
+    if (m_screens && m_screens->currentWidget() == m_homeScreen) {
+        rebuildRecent();
     }
 }
 
@@ -913,12 +1261,13 @@ void MainWindow::runHomeSearch()
         m_homeSearchResults->clear();
         m_homeSearchResults->hide();
     }
+    if (m_homeSearchDivider) m_homeSearchDivider->show();
     if (m_homeSearchStatus) {
         m_homeSearchStatus->setText(tr("Searching all media…"));
         m_homeSearchStatus->show();
     }
     m_homeFtsPending = m_index->searchAsync(
-        query, 24, this,
+        query, 48, this,
         [this, query](quint64 generation, const QVector<SearchIndex::Hit> &hits) {
             if (generation != m_homeFtsPending || !m_search
                 || m_search->text().trimmed() != query) return;
@@ -961,7 +1310,7 @@ void MainWindow::runHomeSearch()
                     || m_search->text().trimmed() != query) return;
                 m_homeSemPending = 0;
                 m_homeSemReady = true;
-                m_homeSemanticStatus = error.isEmpty() ? QString() : tr("meaning search unavailable");
+                m_homeSemanticStatus = error.isEmpty() ? QString() : tr("semantic results unavailable");
                 for (const ParagraphHit &hit : hits) {
                     HomeSearch::Item item;
                     item.workId = hit.noteId;
@@ -991,10 +1340,23 @@ void MainWindow::runHomeSearch()
 void MainWindow::rebuildHomeSearchList()
 {
     if (!m_homeSearchResults) return;
+    const bool workspaceMode = m_homeScope && m_homeScope->current() == 1;
+    const int mediaTab = m_homeTabs ? m_homeTabs->current() : 0;
+    // Search is global in Works scope and Workspace > All. In a Workspace
+    // media-type tab, keep only hits of that type (never text hits under
+    // Images); notes and canvases are not media copies, so hide those hits.
+    auto visible = [&](const HomeSearch::Item &item) {
+        if (!workspaceMode || mediaTab == 0) return true;
+        if (item.path.isEmpty()) return false;
+        return mediaCategoryForSuffix(QFileInfo(item.path).suffix()) == mediaTab;
+    };
     QVector<HomeSearch::Item> items;
     items.reserve(m_homeFtsItems.size() + m_homeSemItems.size());
-    for (const HomeSearch::Item &item : std::as_const(m_homeFtsItems)) items.append(item);
+    for (const HomeSearch::Item &item : std::as_const(m_homeFtsItems)) {
+        if (visible(item)) items.append(item);
+    }
     for (const HomeSearch::Item &item : std::as_const(m_homeSemItems)) {
+        if (!visible(item)) continue;
         // Do not repeat the exact same page already shown from FTS when the
         // semantic pass surfaces the same passage.
         bool duplicate = false;
@@ -1008,6 +1370,22 @@ void MainWindow::rebuildHomeSearchList()
         if (!duplicate && items.size() < 20) items.append(item);
     }
     m_homeSearchResults->setSearchItems(items);
+    m_homeMatchedPathSnippets.clear();
+    m_homeMatchedWorkSnippets.clear();
+    for (const HomeSearch::Item &item : std::as_const(items)) {
+        QString clean = item.snippet.simplified();
+        clean.remove(QChar(2));
+        clean.remove(QChar(3));
+        if (!item.path.isEmpty() && !m_homeMatchedPathSnippets.contains(item.path)) {
+            m_homeMatchedPathSnippets.insert(item.path, clean);
+        }
+        if (!item.workId.isEmpty() && !m_homeMatchedWorkSnippets.contains(item.workId)) {
+            m_homeMatchedWorkSnippets.insert(item.workId, clean);
+        }
+    }
+    if (m_screens && m_screens->currentWidget() == m_homeScreen) {
+        rebuildRecent();
+    }
     if (!m_homeSearchStatus) return;
     const bool pending = m_homeFtsPending != 0 || m_homeSemPending != 0;
     if (items.isEmpty()) {
@@ -1019,15 +1397,16 @@ void MainWindow::rebuildHomeSearchList()
             m_homeSearchStatus->show();
         }
     } else {
-        QString text = tr("Media matches · %1").arg(items.size());
+        QString text = tr("Matches · %1").arg(items.size());
         if (pending) text += tr(" · searching meaning…");
         else if (!m_homeSemanticStatus.isEmpty()) text += QStringLiteral(" · ") + m_homeSemanticStatus;
         m_homeSearchStatus->setText(text);
         m_homeSearchStatus->show();
     }
-    if (m_homeSearchResults->isVisible()) {
-        const int height = qBound(150, items.size() * 64 + 8, 250);
-        m_homeSearchResults->setMinimumHeight(qMin(height, 150));
+    // Not isVisible(): results can also arrive while an opened item is shown.
+    if (!m_homeSearchResults->isHidden()) {
+        const int height = qBound(72, int(items.size()) * 68 + 8, 220);
+        m_homeSearchResults->setMinimumHeight(height);
         m_homeSearchResults->setMaximumHeight(height);
     }
 }
@@ -1044,15 +1423,7 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
     const bool ocrDerived = entry->data(HomeSearch::DerivedRole).toBool();
     const QString query = entry->data(HomeSearch::QueryRole).toString();
     if (workId.isEmpty()) return;
-    if (m_search) {
-        const QSignalBlocker blocker(m_search);
-        m_search->clear();
-    }
-    clearHomeSearch();
-    if (m_filterTimer) m_filterTimer->stop();
-    m_filterCacheValid = false;
-    populateWorkList(true);
-
+    // The search stays, so going back to Home shows the same results.
     if (m_canvases->canvas(workId)) {
         switchToCanvas(workId);
         showNoteScreen();
@@ -1068,7 +1439,11 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
     }
     const bool isDocument = m_documents->document(workId) != nullptr;
     if (isDocument) {
-        openDocument(workId, false);
+        QString docPath = path;
+        if (docPath.isEmpty()) {
+            if (const SourceDocument *doc = m_documents->document(workId)) docPath = doc->path;
+        }
+        openWorkspaceItem(docPath);
     } else if (m_store->note(workId)) {
         switchToNote(workId);
         loadPendingSources();

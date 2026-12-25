@@ -149,6 +149,78 @@ int main(int argc, char **argv)
               "future schema version is rejected");
     }
 
+    // 1a. The first canvases recorded no source hashes. Loading binds them to
+    // the private copy once; history from that time restores; a snapshot that
+    // can't be read never blanks the canvas.
+    {
+        const QString id = QStringLiteral("5b7b1a52-0c5e-4f0f-9a55-0d6a3c0f7e11");
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+            + QStringLiteral("/canvases");
+        const QString source = dir + QLatin1Char('/') + id + QStringLiteral("/sources/photo.png");
+        check(QDir().mkpath(QFileInfo(source).absolutePath()), "legacy canvas folder is writable");
+        QImage photo(40, 30, QImage::Format_RGB32);
+        photo.fill(Qt::darkCyan);
+        check(photo.save(source), "legacy canvas source is writable");
+        QFile fixture(QStringLiteral(MYELIN_SOURCE_DIR) +
+                      QStringLiteral("/tests/fixtures/canvas_v1_unhashed.json"));
+        check(fixture.open(QIODevice::ReadOnly), "unhashed v1 fixture opens");
+        const QByteArray record = fixture.readAll().replace("@SOURCE@", source.toUtf8());
+        const QString path = dir + QLatin1Char('/') + id + QStringLiteral(".json");
+        {
+            QFile file(path);
+            check(file.open(QIODevice::WriteOnly) && file.write(record) == record.size(),
+                  "unhashed v1 canvas is writable");
+        }
+        const QByteArray sha = AnchorResolver::fileSha256(source);
+        CanvasWork loaded;
+        {
+            CanvasStore store;
+            if (const CanvasWork *canvas = store.canvas(id)) loaded = *canvas;
+        }
+        check(loaded.id == id && loaded.objects.size() == 2 && loaded.views.size() == 1,
+              "a canvas without source hashes loads whole");
+        check(loaded.sourceHashes.value(source) == sha
+                  && loaded.modified == QDateTime::fromString(
+                         QStringLiteral("2026-12-18T17:25:07.485"), Qt::ISODateWithMs),
+              "its source is bound to the private copy, keeping its modified time");
+        check(QJsonDocument::fromJson(readFile(path)).object()
+                      .value(QStringLiteral("source_hashes")).toObject().value(source).toString()
+                  == QString::fromLatin1(sha.toHex()),
+              "the binding is saved, so it happens once");
+
+        HistoryStore history(sandbox.filePath(QStringLiteral("legacy-history.sqlite")));
+        check(history.open(), "legacy history opens");
+        const QString kind = QStringLiteral("canvas");
+        QJsonObject old = QJsonDocument::fromJson(record).object();
+        history.record(kind, id, "{\"id\":\"\",\"objects\":5}", QStringLiteral("Unreadable"));
+        const qint64 unreadable = history.currentId(kind, id);
+        history.record(kind, id, QJsonDocument(old).toJson(QJsonDocument::Compact),
+                       QStringLiteral("Before hashes"));
+        const qint64 beforeHashes = history.currentId(kind, id);
+        CanvasWidget widget;
+        widget.setHistoryStore(&history);
+        widget.setCanvas(loaded);
+        QFile::rename(source, source + QStringLiteral(".away")); // hash comes from the canvas
+        for (int step = 0; step < 5 && history.currentId(kind, id) > beforeHashes; ++step) {
+            widget.undo();
+        }
+        QFile::rename(source + QStringLiteral(".away"), source);
+        check(history.currentId(kind, id) == beforeHashes
+                  && widget.canvas().id == id && widget.canvas().objects.size() == 2
+                  && widget.canvas().sourceHashes.value(source) == sha,
+              "undo reaches a revision from before source hashes");
+        const qint64 shown = history.currentId(kind, id);
+        widget.undo();
+        check(widget.canvas().id == id && widget.canvas().objects.size() == 2
+                  && history.currentId(kind, id) == shown,
+              "undo to an unreadable revision leaves the canvas and history as they are");
+        check(!widget.restoreHistoryRevision(unreadable) && widget.canvas().objects.size() == 2
+                  && history.currentId(kind, id) == shown,
+              "restoring an unreadable revision changes nothing");
+        QFile::remove(path);
+        QDir(dir + QLatin1Char('/') + id).removeRecursively();
+    }
+
     // 1b. v2 golden fixture migrates purely to v3; native drawing strokes
     // stay structured, editable and validated at persistence/export borders.
     {

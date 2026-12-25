@@ -254,7 +254,7 @@ void HistoryDialog::updateHeader()
 {
     const qint64 total = m_store->totalBytes();
     const int count = m_store->revisions(m_kind, m_scopeId).size();
-    m_header->setText(tr("%1 revision(s) in this history · store total %2 across %3 revision(s)")
+    m_header->setText(tr("This history: %1 revision(s) · History store: %2 across all work (%3 revision(s))")
                           .arg(count).arg(formatBytes(total))
                           .arg(m_store->totalRevisions()));
     const bool large = total >= m_store->limitBytes();

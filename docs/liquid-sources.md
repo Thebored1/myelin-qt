@@ -31,10 +31,16 @@ The text and visual recipes have independent versions. A text-parser upgrade
 changes only text block IDs; visual blocks keep theirs. Re-ingesting the same
 bytes and recipe version uses `INSERT OR IGNORE`, so nothing churns.
 
-Blocks live in `sourceblocks.sqlite` under the app data directory. A document
-row holds the active text/visual recipe versions; old blocks are retained and
-remain readable. A version bump inserts the new blocks and updates the
-document row in one transaction, so readers never see two active sets.
+Blocks live in `sourceblocks.sqlite` under the app data directory
+(schema-versioned with `PRAGMA user_version`; `open()` migrates one pure
+step at a time and refuses a newer file). A document row holds the current
+recipe versions. The **live** set is exactly the latest extraction's blocks:
+each ingest retires the recipe's previous live rows and upserts the new ones
+(a block produced again takes its new order and kind) in one transaction, so
+readers never see two sets. This matters within one recipe version too: when
+OCR arrives for a scanned page, the page's whole-scan crop is no longer
+extracted and stops showing. Retired blocks stay readable by ID for anchors
+until `pruneSuperseded` drops the unreferenced ones.
 
 ## Anchors
 
@@ -103,11 +109,133 @@ Liquid text is real text, not an image:
 - **Kinds:** heading (larger or bold, or a numbered section line), caption,
   note (smaller type: footnotes, affiliations), margin (running headers and
   page numbers, hidden in liquid), list, paragraph.
+- **Scans (OCR):** the OCR cache keeps Tesseract's raw page; every reader
+  gets it through `OcrLayout::refine` (`src/ocrlayout.cpp`, pure, ~1.5 ms for
+  a dense page), so layout fixes never re-run recognition. Refinement keeps
+  Tesseract's paragraph order (it follows columns and both pages of a two-up
+  scan; sorting by height would interleave them) and its lines (they follow
+  skew), drops specks read as words (i-dots of italics), splits running heads
+  glued to a heading, re-joins a first line Tesseract split off, and classes
+  headings by letter height or capitals only when they read as words. A
+  caption with no figure above it gets one: the column band between the
+  nearest text above and the caption, absorbing the labels read as text.
+  Across the document, short edge lines that repeat on other pages, carry a
+  page number in capitals, or are only a number become margin blocks. A
+  figure is placed right before its caption. Liquid shows a line-break
+  hyphen of OCR text as a soft hyphen (display only).
+- **Scanned tables and mathematics:** Tesseract reads a table (a contents
+  page) as one paragraph per column and cannot read formulas. Column
+  paragraphs whose lines share rows (never across the spine of a two-up
+  scan) become one `table` paragraph, its text row by row; lines dominated
+  by operators, symbols and one-letter variables become `formula`
+  paragraphs, with touching pieces of a multi-line formula (fractions)
+  joined. Both are shown as crops of the scan, so the layout survives; their
+  OCR text stays in the page for search and is the crop's selectable,
+  copyable text until the formula recogniser has read them (below).
+- **Crop rendering:** every crop (Liquid, the figure lightbox, copy region)
+  is rendered by `Pdfium::renderRegion`, pdfium's offset render, on a
+  one-thread worker for Liquid. QtPdf's clipped render
+  (`setScaledClipRect`) drew the wrong part of scanned pages at small
+  scales (a one-line formula crop showed the lines below it); the
+  `fundamentals` test forbids it.
 - **TXT / Markdown / HTML / EPUB:** paragraph blocks from the same text the
   source view shows (one shared loader, so offsets agree); long paragraphs
   are cut at a sentence end.
 - Parse once on a worker thread, then served from the store. Measured on the
   attached papers: 4–48 pages in 0.05–0.5 s (about 10 ms per page).
+
+## Scanned formulas: LaTeX readings
+
+Formula crops stay the scan (the scan is what the author printed); the
+recogniser adds the LaTeX beneath it, as derived data like OCR text.
+
+- **Pipeline** (`src/formulaengine.*`, worker only): the page is rendered at
+  288 dpi; PP-DocLayoutV3 (PaddlePaddle, Apache-2.0) finds display and inline
+  formulas and equation numbers (a scan with two book pages side by side,
+  told by its print and the gap between the pages, not by the sheet's shape, is
+  also searched one page at a time: at the detector's fixed 800 x 800 pixels
+  the whole spread lost 63 displayed formulas of Coxeter and 1,300 in the
+  text); each formula inside a formula block is cut
+  out with connected-component trimming (ink mostly outside the detector box
+  is whitened, glyphs the box clipped at letter spacing come back); two
+  readers read it independently, Pix2Text MFR 1.5 and MFR 1.0 (MIT), both
+  trained further on formulas set and worn like old books
+  (`tools/formula-training`), greedy decoding with token probabilities. Where
+  they differ, both also read four altered views of the crop (margins, stroke
+  weight) and the most frequent reading is shown. A formula block the detector
+  misses is read whole. Pre-processing is Pillow-exact (bicubic, 8-bit fixed
+  point) so the C++ pipeline gives the same LaTeX as Pix2Text in Python
+  (130/130 readings identical on the evaluation crops).
+- **Formulas the layout misses:** the page layout (Tesseract + `OcrLayout`)
+  took 440 of Coxeter's 1,543 displayed formulas for figures, prose, headings
+  or margins. So every displayed formula of a scanned page is read, wherever it
+  lies. In a figure or table crop its reading is simply attached. In prose, or
+  where Tesseract read nothing, the page is laid out again with the formula's
+  lines as a crop (`OcrLayout::withDisplays`, `SourcePane::relayoutFormulas`):
+  once per page, for pages in view at once and for the rest when the source has
+  been read. The page text and its offsets never change, so quotes, marks and
+  search are unaffected. All 1,555 detected displays then have a crop (1,331
+  before; extraction 1.4 s -> 1.5 s for the 243 scans).
+- **Runtime and models:** ONNX Runtime (MIT, `third_party/onnxruntime`) is
+  `dlopen`'d like pdfium. The models (185 MB, weights stored as float16) are pinned by size and
+  SHA-256 in `resources/formula-models.json` and are hashed before every load.
+  They ship with the app: `resources/formula-models/` in the repository,
+  `share/myelin-notes/models/formula` once installed
+  (`$MYELIN_FORMULA_MODELS` names another folder). The app makes no network
+  request for them.
+- **Lazy, visible first:** `FormulaIndex` works on the source open in
+  Liquid. The Liquid view reports the pages in view (throttled, 120 ms); those
+  pages are read first, then the next pages, then the rest of the source in
+  order, one page at a time on a low-priority thread (half the cores, at
+  most 4 inference threads, which sleep instead of spinning when idle). The
+  first reader reads the page's formulas and each reading shows as soon as it
+  exists; the second then reads them again for the agreement check. Measured on
+  this machine under load (load average 13): a page of 16-23 formulas gets
+  its first readings in 15-25 s and is fully read in about 40 s (the
+  decoders have no KV cache, so long formulas cost quadratically). Every page is stored in `formula.sqlite` as soon
+  as it is done (source SHA-256 + page + recipe = pipeline version and every
+  model hash), so scrolling back, reopening or restarting serves stored pages
+  in milliseconds without loading a model.
+- **Trust:** a reading is *trusted* when both readers agree (normalised
+  LaTeX: spacing, bracing, font family and environment layout ignored; bold,
+  brackets, symbols and structure compared) and it renders. Otherwise it
+  *needs a look*. An agreed reading also needs a look when it has a sign that
+  is a known misreading (`FormulaLatex::misread`): † after a closing bracket
+  (a small raised ½), or †, ♯, • on the line. Status is computed when read,
+  never stored.
+- **Which reading is shown** when they differ (`FormulaRecord::best`): one
+  that does not render loses, then the one with fewer votes among the ten
+  readings, then one with a known misreading, then the less confident.
+- **Evaluation (judged by eye against the scan, 2026-12-25).**
+  - *A book the readers never saw:* Lang, *Basic Mathematics* (1971), 40 random
+    pages picked after the last change to the training material: 153 of 158
+    displayed formulas right; 4 of the 5 wrong ones are flagged. (40 other pages
+    before that change: 194 of 206; their misses, false bold in heavy type and
+    the sign ≦, prompted it. No page of the book was trained on.)
+  - *Coxeter:* the readers were trained on its 1,543 displayed formulas, each
+    checked by eye, and read all 1,543. That shows this book is covered, not how
+    other books will fare. Its in-sentence formulas (5,022, leaving out 26
+    scraps of quoted words the detector took for formulas) were all looked at
+    under the reading they got, the mistakes corrected in the training labels,
+    and are all read right as well.
+  - *A lone letter* gives the readers no scale: all 67 lone capital O's were read
+    as o. `FormulaImage::withLetterCase` tells the case by the letter's height
+    on its line (67 of 67, no other lone letter of the book changed wrongly).
+- **In Liquid:** a formula crop's text (selection, copy) is its OCR words
+  around the formulas plus each formula's LaTeX (`$…$` inline, `$$…$$`
+  display); "Copy formula as LaTeX" on the context menu. A crop with a
+  reading that needs a look carries an amber badge; the badge or "Review
+  formula…" opens the review.
+- **Review and corrections:** the review dialog shows the scan, both
+  readings rendered, and a LaTeX editor with live preview. "Save correction"
+  or "Looks right" stores the user's reading in `formulacorrections.sqlite`
+  (user data, matched to fresh readings by overlap so it survives model
+  updates) and always wins over the machine. Corrections are an editable
+  surface with Local Version History (kind `formulas`, scope = source
+  SHA-256): persistent undo/redo, History dialog with non-destructive
+  restore, reconciliation on open, snapshots
+  `{"schema_version": 1, "corrections": [...]}` (golden fixture in
+  `tests/fixtures/formula_corrections_v1.json`).
 
 ## Parity with the original view
 

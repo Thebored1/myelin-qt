@@ -360,9 +360,38 @@ void SourcePane::pinQuote()
         return;
     }
     if (!m_hasNote) {
-        QMessageBox::information(this, tr("Pin quote"),
-                                 tr("Open or create a note to pin a quote into."));
-        return;
+        if (m_workspaceViewing) {
+            if (m_liquidMode) {
+                if (!m_liquidView->hasSelection()) {
+                    QMessageBox::information(this, tr("Pin quote"),
+                                             tr("Select the exact quote in the source first."));
+                    return;
+                }
+                emit workspacePromotionRequested();
+                if (m_hasNote) pinLiquidSelection();
+                return;
+            }
+            const QString currentPath = m_paths.at(m_index);
+            const bool isPdf = QFileInfo(currentPath).suffix().compare(
+                                   QStringLiteral("pdf"), Qt::CaseInsensitive) == 0;
+            const bool hasSel = isPdf
+                ? (!m_pdfQuote.isEmpty() && m_pdfView->hasSelection())
+                : (m_plainShown ? m_plainView->textCursor().hasSelection()
+                                : mTextView->textCursor().hasSelection());
+            if (!hasSel) {
+                QMessageBox::information(
+                    this, tr("Pin quote"),
+                    isPdf ? tr("Drag over text in the PDF to select the exact quote.")
+                          : tr("Select the exact quote in the source first."));
+                return;
+            }
+            emit workspacePromotionRequested();
+            if (!m_hasNote) return;
+        } else {
+            QMessageBox::information(this, tr("Pin quote"),
+                                     tr("Open or create a note to pin a quote into."));
+            return;
+        }
     }
     if (m_liquidMode && m_liquidView->hasSelection()) {
         pinLiquidSelection();

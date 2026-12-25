@@ -49,12 +49,16 @@ sqlite3 *openDb(const QString &path)
     }
     sqlite3_busy_timeout(db, 2000);
     sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr);
+    // The OCR recipe a PDF/image was indexed with ('' = before this column).
+    sqlite3_exec(db, "ALTER TABLE indexed_files ADD COLUMN ocr_recipe TEXT NOT NULL DEFAULT ''",
+                 nullptr, nullptr, nullptr);
     // Bump when page text extraction changes: forgets file states so every
     // source is re-indexed once with the new rules.
     sqlite3_exec(db,
         "BEGIN;"
-        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '4';"
-        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '4');"
+        // 5: OCR page text is layout-refined (OcrLayout v1).
+        "DELETE FROM indexed_files WHERE (SELECT value FROM index_meta WHERE key='extract') IS NOT '5';"
+        "INSERT OR REPLACE INTO index_meta(key, value) VALUES ('extract', '5');"
         "COMMIT;", nullptr, nullptr, nullptr);
     return db;
 }
@@ -112,7 +116,7 @@ public:
     {
         for (sqlite3_stmt *s : {m_deleteNote, m_insertNote, m_deletePages, m_insertPage,
                                 m_fileState, m_setFile, m_deleteFile, m_deleteNoteFiles,
-                                m_deleteNotePages}) {
+                                m_deleteNotePages, m_deletePage}) {
             sqlite3_finalize(s);
         }
         // Fold the write-ahead log into the database and shrink it to zero on
@@ -130,8 +134,8 @@ public:
         m_deletePages = prepare(m_db, "DELETE FROM pages_fts WHERE note_id = ?1 AND path = ?2");
         m_insertPage = prepare(m_db, "INSERT INTO pages_fts(note_id, path, page, text) VALUES (?1, ?2, ?3, ?4)");
         m_deletePage = prepare(m_db, "DELETE FROM pages_fts WHERE note_id = ?1 AND path = ?2 AND page = ?3");
-        m_fileState = prepare(m_db, "SELECT size, mtime FROM indexed_files WHERE note_id = ?1 AND path = ?2");
-        m_setFile = prepare(m_db, "INSERT OR REPLACE INTO indexed_files(note_id, path, size, mtime) VALUES (?1, ?2, ?3, ?4)");
+        m_fileState = prepare(m_db, "SELECT size, mtime, ocr_recipe FROM indexed_files WHERE note_id = ?1 AND path = ?2");
+        m_setFile = prepare(m_db, "INSERT OR REPLACE INTO indexed_files(note_id, path, size, mtime, ocr_recipe) VALUES (?1, ?2, ?3, ?4, ?5)");
         m_deleteFile = prepare(m_db, "DELETE FROM indexed_files WHERE note_id = ?1 AND path = ?2");
         m_deleteNoteFiles = prepare(m_db, "DELETE FROM indexed_files WHERE note_id = ?1");
         m_deleteNotePages = prepare(m_db, "DELETE FROM pages_fts WHERE note_id = ?1");
@@ -186,6 +190,11 @@ public:
         sqlite3_bind_int(m_insertPage, 3, page);
         bind(m_insertPage, 4, text);
         run(m_insertPage);
+        // More pages may follow: not indexed until the finished source is, so
+        // quitting in between can't leave it half done for good.
+        bind(m_deleteFile, 1, noteId);
+        bind(m_deleteFile, 2, path);
+        run(m_deleteFile);
         sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
     }
 
@@ -206,10 +215,16 @@ public:
         const bool unchanged = sqlite3_step(m_fileState) == SQLITE_ROW
             && sqlite3_column_int64(m_fileState, 0) == size
             && sqlite3_column_int64(m_fileState, 1) == mtime;
+        const QString indexedRecipe = unchanged ? column(m_fileState, 2) : QString();
         sqlite3_reset(m_fileState);
         sqlite3_clear_bindings(m_fileState);
+        const QString ocrRecipe = Ocr::usesOcr(path) ? Ocr::recipe() : QString();
         if (unchanged && !force) {
-            return; // the common case at startup: no extraction at all
+            // The common case at startup: no extraction at all.
+            if (indexedRecipe == ocrRecipe) return;
+            // A newer OCR recipe: keep the old text searchable until the
+            // pages have been read again.
+            if (!Ocr::documentChecked(path, AnchorResolver::cachedFileSha256(path), ocrRecipe)) return;
         }
 
         // Only changed sources get here; the bar shows the page count.
@@ -326,6 +341,7 @@ public:
             bind(m_setFile, 2, path);
             sqlite3_bind_int64(m_setFile, 3, size);
             sqlite3_bind_int64(m_setFile, 4, mtime);
+            bind(m_setFile, 5, ocrRecipe);
             run(m_setFile);
         }
         sqlite3_exec(m_db, "COMMIT", nullptr, nullptr, nullptr);
@@ -443,17 +459,16 @@ void SearchIndex::flush()
     QMetaObject::invokeMethod(m_worker, [] {}, Qt::BlockingQueuedConnection);
 }
 
-QString SearchIndex::toFtsQuery(const QString &text)
+namespace {
+QStringList ftsQueryWords(const QString &text)
 {
-    QStringList terms;
+    QStringList words;
     QString word;
     auto flushWord = [&] {
-        // Single characters match a huge share of all words and gain little;
-        // the prefix index covers 2- and 3-character prefixes.
-        if (word.size() >= 2) {
-            terms.append(QLatin1Char('"') + word + QStringLiteral("\"*"));
+        if (!word.isEmpty()) {
+            words.append(word);
+            word.clear();
         }
-        word.clear();
     };
     for (const QChar c : text) {
         if (c.isLetterOrNumber()) {
@@ -463,7 +478,33 @@ QString SearchIndex::toFtsQuery(const QString &text)
         }
     }
     flushWord();
-    return terms.join(QLatin1Char(' '));
+    return words;
+}
+
+QStringList ftsQueryTerms(const QString &text)
+{
+    QStringList terms;
+    for (const QString &word : ftsQueryWords(text)) {
+        // Single characters match a huge share of all words and gain little;
+        // the prefix index covers 2- and 3-character prefixes.
+        if (word.size() >= 2) {
+            terms.append(QLatin1Char('"') + word + QStringLiteral("\"*"));
+        }
+    }
+    return terms;
+}
+
+QString ftsPhraseQuery(const QString &text)
+{
+    const QStringList words = ftsQueryWords(text);
+    if (words.size() < 2) return {};
+    return QLatin1Char('"') + words.join(QLatin1Char(' ')) + QStringLiteral("*\"");
+}
+} // namespace
+
+QString SearchIndex::toFtsQuery(const QString &text)
+{
+    return ftsQueryTerms(text).join(QLatin1Char(' '));
 }
 
 quint64 SearchIndex::searchAsync(const QString &text, int limit, QObject *receiver, Callback done)
@@ -502,50 +543,75 @@ QVector<SearchIndex::Hit> SearchIndex::search(const QString &text, int limit)
 QVector<SearchIndex::Hit> SearchIndex::runQuery(const QString &text, int limit) const
 {
     QVector<Hit> hits;
-    const QString query = toFtsQuery(text);
-    if (!m_db || query.isEmpty()) {
+    const QStringList terms = ftsQueryTerms(text);
+    if (!m_db || terms.isEmpty()) {
         return hits;
     }
-    auto collect = [&](sqlite3_stmt *rankStmt, sqlite3_stmt *rowStmt, Hit::Kind kind) {
-        QVector<QPair<sqlite3_int64, double>> top;
-        bind(rankStmt, 1, query);
-        sqlite3_bind_int(rankStmt, 2, limit);
-        while (sqlite3_step(rankStmt) == SQLITE_ROW) {
-            top.append({sqlite3_column_int64(rankStmt, 0), sqlite3_column_double(rankStmt, 1)});
-        }
-        sqlite3_reset(rankStmt);
-        sqlite3_clear_bindings(rankStmt);
-        for (const auto &[rowid, rank] : top) {
-            bind(rowStmt, 1, query);
-            sqlite3_bind_int64(rowStmt, 2, rowid);
-            if (sqlite3_step(rowStmt) == SQLITE_ROW) {
-                Hit hit;
-                hit.kind = kind;
-                hit.rank = rank;
-                hit.noteId = column(rowStmt, 0);
-                if (kind == Hit::Note) {
-                    hit.title = column(rowStmt, 1);
-                    hit.snippet = column(rowStmt, 2);
-                } else {
-                    hit.path = column(rowStmt, 1);
-                    hit.page = sqlite3_column_int(rowStmt, 2);
-                    hit.snippet = column(rowStmt, 3);
-                }
-                hits.append(hit);
+    auto runFts = [&](const QString &ftsQuery) {
+        QVector<Hit> batch;
+        auto collect = [&](sqlite3_stmt *rankStmt, sqlite3_stmt *rowStmt, Hit::Kind kind) {
+            QVector<QPair<sqlite3_int64, double>> top;
+            bind(rankStmt, 1, ftsQuery);
+            sqlite3_bind_int(rankStmt, 2, limit);
+            while (sqlite3_step(rankStmt) == SQLITE_ROW) {
+                top.append({sqlite3_column_int64(rankStmt, 0), sqlite3_column_double(rankStmt, 1)});
             }
-            sqlite3_reset(rowStmt);
-            sqlite3_clear_bindings(rowStmt);
+            sqlite3_reset(rankStmt);
+            sqlite3_clear_bindings(rankStmt);
+            for (const auto &[rowid, rank] : top) {
+                bind(rowStmt, 1, ftsQuery);
+                sqlite3_bind_int64(rowStmt, 2, rowid);
+                if (sqlite3_step(rowStmt) == SQLITE_ROW) {
+                    Hit hit;
+                    hit.kind = kind;
+                    hit.rank = rank;
+                    hit.noteId = column(rowStmt, 0);
+                    if (kind == Hit::Note) {
+                        hit.title = column(rowStmt, 1);
+                        hit.snippet = column(rowStmt, 2);
+                    } else {
+                        hit.path = column(rowStmt, 1);
+                        hit.page = sqlite3_column_int(rowStmt, 2);
+                        hit.snippet = column(rowStmt, 3);
+                    }
+                    batch.append(hit);
+                }
+                sqlite3_reset(rowStmt);
+                sqlite3_clear_bindings(rowStmt);
+            }
+        };
+        collect(m_noteRank, m_noteRow, Hit::Note);
+        collect(m_pageRank, m_pageRow, Hit::Page);
+        // Your own notes first when relevance is close: they're what you wrote.
+        std::stable_sort(batch.begin(), batch.end(), [](const Hit &a, const Hit &b) {
+            const double ra = a.kind == Hit::Note ? a.rank * 1.5 : a.rank;
+            const double rb = b.kind == Hit::Note ? b.rank * 1.5 : b.rank;
+            return ra < rb;
+        });
+        return batch;
+    };
+
+    auto appendUnique = [&](const QVector<Hit> &batch) {
+        for (const Hit &candidate : batch) {
+            if (hits.size() >= limit) break;
+            bool duplicate = false;
+            for (const Hit &existing : std::as_const(hits)) {
+                if (existing.kind == candidate.kind && existing.noteId == candidate.noteId
+                    && existing.path == candidate.path && existing.page == candidate.page) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) hits.append(candidate);
         }
     };
-    collect(m_noteRank, m_noteRow, Hit::Note);
-    collect(m_pageRank, m_pageRow, Hit::Page);
 
-    // Your own notes first when relevance is close: they're what you wrote.
-    std::stable_sort(hits.begin(), hits.end(), [](const Hit &a, const Hit &b) {
-        const double ra = a.kind == Hit::Note ? a.rank * 1.5 : a.rank;
-        const double rb = b.kind == Hit::Note ? b.rank * 1.5 : b.rank;
-        return ra < rb;
-    });
+    // Exact phrase first, then only results containing every query word.
+    // Never fill the list with unrelated matches that merely contain one
+    // common word such as "in" or "a".
+    const QString phrase = ftsPhraseQuery(text);
+    if (!phrase.isEmpty()) appendUnique(runFts(phrase));
+    if (hits.size() < limit) appendUnique(runFts(terms.join(QLatin1Char(' '))));
     if (hits.size() > limit) {
         hits.resize(limit);
     }

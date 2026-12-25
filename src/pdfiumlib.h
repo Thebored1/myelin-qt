@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QImage>
 #include <QMutex>
+#include <QRectF>
 #include <QString>
 
 #include "fpdf_edit.h"
@@ -53,5 +55,13 @@ struct Api
 const Api *api();
 QString loadError();
 QMutex &mutex();
+
+// `box` (page points, top-left origin) of `page`, rendered at `scale` pixels
+// per point by pdfium's own offset render. QtPdf's clipped render
+// (QPdfDocumentRenderOptions::setScaledClipRect) shows the wrong region of
+// scanned pages at small scales; this does not. The caller holds mutex().
+QImage renderRegion(FPDF_DOCUMENT document, int page, const QRectF &box, qreal scale);
+// Same, opening and closing the file (takes mutex()).
+QImage renderRegion(const QString &path, int page, const QRectF &box, qreal scale);
 
 } // namespace Pdfium

@@ -633,6 +633,26 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
             painter.setPen(Theme::TextDim);
             painter.drawText(pill, Qt::AlignCenter, hint);
             painter.restore();
+        } else if (!m_captureView) {
+            // Sheet dimensions and zoom make the composition frame legible
+            // even when the fitted 1080-unit sheet fills the viewport exactly.
+            const QString label = tr("Sheet 1080 × %1 · %2%")
+                .arg(qRound(contentHeight()))
+                .arg(qRound(m_zoom * 100.0));
+            QFont font(Theme::InterfaceMonoFamily);
+            font.setPixelSize(11);
+            painter.save();
+            painter.setFont(font);
+            const QFontMetrics fm(font);
+            const QSize size(fm.horizontalAdvance(label) + 24, fm.height() + 14);
+            const QRectF pill(16, 16, size.width(), size.height());
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setPen(QPen(Theme::BorderHi, 1));
+            painter.setBrush(QColor(20, 20, 20, 225));
+            painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
+            painter.setPen(Theme::TextDim);
+            painter.drawText(pill, Qt::AlignCenter, label);
+            painter.restore();
         }
         return;
     }

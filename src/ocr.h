@@ -52,6 +52,9 @@ struct OcrPage
     QVector<OcrParagraph> paragraphs;
     QVector<OcrWord> words;
     QVector<QRectF> visuals;
+    // Text laid over a picture (Ocr::recognizePicture): searchable, but the
+    // picture stays the thing to look at.
+    bool overlay = false;
     QString recipe;
     QString engine;
 
@@ -67,6 +70,9 @@ namespace Ocr {
 
 inline constexpr quint32 kRecipeVersion = 1;
 inline constexpr quint32 kPreprocessVersion = 2;
+// Version of the picture-lettering pass (OcrOverlay). It only ever adds text
+// to images page OCR read nothing in, so a bump keeps every other cached page.
+inline constexpr quint32 kOverlayVersion = 1;
 inline constexpr int kRenderDpi = 300;
 
 QString recipe();
@@ -74,12 +80,20 @@ QString engineVersion();
 QString tessdataPath();
 bool available(QString *error = nullptr);
 bool isImagePath(const QString &path);
+// PDFs and images: the sources whose indexed text can come from OCR.
+bool usesOcr(const QString &path);
+// Every page of the source has been looked at under `recipe`.
+bool documentChecked(const QString &path, const QByteArray &docSha, const QString &recipe);
 // A page whose native text layer is missing/too thin to search or reflow.
 bool needsOcr(const QString &nativeText);
 QImage loadImage(const QString &path, QSize *pixelSize = nullptr, QString *error = nullptr);
 QImage renderPdfPage(QPdfDocument &document, int page, int dpi = kRenderDpi);
 OcrPage recognize(const QImage &image, const QSizeF &pageSize, int page,
                   std::function<bool()> cancelled = {});
+// For image files: recognize(), and when that finds no text, a second look for
+// light or dark lettering laid over the picture.
+OcrPage recognizePicture(const QImage &image, const QSizeF &pageSize, int page,
+                         std::function<bool()> cancelled = {});
 
 } // namespace Ocr
 
@@ -94,6 +108,7 @@ public:
     ~OcrCache();
 
     void setDatabasePath(const QString &path);
+    // The layout-refined page (OcrLayout::refine of the cached raw page).
     // `recipe`, when supplied, must be the actual current recipe identity
     // computed by Ocr::recipe(); callers that read many pages compute it once.
     bool page(const QByteArray &docSha, int page, OcrPage *out,
@@ -104,6 +119,8 @@ public:
     // True when at least one page for this source/revision has recognized OCR
     // content under the current recipe. Used to skip per-page OCR lookups for
     // plain native-text PDFs.
+    // Pages looked at under `recipe`, with or without recognized text.
+    int checkedPages(const QByteArray &docSha, const QString &recipe) const;
     bool hasOcrPages(const QByteArray &docSha, const QString &recipe = {}) const;
     bool storePage(const QByteArray &docSha, const OcrPage &page, QString *error = nullptr);
     bool storeSkipped(const QByteArray &docSha, int page, const QString &recipe = {});
@@ -111,11 +128,13 @@ public:
                           int page, const QSizeF &pageSize, QString *error = nullptr);
     OcrPage ensureImagePage(const QString &path, const QByteArray &docSha, QString *error = nullptr);
     bool pruneDocumentsExcept(const QSet<QByteArray> &keep, int *removed = nullptr);
+    bool stats(int *docCount, int *pageCount) const;
 
 private:
     OcrCache();
     bool openLocked(QString *error = nullptr) const;
     void closeLocked() const;
+    void migrateLocked() const;
 
     mutable class QMutex *m_mutex = nullptr;
     mutable class QMutex *m_recognizeMutex = nullptr;

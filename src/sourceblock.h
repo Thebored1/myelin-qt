@@ -49,7 +49,7 @@ namespace SourceBlockRules {
 
 constexpr quint32 kTextRecipeVersion = 12;
 constexpr quint32 kVisualRecipeVersion = 7;
-constexpr quint32 kOcrRecipeVersion = 1;
+constexpr quint32 kOcrRecipeVersion = 4; // 4: tighter formula/table crop padding
 
 inline bool isTextRecipe(const QString &recipe)
 {
@@ -103,7 +103,11 @@ public:
     explicit SourceBlockStore(const QString &databasePath);
     ~SourceBlockStore();
 
+    // PRAGMA user_version of sourceblocks.sqlite; open() migrates older
+    // files one pure step at a time and refuses newer ones.
+    static constexpr int kSchemaVersion = 1;
     bool open(QString *error = nullptr);
+    int schemaVersion() const;
     bool ensureDocument(const QByteArray &docSha, int pageCount);
     bool ingest(const QByteArray &docSha, const QString &recipe, quint32 version,
                 const QVector<SourceBlock> &blocks, QString *error = nullptr);
@@ -114,7 +118,7 @@ public:
     bool hasActive(const QByteArray &docSha, const QString &recipe) const;
     // Active versions equal the current recipes and blocks exist.
     bool isCurrent(const QByteArray &docSha) const;
-    // Active text and visual blocks, in reading order.
+    // The live blocks (exactly the latest extraction's), in reading order.
     QVector<SourceBlock> activeAll(const QByteArray &docSha) const;
     QVector<SourceBlock> activeBlocks(const QByteArray &docSha, const QString &recipe) const;
     QVector<SourceBlock> blocksForPage(const QByteArray &docSha, const QString &recipe,
@@ -126,7 +130,7 @@ public:
     // page span and its characters there equal the quote. False otherwise
     // (no blocks yet, span crosses blocks, or the text differs).
     bool assign(BlockAssignment &assignment) const;
-    // Delete superseded blocks (not in their document's active versions)
+    // Delete superseded blocks (not in their document's latest extraction)
     // that no anchor references. Old blocks an anchor still points at stay,
     // so lazy migration keeps working. Returns rows deleted, -1 on error.
     int pruneSuperseded(const QSet<QByteArray> &referenced, QString *error = nullptr);
@@ -141,6 +145,8 @@ public:
     struct sqlite3 *handle() const { return m_db; }
 
 private:
+    bool migrate(QString *error);
+
     QString m_path;
     struct sqlite3 *m_db = nullptr;
 };

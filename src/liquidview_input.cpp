@@ -14,6 +14,8 @@
 #include <QFontMetricsF>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfDocument>
@@ -41,7 +43,7 @@ namespace {
 class FigureLightbox : public QWidget
 {
 public:
-    FigureLightbox(QWidget *window, QPdfDocument *document, int page, const QRectF &box)
+    FigureLightbox(QWidget *window, const QString &path, int page, const QRectF &box)
         : QWidget(window)
     {
         setAttribute(Qt::WA_DeleteOnClose);
@@ -51,12 +53,7 @@ public:
         const QSizeF room = QSizeF(width() * 0.94, height() * 0.9);
         // Up to 4x the printed size, never past the window.
         const qreal scale = std::min({room.width() / box.width(), room.height() / box.height(), qreal(4.0)});
-        const QSizeF pagePoints = document->pagePointSize(page);
-        QPdfDocumentRenderOptions options;
-        options.setScaledSize((pagePoints * scale * dpr).toSize());
-        const QRect clip = QRectF(box.topLeft() * scale * dpr, box.size() * scale * dpr).toAlignedRect();
-        options.setScaledClipRect(clip);
-        m_image = document->render(page, clip.size(), options);
+        m_image = Pdfium::renderRegion(path, page, box, scale * dpr);
         m_image.setDevicePixelRatio(dpr);
         m_target = QRectF(QPointF(0, 0), box.size() * scale);
         m_target.moveCenter(rect().center());
@@ -116,9 +113,26 @@ void LiquidView::mousePressEvent(QMouseEvent *event)
     m_pressCrop = -1;
     if (isVisual(block)) {
         const qreal top = textTop(block) - verticalScrollBar()->value();
+        if (m_formulaFlags.contains(block) && formulaBadge(block, top).contains(event->position())) {
+            // The badge opens the review at this crop's first doubtful formula.
+            const QVector<FormulaRecord> &records = m_formulaPages[m_blocks.at(block).page];
+            QRectF box;
+            for (const int r : m_blockFormulas.value(block)) {
+                const int c = FormulaCorrectionStore::match(m_formulaCorrections, records.at(r).page,
+                                                            records.at(r).box);
+                if (FormulaStatus::of(records.at(r), c >= 0 ? &m_formulaCorrections.at(c) : nullptr)
+                    == FormulaStatus::NeedsReview) {
+                    box = records.at(r).box;
+                    break;
+                }
+            }
+            emit formulaReviewRequested(m_blocks.at(block).page, box);
+            event->accept();
+            return;
+        }
         if (visualArea(block, top).contains(event->position())) {
             if (m_pdf && expandButton(block, top).contains(event->position())) {
-                new FigureLightbox(window(), m_pdf, m_blocks.at(block).page, m_blocks.at(block).box);
+                new FigureLightbox(window(), m_sourcePath, m_blocks.at(block).page, m_blocks.at(block).box);
                 event->accept();
                 return;
             }
@@ -320,7 +334,7 @@ void LiquidView::mouseReleaseEvent(QMouseEvent *event)
         const int block = m_pressCrop;
         m_pressCrop = -1;
         if (m_pdf && block < m_blocks.size()) {
-            new FigureLightbox(window(), m_pdf, m_blocks.at(block).page, m_blocks.at(block).box);
+            new FigureLightbox(window(), m_sourcePath, m_blocks.at(block).page, m_blocks.at(block).box);
         }
         event->accept();
         return;
@@ -357,6 +371,19 @@ void LiquidView::wheelEvent(QWheelEvent *event)
 
 bool LiquidView::viewportEvent(QEvent *event)
 {
+    if (event->type() == QEvent::ToolTip) {
+        const auto *help = static_cast<QHelpEvent *>(event);
+        const qreal scroll = verticalScrollBar()->value();
+        for (auto it = m_formulaFlags.cbegin(); it != m_formulaFlags.cend(); ++it) {
+            if (formulaBadge(it.key(), textTop(it.key()) - scroll).contains(help->pos())) {
+                QToolTip::showText(help->globalPos(),
+                    tr("%n formula reading(s) need a look: the two recognisers disagree", nullptr, it.value()),
+                    viewport());
+                return true;
+            }
+        }
+        QToolTip::hideText();
+    }
     const qreal factor = PinchZoom::gestureFactor(event);
     if (factor > 0) {
         setZoom(m_zoom * factor);
@@ -436,7 +463,25 @@ void LiquidView::contextMenuEvent(QContextMenuEvent *event)
     all->setEnabled(!m_blocks.isEmpty());
     QAction *pin = menu.addAction(tr("Pin quote as anchor"));
     pin->setEnabled(!selectionSpans().isEmpty()); // crop text has no page offsets
+    QAction *review = nullptr, *copyLatex = nullptr, *reviewAll = nullptr;
+    int formulaPage = -1;
+    QRectF formulaBox;
+    QString formulaLatex;
+    addFormulaActions(&menu, viewport()->mapFromGlobal(event->globalPos()), &review, &copyLatex,
+                      &reviewAll, &formulaPage, &formulaBox, &formulaLatex);
     QAction *chosen = menu.exec(event->globalPos());
+    if (chosen && chosen == copyLatex) {
+        QApplication::clipboard()->setText(formulaLatex);
+        return;
+    }
+    if (chosen && chosen == review) {
+        emit formulaReviewRequested(formulaPage, formulaBox);
+        return;
+    }
+    if (chosen && chosen == reviewAll) {
+        emit formulaReviewRequested(-1, QRectF());
+        return;
+    }
     if (chosen == copy && hasSelection()) {
         QApplication::clipboard()->setText(selectedText());
     } else if (chosen == all) {

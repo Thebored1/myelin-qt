@@ -1,0 +1,3 @@
+*.onnx binary
+*.so binary
+*.clm2 binary

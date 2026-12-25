@@ -909,6 +909,29 @@ void CanvasStore::ensureSourceHashes(CanvasWork &canvas)
     }
 }
 
+bool CanvasStore::bindLegacySources(QJsonObject &json, const QHash<QString, QByteArray> &known)
+{
+    if (json.value(QStringLiteral("schema_version")).toInt(1) > 1) return false;
+    QJsonObject manifest = json.value(QStringLiteral("source_hashes")).toObject();
+    bool bound = false;
+    for (const QJsonValue &value : json.value(QStringLiteral("objects")).toArray()) {
+        const QJsonObject object = value.toObject();
+        const QString path = object.value(QStringLiteral("source_path")).toString();
+        if (object.value(QStringLiteral("kind")).toString() != QLatin1String("source")
+            || path.isEmpty() || manifest.contains(path)
+            || !object.value(QStringLiteral("source_sha256")).toString().isEmpty()) {
+            continue;
+        }
+        QByteArray sha = known.value(path);
+        if (sha.size() != 32 && QFileInfo::exists(path)) sha = AnchorResolver::fileSha256(path);
+        if (sha.size() != 32) continue; // missing file: validation reports it
+        manifest.insert(path, QString::fromLatin1(sha.toHex()));
+        bound = true;
+    }
+    if (bound) json.insert(QStringLiteral("source_hashes"), manifest);
+    return bound;
+}
+
 bool CanvasStore::verifySourceManifest(const CanvasWork &canvas, QStringList *errors) const
 {
     return CanvasValidation::verifyWorkSources(canvas, errors);
@@ -917,6 +940,7 @@ bool CanvasStore::verifySourceManifest(const CanvasWork &canvas, QStringList *er
 void CanvasStore::load()
 {
     m_canvases.clear();
+    QVector<CanvasWork> bound;
     const QDir dir(m_directory);
     for (const QFileInfo &info : dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files)) {
         QFile file(info.filePath());
@@ -933,6 +957,7 @@ void CanvasStore::load()
             continue;
         }
         QJsonObject migrated = json.object();
+        const bool newlyBound = bindLegacySources(migrated);
         QString schemaError;
         if (!CanvasMigrations::migrateAndValidate(migrated, &schemaError)) {
             qWarning().noquote() << "canvas store: skipping invalid record"
@@ -947,7 +972,10 @@ void CanvasStore::load()
         }
         ensureSourceHashes(canvas);
         m_canvases.append(canvas);
+        if (newlyBound) bound.append(canvas);
     }
+    // Bind once: from now on replaced bytes are noticed.
+    for (const CanvasWork &canvas : std::as_const(bound)) save(canvas, false);
 }
 
 QString CanvasStore::filePath(const QString &id) const

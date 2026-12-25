@@ -125,6 +125,7 @@ void LiquidView::paintEvent(QPaintEvent *)
                 painter.drawLine(c + QPointF(-1.5, 1.5), c + QPointF(-a, a));
                 painter.drawPolyline(QPolygonF{c + QPointF(-a + h, a), c + QPointF(-a, a), c + QPointF(-a, a - h)});
             }
+            paintFormulaBadge(&painter, i, top);
             auto hit = highlights.constFind(i);
             if (hit != highlights.cend() && !hit.value().isEmpty()) {
                 QColor outline = hit.value().constLast().color;

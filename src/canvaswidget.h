@@ -297,7 +297,9 @@ private:
                           bool coalesce = false);
     void clampObjectToSheet(CanvasObject &object) const;
     void restoreHistoryEntry(const HistoryEntry &entry);
-    void restoreFromCanvasBytes(const QByteArray &bytes);
+    // False, leaving the canvas as it is, when the snapshot can't be read.
+    bool restoreFromCanvasBytes(const QByteArray &bytes);
+    CanvasWork canvasFromSnapshot(const QByteArray &bytes) const;
     void flushPendingHistory();
     HistoryEntry m_dragBefore;
     bool m_dragChanged = false;

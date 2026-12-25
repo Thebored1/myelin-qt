@@ -2,6 +2,7 @@
 
 #include "anchor.h"
 #include "sourcemark.h"
+#include "formulastore.h"
 #include "ocr.h"
 
 #include <QDebug>
@@ -126,6 +127,22 @@ public:
                 qWarning("source marks: orphan prune failed: %s", qPrintable(error));
             } else if (removedMarks > 0) {
                 qInfo("source marks: pruned %d orphan marks", removedMarks);
+            }
+        }
+        // Formula readings (derived) and corrections (user data tied to the
+        // deleted source, like its marks; their history stays in history.sqlite).
+        if (QFileInfo::exists(FormulaStore::defaultPath())) {
+            FormulaStore formulas(FormulaStore::defaultPath());
+            int removed = 0;
+            if (formulas.open(&error) && formulas.pruneDocumentsExcept(keep, &removed) && removed > 0) {
+                qInfo("formula readings: pruned %d orphan sources", removed);
+            }
+        }
+        if (QFileInfo::exists(FormulaCorrectionStore::defaultPath())) {
+            FormulaCorrectionStore fixes(FormulaCorrectionStore::defaultPath());
+            int removed = 0;
+            if (fixes.open(&error) && fixes.pruneDocumentsExcept(keep, &removed) && removed > 0) {
+                qInfo("formula corrections: pruned %d orphan sources", removed);
             }
         }
     }

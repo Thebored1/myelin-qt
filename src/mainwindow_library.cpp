@@ -7,6 +7,7 @@
 #include "canvasstore.h"
 #include "documentstore.h"
 #include "homewidgets.h"
+#include "ocrindex.h"
 #include "note.h"
 #include "notestore.h"
 
@@ -88,6 +89,8 @@ void MainWindow::applySourceLibrary(QVector<SourceLibrary::Entry> entries)
     }
     updateHomeCrumb();
     rebuildRecent();
+    updateHomeStatsBar();
+    if (m_ocr) m_ocr->requestStats(); // sources came or went: recount off the GUI thread
 }
 
 void MainWindow::setSourceFilter(const QByteArray &sha)
@@ -129,7 +132,7 @@ void MainWindow::updateHomeCrumb()
     const bool workspace = m_homeScope && m_homeScope->current() == 1;
     static const char *mediaNames[] = {"All media", "Docs", "Images", "PDFs", "Other"};
     if (!workspace) {
-        m_crumb->setText(tr(mediaNames[mediaIndex]));
+        m_crumb->setText(tr("All works"));
     } else if (mediaIndex == 0) {
         m_crumb->setText(tr("Workspace"));
     } else {

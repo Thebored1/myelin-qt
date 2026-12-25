@@ -288,11 +288,55 @@ void SourcePane::clearView()
 void SourcePane::setExcursionMode(bool excursion)
 {
     m_excursionMode = excursion;
+    if (m_backButton) m_backButton->setVisible(!excursion && !m_hasNote && !m_paths.isEmpty());
     if (m_dock) m_dock->setVisible(!excursion);
     if (m_addButton) m_addButton->setVisible(!excursion);
     if (m_removeButton) m_removeButton->setVisible(!excursion && m_hasNote
                                                    && m_index >= 0 && m_index < m_paths.size());
     m_statusLabel->setVisible(!excursion && m_statusLabel->isVisible());
+}
+
+void SourcePane::setWorkspaceViewing(bool workspaceViewing)
+{
+    m_workspaceViewing = workspaceViewing;
+}
+
+void SourcePane::rebindCurrentPath(const QString &newPath, bool hasNote)
+{
+    if (m_index < 0 || m_index >= m_paths.size() || newPath.isEmpty()) return;
+    const QString oldPath = m_paths.at(m_index);
+    m_hasNote = hasNote;
+    m_workspaceViewing = false;
+    if (oldPath != newPath) {
+        m_paths[m_index] = newPath;
+        if (m_pdfCache.contains(oldPath)) {
+            m_pdfCache.insert(newPath, m_pdfCache.take(oldPath));
+        }
+        if (m_loadedPath == oldPath) m_loadedPath = newPath;
+        if (m_pageTextsPath == oldPath) m_pageTextsPath = newPath;
+        if (m_plainLoadedPath == oldPath) m_plainLoadedPath = newPath;
+        if (m_htmlLoadedPath == oldPath) m_htmlLoadedPath = newPath;
+        if (m_imageLoadedPath == oldPath) m_imageLoadedPath = newPath;
+        if (m_blockPath == oldPath) m_blockPath = newPath;
+        if (m_blockRequestedPath == oldPath) m_blockRequestedPath = newPath;
+        if (m_findPath == oldPath) m_findPath = newPath;
+        if (m_sourceLabels.contains(oldPath)) {
+            m_sourceLabels.insert(newPath, m_sourceLabels.take(oldPath));
+        }
+        if (m_sourceTitles.contains(oldPath)) {
+            m_sourceTitles.insert(newPath, m_sourceTitles.take(oldPath));
+        }
+        m_pdfView->setSourcePath(newPath);
+        m_liquidView->setSourcePath(newPath);
+    }
+    m_addButton->setEnabled(m_hasNote);
+    m_addButton->setToolTip(m_hasNote ? tr("Attach a source to this note")
+                                      : tr("Create or select a note first"));
+    m_removeButton->setVisible(!m_excursionMode && !m_paths.isEmpty() && m_hasNote);
+    if (m_backButton) m_backButton->setVisible(!m_excursionMode && !m_hasNote && !m_paths.isEmpty());
+    updateDock();
+    rebuildTabs();
+    persistCurrentView();
 }
 
 void SourcePane::loadNoteDocuments(const QVector<QString> &paths, bool hasNote)
@@ -328,6 +372,7 @@ void SourcePane::setDocuments(const QVector<QString> &paths)
     }
     emit hasDocumentsChanged(hasDocuments);
     m_addButton->setVisible(!m_excursionMode);
+    if (m_backButton) m_backButton->setVisible(!m_excursionMode && !m_hasNote && hasDocuments);
     if (m_dock) m_dock->setVisible(!m_excursionMode);
     // A standalone document is deleted from Home; there is no note whose
     // source list could be edited here.

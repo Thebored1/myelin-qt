@@ -134,7 +134,8 @@ const char *kRole = "_themeRole";
 Role roleFor(const QString &name)
 {
     static const QHash<QString, Role> roles = {
-        {QStringLiteral("Ghost"), Ghost}, {QStringLiteral("Primary"), Primary},
+        {QStringLiteral("Ghost"), Ghost}, {QStringLiteral("SourceBackButton"), Ghost},
+        {QStringLiteral("Primary"), Primary},
         {QStringLiteral("Accent"), Accent}, {QStringLiteral("SourceTab"), SourceTab},
         {QStringLiteral("SourceTabActive"), SourceTabActive}, {QStringLiteral("Title"), Title},
         {QStringLiteral("TopBar"), TopBar}, {QStringLiteral("PaneHeader"), PaneHeader},

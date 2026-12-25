@@ -150,6 +150,13 @@ void MainWindow::buildUi()
     top->addSpacing(18);
     m_homeButton = ghost(tr("Home"), topBar, tr("Home: all work (Alt+Home)"));
     top->addWidget(m_homeButton);
+    m_compactWorksButton = ghost(tr("☰ Works"), topBar,
+                                 tr("Browse works and create new work"));
+    m_compactWorksButton->setObjectName(QStringLiteral("CompactWorksButton"));
+    m_compactWorksButton->setAccessibleName(tr("Browse works and create new work"));
+    m_compactWorksButton->setVisible(false);
+    top->addWidget(m_compactWorksButton);
+    connect(m_compactWorksButton, &QPushButton::clicked, this, &MainWindow::showCompactWorksMenu);
     m_exportButton = ghost(tr("Export"), topBar, tr("Export the current note or Canvas work (Ctrl+Shift+E)"));
     auto *helpButton = ghost(tr("Help"), topBar, tr("Keyboard shortcuts (F1)"));
     auto *settingsButton = ghost(tr("Settings"), topBar);
@@ -157,6 +164,10 @@ void MainWindow::buildUi()
     top->addWidget(settingsButton);
     top->addWidget(helpButton);
     top->addStretch(1);
+    m_activity = new ActivityBar(topBar);
+    m_activity->setMaximumWidth(340);
+    m_activity->setFixedHeight(24);
+    top->addWidget(m_activity);
     // The top bar is the window's title bar (VS Code style): window buttons
     // where the OS puts them, native traffic lights on macOS.
     WindowChrome::install(this, topBar, top);
@@ -167,6 +178,9 @@ void MainWindow::buildUi()
     // nothing to paint. Panels are rounded (Theme::RadiusPane) and float on
     // the frame with 8 px gaps.
     m_screens = new QStackedWidget(canvas);
+    // Hidden screens (the canvas header is wide) must not impose the window's
+    // minimum width; the visible screen still lays itself out normally.
+    m_screens->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     canvasLayout->addWidget(m_screens, 1);
 
     auto *home = new QWidget(m_screens);
@@ -845,8 +859,9 @@ void MainWindow::buildUi()
 
     // Home sidebar: part of the frame. Workspace card, navigation, notes.
     auto *sidebar = new QWidget(home);
-    // 248 px wide, but no width floor: it hides under 900 px (see
-    // eventFilter), and a floor would stop the window snapping narrow.
+    sidebar->setObjectName(QStringLiteral("HomeSidebar"));
+    // 248 px wide, but no width floor: it hides under 900 px (see resizeEvent),
+    // and a floor would stop the window snapping narrow.
     sidebar->setMinimumWidth(1);
     sidebar->setMaximumWidth(248);
     sidebar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
@@ -881,11 +896,9 @@ void MainWindow::buildUi()
     m_workFilter = new QComboBox(sidebar);
     m_workFilter->setObjectName(QStringLiteral("WorkFilter"));
     m_workFilter->setAccessibleName(tr("Work filter"));
-    m_workFilter->setToolTip(tr("Filter sidebar work by media type"));
+    m_workFilter->setToolTip(tr("Filter sidebar work by type"));
     m_workFilter->addItem(tr("All work"), 0);
     m_workFilter->addItem(tr("Notes"), 1);
-    m_workFilter->addItem(tr("Documents"), 2);
-    m_workFilter->addItem(tr("Images"), 3);
     m_workFilter->addItem(tr("Canvases"), 4);
     m_workFilter->setFixedHeight(26);
     m_workFilter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -942,7 +955,8 @@ void MainWindow::buildUi()
     // Actions sit on the breadcrumb row and the search on the tabs row, so
     // Home stays narrow enough for the window to snap to a third/half of
     // the screen (window managers refuse to snap a wider window).
-    m_deleteButton = ghost(tr("Delete"), homeMain, tr("Delete the selected work"));
+    m_deleteButton = ghost(tr("Delete work"), homeMain,
+                           tr("Delete the open note, canvas or document (right-click an imported copy to remove it)"));
     crumbRow->addWidget(m_deleteButton);
     m_newButton = new QPushButton(tr("Import media"), homeMain);
     m_newButton->setObjectName(QStringLiteral("Primary"));
@@ -957,7 +971,9 @@ void MainWindow::buildUi()
     // Workspace (individual copied items only). Followed by media-source tabs.
     m_homeScope = new SegmentedTabs({tr("Works"), tr("Workspace")}, homeMain);
     m_homeScope->setObjectName(QStringLiteral("HomeScope"));
-    m_homeScope->setAccessibleName(tr("Works or Workspace view"));
+    m_homeScope->setAccessibleName(tr("Works or Workspace media view"));
+    m_homeScope->setToolTip(tr("Works lists the notes and canvases themselves; "
+                                "Workspace lists every copied media item separately"));
     toolRow->addWidget(m_homeScope);
     toolRow->addSpacing(10);
     m_homeTabs = new SegmentedTabs({tr("All"), tr("Docs"), tr("Images"),
@@ -986,17 +1002,54 @@ void MainWindow::buildUi()
     m_homeSearchStatus->hide();
     homeMainLayout->addWidget(m_homeSearchStatus);
     m_homeSearchResults = new HomeSearchList(homeMain);
-    m_homeSearchResults->setMaximumHeight(250);
-    m_homeSearchResults->setMinimumHeight(150);
+    m_homeSearchResults->setMaximumHeight(220);
+    m_homeSearchResults->setMinimumHeight(0);
     homeMainLayout->addWidget(m_homeSearchResults);
+    // A quiet divider separates search results from the media table below;
+    // otherwise the last result reads as another table header.
+    m_homeSearchDivider = new QWidget(homeMain);
+    m_homeSearchDivider->setObjectName(QStringLiteral("HomeSearchDivider"));
+    auto *dividerLayout = new QHBoxLayout(m_homeSearchDivider);
+    dividerLayout->setContentsMargins(16, 6, 16, 6);
+    dividerLayout->setSpacing(0);
+    auto *dividerLine = new QWidget(m_homeSearchDivider);
+    dividerLine->setFixedHeight(1);
+    dividerLine->setAutoFillBackground(true);
+    {
+        QPalette pal = dividerLine->palette();
+        pal.setColor(QPalette::Window, Theme::Border);
+        dividerLine->setPalette(pal);
+    }
+    dividerLayout->addWidget(dividerLine);
+    m_homeSearchDivider->hide();
+    homeMainLayout->addWidget(m_homeSearchDivider);
     m_notesTable = new NotesTable(homeMain);
     homeMainLayout->addWidget(m_notesTable, 1);
+    auto *statsBar = new QWidget(homeMain);
+    statsBar->setObjectName(QStringLiteral("HomeStatsBar"));
+    statsBar->setFixedHeight(28);
+    auto *statsLayout = new QHBoxLayout(statsBar);
+    statsLayout->setContentsMargins(16, 4, 16, 0);
+    statsLayout->setSpacing(12);
+    m_homeStatsLeft = new QLabel(statsBar);
+    m_homeStatsLeft->setObjectName(QStringLiteral("StatusMono"));
+    m_homeStatsRight = new QLabel(statsBar);
+    m_homeStatsRight->setObjectName(QStringLiteral("StatusMono"));
+    m_homeStatsRight->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    statsLayout->addWidget(m_homeStatsLeft, 1);
+    statsLayout->addWidget(m_homeStatsRight);
+    homeMainLayout->addWidget(statsBar);
     homeLayout->addWidget(homeMain, 1);
-    // Narrow window: the sidebar steps aside (the table lists every note).
+    // Narrow window: the sidebar steps aside and the compact Works menu takes
+    // over the work list and New work action.
     m_homeSidebar = sidebar;
     home->installEventFilter(this);
     m_notesTable->activated = [this](const QString &id) {
-        if (id.startsWith(QStringLiteral("workspace:"))) return; // raw item, no work association
+        if (id.startsWith(QStringLiteral("workspace:"))) {
+            openWorkspaceItem(id.mid(10));
+            showNoteScreen();
+            return;
+        }
         if (id.startsWith(QStringLiteral("media:"))) {
             const QByteArray sha = QByteArray::fromHex(id.mid(6).toLatin1());
             for (const SourceLibrary::Entry &entry : std::as_const(m_libraryEntries)) {
@@ -1011,8 +1064,10 @@ void MainWindow::buildUi()
                     // (or standalone image document) instead of a modal window.
                     if (!entry.workIds.isEmpty()) {
                         openWork(entry.workIds.first());
-                        showNoteScreen();
+                    } else {
+                        openWorkspaceItem(entry.paths.first());
                     }
+                    showNoteScreen();
                     return;
                 }
                 showSourceExcursion(entry.paths.first(), 0, QRectF());
@@ -1023,17 +1078,28 @@ void MainWindow::buildUi()
         openWork(id);
         showNoteScreen();
     };
+    m_notesTable->contextRequested = [this](const QString &id, const QPoint &globalPos) {
+        showMediaContextMenu(id, globalPos);
+    };
     // Sidebar work list is independent: its dropdown only filters the sidebar.
     connect(m_workFilter, qOverload<int>(&QComboBox::currentIndexChanged), this,
             [this](int) { populateWorkList(true); });
     // Main media tabs filter only Home's table/search content, never the sidebar.
     m_homeTabs->changed = [this](int) {
         updateHomeCrumb();
-        rebuildRecent();
+        if (m_search && !m_search->text().trimmed().isEmpty()) rebuildHomeSearchList();
+        else rebuildRecent();
     };
+    // Works and Workspace list different things: a search belongs to the one
+    // it was typed in, so switching starts over.
     m_homeScope->changed = [this](int) {
         updateHomeCrumb();
-        rebuildRecent();
+        if (m_search->text().isEmpty()) {
+            rebuildRecent();
+            return;
+        }
+        m_search->clear(); // rebuilds the list through clearHomeSearch()
+        m_filterTimer->stop();
     };
 
     // Sources pane (styles itself as a pane)
@@ -1094,9 +1160,6 @@ void MainWindow::buildUi()
     m_status->setObjectName(QStringLiteral("StatusMono"));
     footer->addWidget(m_status);
     footer->addStretch(1);
-    m_activity = new ActivityBar(editor);
-    footer->addWidget(m_activity);
-    footer->addSpacing(10);
     auto *autosave = new QLabel(tr("AUTOSAVE"), editor);
     autosave->setObjectName(QStringLiteral("Pill"));
     footer->addWidget(autosave);
@@ -1129,6 +1192,7 @@ void MainWindow::buildUi()
     });
 
     setCentralWidget(canvas);
+    setMinimumSize(766, 586);
     resize(1360, 860);
     // The app opens on Home.
     m_screens->setCurrentWidget(m_homeScreen);

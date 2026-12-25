@@ -2,7 +2,9 @@
 
 #include "paragraphsplit.h"
 #include "pdfiumlib.h"
+#include "formulastore.h"
 #include "ocr.h"
+#include "ocrlayout.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -16,6 +18,7 @@
 #include <QThread>
 
 #include <algorithm>
+#include <memory>
 #include <cmath>
 
 namespace {
@@ -936,20 +939,47 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     }
     return out;
 }
-QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &docSha)
+QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &docSha,
+                                       const QVector<int> &furniture = {},
+                                       const QVector<QRectF> &displays = {})
 {
+    // Paragraphs keep the refined page's order: Tesseract's reading order,
+    // which follows columns (and both pages of a two-up scan). Sorting by
+    // position would interleave the columns.
     QVector<SourceBlock> out;
-    QRectF pageRect(QPointF(0, 0), page.pageSize);
-    struct Ordered
-    {
-        SourceBlock block;
-        qreal top = 0;
-        qreal left = 0;
-    };
-    QVector<Ordered> ordered;
-    ordered.reserve(page.paragraphs.size() + page.visuals.size());
-    for (const OcrParagraph &para : page.paragraphs) {
+    const QRectF pageRect(QPointF(0, 0), page.pageSize);
+    const QByteArray visualFingerprint = QCryptographicHash::hash(
+        // An overlay page is the same whole-image figure as without its text.
+        page.overlay ? QByteArrayLiteral("image") : QByteArrayLiteral("ocr-visual"),
+        QCryptographicHash::Sha256);
+    const qreal body = OcrLayout::bodyHeight(page);
+    QVector<SourceBlock> text;
+    text.reserve(page.paragraphs.size());
+    for (int i = 0; i < page.paragraphs.size(); ++i) {
+        const OcrParagraph &para = page.paragraphs.at(i);
         if (para.text.trimmed().isEmpty()) continue;
+        if (para.kind == QLatin1String("table") || para.kind == QLatin1String("formula")) {
+            // Shown as the scan itself, so rows and mathematics keep their
+            // layout; the OCR text stays in the page for search and is the
+            // crop's selectable text.
+            SourceBlock crop;
+            crop.docSha256 = docSha;
+            crop.recipe = QStringLiteral("visual");
+            crop.recipeVersion = SourceBlockRules::kVisualRecipeVersion;
+            crop.page = page.page;
+            // Room for ink beyond the word boxes (accents, fraction bars),
+            // less above and below where the neighbouring lines are.
+            crop.box = para.box.adjusted(-0.4 * body, -0.2 * body, 0.4 * body, 0.2 * body)
+                           .intersected(pageRect);
+            crop.textStart = -1;
+            crop.textEnd = -1;
+            crop.kind = para.kind;
+            crop.visualFingerprint = visualFingerprint;
+            crop.id = SourceBlockRules::makeVisualId(docSha, crop.page, crop.box,
+                                                     crop.visualFingerprint, crop.recipeVersion);
+            text.append(crop);
+            continue;
+        }
         SourceBlock block;
         block.docSha256 = docSha;
         block.recipe = QStringLiteral("ocr");
@@ -963,13 +993,17 @@ QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &do
         block.textStart = para.start;
         block.textEnd = para.end;
         block.text = para.text;
-        block.kind = para.kind.isEmpty() ? QStringLiteral("paragraph") : para.kind;
+        // Running heads and page numbers stay searchable but out of the
+        // reading column, like native margin blocks. So does lettering over a
+        // picture: the picture already shows it.
+        block.kind = page.overlay || furniture.contains(i) ? QStringLiteral("margin")
+                   : para.kind.isEmpty() ? QStringLiteral("paragraph") : para.kind;
         block.id = SourceBlockRules::makeOcrId(docSha, block.page, block.box, block.text,
                                                block.recipeVersion);
-        ordered.append({block, block.box.top(), block.box.left()});
+        text.append(block);
     }
-    const QByteArray visualFingerprint = QCryptographicHash::hash(
-        QByteArrayLiteral("ocr-visual"), QCryptographicHash::Sha256);
+
+    QVector<SourceBlock> visuals;
     for (const QRectF &raw : page.visuals) {
         QRectF box = raw.intersected(pageRect);
         if (box.width() < 4 || box.height() < 1) continue;
@@ -983,24 +1017,96 @@ QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &do
         block.box = box;
         block.textStart = -1;
         block.textEnd = -1;
-        block.text.clear();
         block.kind = QStringLiteral("figure");
         block.visualFingerprint = visualFingerprint;
         block.id = SourceBlockRules::makeVisualId(docSha, block.page, block.box,
                                                   block.visualFingerprint, block.recipeVersion);
-        ordered.append({block, block.box.top(), block.box.left()});
+        visuals.append(block);
     }
-    std::sort(ordered.begin(), ordered.end(), [](const Ordered &a, const Ordered &b) {
-        if (qAbs(a.top - b.top) > 1.0) return a.top < b.top;
-        if (qAbs(a.left - b.left) > 1.0) return a.left < b.left;
-        return a.block.recipe < b.block.recipe;
+    // Displayed formulas Tesseract read nothing of: without a block of their
+    // own the reading column would skip them.
+    for (const QRectF &display : displays) {
+        auto shows = [&](const SourceBlock &block) {
+            return block.recipe == QLatin1String("visual") && block.box.contains(display.center());
+        };
+        if (std::any_of(text.cbegin(), text.cend(), shows)
+            || std::any_of(visuals.cbegin(), visuals.cend(), shows)) {
+            continue;
+        }
+        SourceBlock block;
+        block.docSha256 = docSha;
+        block.recipe = QStringLiteral("visual");
+        block.recipeVersion = SourceBlockRules::kVisualRecipeVersion;
+        block.page = page.page;
+        block.box = display.adjusted(-0.4 * body, -0.2 * body, 0.4 * body, 0.2 * body)
+                        .intersected(pageRect);
+        block.textStart = -1;
+        block.textEnd = -1;
+        block.kind = QStringLiteral("formula");
+        block.visualFingerprint = visualFingerprint;
+        block.id = SourceBlockRules::makeVisualId(docSha, block.page, block.box,
+                                                  block.visualFingerprint, block.recipeVersion);
+        visuals.append(block);
+    }
+    std::stable_sort(visuals.begin(), visuals.end(), [](const SourceBlock &a, const SourceBlock &b) {
+        return a.box.top() < b.box.top();
     });
-    out.reserve(ordered.size());
-    for (int i = 0; i < ordered.size(); ++i) {
-        SourceBlock block = ordered.at(i).block;
-        block.order = i;
-        out.append(block);
+
+    // A figure goes after the last paragraph of its column that ends above
+    // it (so before its caption); with none, before the first paragraph of
+    // its column below it; with no column, by height on the page.
+    auto sameColumn = [](const QRectF &a, const QRectF &b) {
+        const qreal shorter = qMin(a.width(), b.width());
+        const qreal shared = qMin(a.right(), b.right()) - qMax(a.left(), b.left());
+        return shorter > 0 && shared >= shorter * 0.3;
+    };
+    QVector<QVector<SourceBlock>> after(text.size() + 1);  // after[i+1]: after text i
+    for (const SourceBlock &visual : std::as_const(visuals)) {
+        const qreal slack = visual.box.height() * 0.1;
+        int slot = -1;
+        // A caption just under the figure (same column) takes it along,
+        // whatever else (an epigraph beside it) comes between in reading.
+        for (int i = 0; i < text.size() && slot < 0; ++i) {
+            const SourceBlock &caption = text.at(i);
+            if (caption.kind == QLatin1String("caption") && sameColumn(caption.box, visual.box)
+                && caption.box.top() >= visual.box.bottom() - slack
+                && caption.box.top() - visual.box.bottom() <= qMax<qreal>(slack, caption.box.height() * 4)) {
+                slot = i;
+            }
+        }
+        if (slot < 0) {
+            for (int i = 0; i < text.size(); ++i) {
+                if (text.at(i).kind == QLatin1String("margin")) continue;
+                if (sameColumn(text.at(i).box, visual.box)
+                    && text.at(i).box.bottom() <= visual.box.top() + slack) {
+                    slot = i + 1;
+                }
+            }
+        }
+        if (slot < 0) {
+            for (int i = 0; i < text.size() && slot < 0; ++i) {
+                if (text.at(i).kind != QLatin1String("margin")
+                    && sameColumn(text.at(i).box, visual.box)
+                    && text.at(i).box.top() >= visual.box.top()) {
+                    slot = i;
+                }
+            }
+        }
+        if (slot < 0) {
+            slot = 0;
+            for (int i = 0; i < text.size(); ++i) {
+                if (text.at(i).box.top() < visual.box.top()) slot = i + 1;
+            }
+        }
+        after[slot].append(visual);
     }
+    out.reserve(text.size() + visuals.size());
+    for (int i = 0; i <= text.size(); ++i) {
+        out += after.at(i);
+        if (i < text.size()) out.append(text.at(i));
+    }
+    for (int i = 0; i < out.size(); ++i) out[i].order = i;
+
     if (out.isEmpty() && pageRect.width() > 0 && pageRect.height() > 0) {
         SourceBlock visual;
         visual.docSha256 = docSha;
@@ -1117,6 +1223,39 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
         const int pages = document.pageCount();
         const QString recipe = Ocr::recipe();
         const bool hasOcr = OcrCache::instance().hasOcrPages(docSha, recipe);
+        // OCR pages are read once; running heads are told from headings by
+        // repeating on the edges of other pages, so count edge keys first.
+        QVector<OcrPage> ocrPages(hasOcr ? pages : 0);
+        QVector<char> haveOcr(hasOcr ? pages : 0, 0);
+        QHash<QString, int> edgeKeyPages;
+        for (int page = 0; hasOcr && page < pages; ++page) {
+            if (QThread::currentThread()->isInterruptionRequested()) break;
+            OcrPage &ocr = ocrPages[page];
+            if (!OcrCache::instance().page(docSha, page, &ocr, recipe) || !ocr.valid()) continue;
+            haveOcr[page] = 1;
+            QSet<QString> keys;
+            for (const OcrLayout::EdgeLine &edge : OcrLayout::edgeLines(ocr)) {
+                if (!edge.key.isEmpty()) keys.insert(edge.key);
+            }
+            for (const QString &key : std::as_const(keys)) ++edgeKeyPages[key];
+        }
+        // Displayed formulas the formula worker has found so far: Tesseract
+        // reads many of them as prose (about 220 of 1543 in Coxeter).
+        std::unique_ptr<FormulaStore> formulas;
+        QString formulaRecipe;
+        if (hasOcr && QFileInfo::exists(FormulaStore::defaultPath())) {
+            formulas = std::make_unique<FormulaStore>(FormulaStore::defaultPath());
+            if (formulas->open()) formulaRecipe = FormulaModels::recipe();
+            else formulas.reset();
+        }
+        auto displaysOf = [&](int page) {
+            QVector<QRectF> boxes;
+            if (!formulas) return boxes;
+            for (const FormulaRecord &r : formulas->page(docSha, page, formulaRecipe)) {
+                if (r.kind == QLatin1String("display")) boxes.append(r.box);
+            }
+            return boxes;
+        };
         QVector<SourceBlock> all;
         for (int page = 0; page < pages; ++page) {
             if (QThread::currentThread()->isInterruptionRequested()) {
@@ -1127,10 +1266,18 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
             const QString text = document.getAllText(page).text();
             const QSizeF pageSize = document.pagePointSize(page);
             QVector<SourceBlock> blocks;
-            OcrPage ocr;
-            if (hasOcr
-                && OcrCache::instance().page(docSha, page, &ocr, recipe) && ocr.valid()) {
-                const QVector<SourceBlock> ocrBlocks = blocksFromOcrPage(ocr, docSha);
+            if (hasOcr && haveOcr.at(page)) {
+                const QVector<QRectF> displays = displaysOf(page);
+                OcrPage &ocr = ocrPages[page];
+                const QVector<int> furniture = OcrLayout::furniture(ocr, edgeKeyPages);
+                QVector<SourceBlock> ocrBlocks;
+                if (displays.isEmpty()) {
+                    ocrBlocks = blocksFromOcrPage(ocr, docSha, furniture);
+                } else {
+                    // Cutting renumbers the paragraphs: mark the furniture first.
+                    for (const int i : furniture) ocr.paragraphs[i].kind = QStringLiteral("margin");
+                    ocrBlocks = blocksFromOcrPage(OcrLayout::withDisplays(ocr, displays), docSha, {}, displays);
+                }
                 if (!text.trimmed().isEmpty()) {
                     // Mixed page: preserve exact native text blocks and add
                     // OCR blocks for the scanned body only.

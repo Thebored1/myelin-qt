@@ -4,6 +4,7 @@
 //  - MainWindow must save notes/canvases on switch and close;
 //  - background index workers must shut down promptly.
 #include "anchor.h"
+#include "activitybar.h"
 #include "canvasstore.h"
 #include "documentstore.h"
 #include "canvascuration.h"
@@ -17,9 +18,14 @@
 #include "homewidgets.h"
 #include "exporter.h"
 #include "historystore.h"
+#include "imageview.h"
+#include "notestore.h"
+#include "ocr.h"
+#include "ocrindex.h"
 #include "paragraphindex.h"
 #include "pdfselectionview.h"
 #include "searchindex.h"
+#include "searchpalette.h"
 #include "sourcemark.h"
 #include "sourceblock.h"
 #include "sourcelibrary.h"
@@ -35,12 +41,16 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMessageBox>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLineF>
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QPointingDevice>
 #include <QWheelEvent>
 #include <QPlainTextEdit>
@@ -52,6 +62,7 @@
 #include <QTest>
 #include <QTextBlock>
 #include <QTextCursor>
+#include <QSet>
 #include <QThread>
 #include <QTimer>
 
@@ -349,6 +360,24 @@ int main(int argc, char **argv)
             index.indexSource(QStringLiteral("note"), sandbox.filePath(QStringLiteral("missing.txt")));
         }
         check(timer.elapsed() < 5000, "paragraph index destruction with queued source is prompt");
+
+        {
+            SearchIndex index(sandbox.filePath(QStringLiteral("relaxed-search.sqlite")));
+            index.indexNote(QStringLiteral("n1"), QStringLiteral("Exact"), QStringLiteral("wifi and network setup"));
+            index.indexNote(QStringLiteral("n2"), QStringLiteral("Partial"), QStringLiteral("network topology"));
+            index.indexNote(QStringLiteral("n3"), QStringLiteral("Noise"), QStringLiteral("a master's in philosophy"));
+            index.indexNote(QStringLiteral("n4"), QStringLiteral("Noise2"), QStringLiteral("once upon a time"));
+            index.indexNote(QStringLiteral("n5"), QStringLiteral("Phrase"), QStringLiteral("once in a lifetime"));
+            index.flush();
+            const QVector<SearchIndex::Hit> hits =
+                index.search(QStringLiteral("wifi network"), 10);
+            check(hits.size() == 1 && hits.at(0).noteId == QStringLiteral("n1"),
+                  "multi-word search returns only documents containing all query words");
+            const QVector<SearchIndex::Hit> phraseHits =
+                index.search(QStringLiteral("once in a lifetime"), 10);
+            check(phraseHits.size() == 1 && phraseHits.at(0).noteId == QStringLiteral("n5"),
+                  "phrase search returns the exact phrase, not unrelated single-word matches");
+        }
     }
 
     // MainWindow persistence: note edits flush on switch (create another
@@ -627,6 +656,21 @@ int main(int argc, char **argv)
                       && homeScope->label(1) == QStringLiteral("Workspace"),
                   "Works/Workspace scope selector is present");
             check(!sourcesSidebar, "Sources library is removed from the Home sidebar");
+            {
+                auto *homeSidebar = window.findChild<QWidget *>(QStringLiteral("HomeSidebar"));
+                auto *compactWorks = window.findChild<QPushButton *>(QStringLiteral("CompactWorksButton"));
+                const QSize restore = window.size();
+                window.resize(820, 700);
+                settle(30);
+                check(homeSidebar && compactWorks && !homeSidebar->isVisible()
+                          && compactWorks->isVisible(),
+                      "narrow Home steps the sidebar aside for a compact Works menu");
+                window.resize(restore);
+                settle(30);
+                check(homeSidebar && compactWorks && homeSidebar->isVisible()
+                          && !compactWorks->isVisible(),
+                      "wide Home restores the sidebar and hides the compact Works menu");
+            }
             check(homeTabs && homeTabs->count() == 5
                       && homeTabs->label(0) == QStringLiteral("All")
                       && homeTabs->label(1) == QStringLiteral("Docs")
@@ -640,13 +684,11 @@ int main(int argc, char **argv)
             }
             check(hasImportPrimary, "top-right New work action is replaced by Import media");
             if (workFilter && workList && workTable && homeTabs) {
-                check(workFilter->count() == 5
+                check(workFilter->count() == 3
                           && workFilter->itemText(0) == QStringLiteral("All work")
                           && workFilter->itemText(1) == QStringLiteral("Notes")
-                          && workFilter->itemText(2) == QStringLiteral("Documents")
-                          && workFilter->itemText(3) == QStringLiteral("Images")
-                          && workFilter->itemText(4) == QStringLiteral("Canvases"),
-                      "work dropdown offers All/Notes/Documents/Images/Canvases");
+                          && workFilter->itemText(2) == QStringLiteral("Canvases"),
+                      "work dropdown offers All/Notes/Canvases");
                 check(workList->isVisible() && workList->count() > 0,
                       "sidebar work list is visible and populated");
                 auto tags = [workList] {
@@ -662,6 +704,14 @@ int main(int argc, char **argv)
                           && tags().contains(QStringLiteral("CANVAS")),
                       "All work list shows Note and Canvas media tags");
                 const int allRows = workTable->rowCount();
+                QStringList homeKinds;
+                for (const NotesTable::Row &row : workTable->rows()) homeKinds.append(row.kindTag);
+                check(allRows > 0 && allRows == workList->count() && !homeTabs->isVisible()
+                          && std::all_of(homeKinds.cbegin(), homeKinds.cend(), [](const QString &tag) {
+                                 return tag == QStringLiteral("NOTE")
+                                     || tag == QStringLiteral("CANVAS");
+                             }),
+                      "Works tab lists notes and canvases themselves, not media files");
                 workFilter->setCurrentIndex(1);
                 settle(20);
                 QStringList noteTags = tags();
@@ -669,7 +719,7 @@ int main(int argc, char **argv)
                                                         [](const QString &t) { return t == QStringLiteral("NOTE"); })
                           && workTable->rowCount() == allRows,
                       "Notes dropdown filters the sidebar only, independent of Home table");
-                workFilter->setCurrentIndex(4);
+                workFilter->setCurrentIndex(2);
                 settle(20);
                 QStringList canvasTags = tags();
                 check(!canvasTags.isEmpty()
@@ -695,41 +745,27 @@ int main(int argc, char **argv)
                     documents->createFromFile(imagePath);
                     documents->createFromFile(imagePath); // second individual copy
                     documents->createFromFile(textPath);
-                    for (int attempt = 0; attempt < 100 && workTable->rowCount() != 2; ++attempt) {
+                    if (homeScope) {
+                        homeScope->setCurrent(1); // Workspace shows unattached imported media
+                        homeScope->changed(homeScope->current());
+                    }
+                    for (int attempt = 0; attempt < 100 && workTable->rowCount() != 3; ++attempt) {
                         settle(10);
                     }
                     settle(20);
+                    check(homeTabs->isVisible(),
+                          "Workspace shows the media type tabs");
                 }
                 const int sidebarAll = workList->count();
-                check(sidebarAll >= 4 && tags().contains(QStringLiteral("IMG"))
-                          && tags().contains(QStringLiteral("TXT")),
-                      "imported media copies appear as work in the independent sidebar");
-                homeTabs->setCurrent(2); // Images
-                homeTabs->changed(homeTabs->current());
-                settle(30);
-                const QStringList sidebarDuringImages = tags();
-                check(workTable->rowCount() == 1
-                          && sidebarDuringImages.contains(QStringLiteral("IMG"))
-                          && sidebarDuringImages.contains(QStringLiteral("NOTE"))
-                          && sidebarDuringImages.contains(QStringLiteral("CANVAS"))
-                          && workList->count() == sidebarAll,
-                      "Images tab shows copied image media; sidebar stays complete and independent");
-                homeTabs->setCurrent(1); // Docs
-                homeTabs->changed(homeTabs->current());
-                settle(20);
-                check(workTable->rowCount() == 1 && workList->count() == sidebarAll,
-                      "Docs tab shows copied text/docs media; sidebar stays unchanged");
-                homeTabs->setCurrent(3); // PDFs
-                homeTabs->changed(homeTabs->current());
-                settle(20);
-                check(workList->count() == sidebarAll && workTable->rowCount() == 0,
-                      "PDFs tab shows no non-PDF work and leaves sidebar unaffected");
-                homeTabs->setCurrent(0); // All imported media
-                homeTabs->changed(homeTabs->current());
-                settle(20);
-                check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
-                      "All media tab restores Works-mode grouped identity rows");
+                check(!tags().contains(QStringLiteral("IMG"))
+                          && !tags().contains(QStringLiteral("TXT")),
+                      "unattached imported media does not appear as work in the sidebar");
                 if (homeScope) {
+                    homeScope->setCurrent(0); // Works
+                    homeScope->changed(homeScope->current());
+                    settle(20);
+                    check(workTable->rowCount() == allRows && !homeTabs->isVisible(),
+                          "Works still lists works themselves and excludes unattached imported media");
                     homeScope->setCurrent(1); // Workspace: individual items only
                     homeScope->changed(homeScope->current());
                     settle(20);
@@ -737,21 +773,263 @@ int main(int argc, char **argv)
                           "Workspace mode lists every individual copied item (duplicate images separately)");
                     homeTabs->setCurrent(2); // Images
                     homeTabs->changed(homeTabs->current());
-                    settle(20);
-                    check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
-                          "Workspace Images shows individual image copies without touching sidebar");
+                    settle(30);
+                    check(workTable->rowCount() == 2
+                              && workTable->viewMode() == NotesTable::ViewMode::Grid
+                              && workList->count() == sidebarAll,
+                          "Workspace Images shows individual image cards in grid without touching sidebar");
                     homeTabs->setCurrent(1); // Docs
                     homeTabs->changed(homeTabs->current());
                     settle(20);
-                    check(workTable->rowCount() == 1,
+                    check(workTable->rowCount() == 1
+                              && workTable->viewMode() == NotesTable::ViewMode::Table,
                           "Workspace Docs shows individual document items");
-                    homeScope->setCurrent(0); // back to Works
-                    homeScope->changed(homeScope->current());
-                    homeTabs->setCurrent(0);
+                    homeTabs->setCurrent(3); // PDFs
                     homeTabs->changed(homeTabs->current());
                     settle(20);
-                    check(workTable->rowCount() == 2 && workList->count() == sidebarAll,
-                          "Works scope restores grouped Works rows");
+                    check(workList->count() == sidebarAll && workTable->rowCount() == 0,
+                          "PDFs tab shows no non-PDF media and leaves sidebar unaffected");
+                    homeTabs->setCurrent(0); // All imported media
+                    homeTabs->changed(homeTabs->current());
+                    settle(20);
+
+                    // Workspace items are viewable directly inside the main window,
+                    // and editing a workspace PDF automatically creates a new work.
+                    if (documents) {
+                        const QString pdfPath = sandbox.filePath(QStringLiteral("workspace-edit.pdf"));
+                        {
+                            QPdfWriter writer(pdfPath);
+                            writer.setPageSize(QPageSize(QPageSize::A4));
+                            QPainter pdfPainter(&writer);
+                            pdfPainter.drawText(100, 100, QStringLiteral("Workspace PDF line"));
+                        }
+                        const SourceDocument pdfDoc = documents->createFromFile(pdfPath);
+                        check(!pdfDoc.id.isEmpty(), "Workspace PDF imported into DocumentStore");
+                        QString imgDocPath;
+                        for (const SourceDocument &doc : documents->documents()) {
+                            if (doc.path.endsWith(QLatin1String(".png"), Qt::CaseInsensitive)) {
+                                imgDocPath = doc.path;
+                                break;
+                            }
+                        }
+                        for (int attempt = 0; attempt < 100 && workTable->rowCount() != 4; ++attempt) {
+                            settle(10);
+                        }
+                        homeScope->setCurrent(1); // Workspace
+                        homeScope->changed(homeScope->current());
+                        settle(20);
+                        NoteStore *noteStore = window.findChild<NoteStore *>();
+                        const int notesBefore = noteStore ? noteStore->notes().size() : 0;
+                        const int docsBefore = documents->documents().size();
+                        if (!imgDocPath.isEmpty() && workTable->activated) {
+                            workTable->activated(QStringLiteral("workspace:") + imgDocPath);
+                            settle(30);
+                            auto *imageView = window.findChild<ImageSourceView *>();
+                            check(imageView && imageView->isVisible() && !imageView->image().isNull(),
+                                  "Workspace image opens directly inside the main window");
+                            check(noteStore && noteStore->notes().size() == notesBefore
+                                      && documents->documents().size() == docsBefore,
+                                  "Viewing a Workspace image creates no new work");
+                            check(!window.findChild<QPushButton *>(QStringLiteral("BackButton")),
+                                  "The top bar has no Back button");
+                            auto *backBtn = window.findChild<QPushButton *>(
+                                QStringLiteral("SourceBackButton"));
+                            check(backBtn && backBtn->isVisible() && backBtn->isEnabled(),
+                                  "Back sits beside the name of an open Workspace item");
+                            if (backBtn) {
+                                backBtn->click();
+                                settle(20);
+                                check(homeScope->isVisible(),
+                                      "Clicking Back returns from Workspace item to Home");
+                            } else {
+                                window.showHome();
+                                settle(20);
+                            }
+                        }
+                        if (!pdfDoc.path.isEmpty() && workTable->activated) {
+                            workTable->activated(QStringLiteral("workspace:") + pdfDoc.path);
+                            settle(30);
+                            PdfSelectionView *pdfView = nullptr;
+                            for (QWidget *w : window.findChildren<QWidget *>()) {
+                                if (auto *v = dynamic_cast<PdfSelectionView *>(w)) {
+                                    pdfView = v;
+                                    break;
+                                }
+                            }
+                            check(pdfView && pdfView->isVisible(),
+                                  "Workspace PDF opens directly inside the main window");
+                            check(noteStore && noteStore->notes().size() == notesBefore,
+                                  "Viewing a Workspace PDF creates no work before editing");
+                            SourceMark mark;
+                            mark.id = QStringLiteral("ws-mark-1");
+                            mark.page = 0;
+                            mark.kind = SourceMarkKind::Box;
+                            mark.rect = QRectF(20, 20, 80, 40);
+                            mark.color = QColor(255, 180, 40);
+                            mark.width = 2.0;
+                            mark.created = mark.modified = QDateTime::currentDateTime();
+                            pdfView->addAnnotation(mark);
+                            settle(30);
+                            check(noteStore && noteStore->notes().size() == notesBefore + 1,
+                                  "Editing a Workspace PDF automatically creates a new Note work");
+                            check(pdfView->annotations().size() == 1,
+                                  "PDF edit mark stays visible after automatic work creation");
+                            auto *noteBack = window.findChild<QPushButton *>(
+                                QStringLiteral("SourceBackButton"));
+                            check(noteBack && !noteBack->isVisible(),
+                                  "Back beside the name is only for media, not a note's sources");
+                            SourceMark mark2 = mark;
+                            mark2.id = QStringLiteral("ws-mark-2");
+                            mark2.rect = QRectF(30, 70, 80, 40);
+                            pdfView->addAnnotation(mark2);
+                            settle(20);
+                            check(noteStore && noteStore->notes().size() == notesBefore + 1,
+                                  "Subsequent edits on the promoted PDF stay in the same new work");
+                            window.showHome();
+                            settle(20);
+                            homeScope->setCurrent(0); // Works lists the new Note work
+                            homeScope->changed(homeScope->current());
+                            for (int attempt = 0; attempt < 100 && workTable->rowCount() != allRows + 1; ++attempt) {
+                                settle(10);
+                            }
+                            check(workTable->rowCount() == allRows + 1,
+                                  "Promoted Workspace PDF creates a new Note work shown under Works");
+
+                            // A failed copy leaves no empty note, says so, and
+                            // the next edit retries.
+                            workTable->activated(QStringLiteral("workspace:") + pdfDoc.path);
+                            settle(50);
+                            const QFileDevice::Permissions readable = QFile::permissions(pdfDoc.path);
+                            QFile::setPermissions(pdfDoc.path, QFileDevice::Permissions());
+                            const bool unreadable = !QFile(pdfDoc.path).open(QIODevice::ReadOnly);
+                            if (unreadable) { // root reads anything
+                                SourceMark mark3 = mark;
+                                mark3.id = QStringLiteral("ws-mark-3");
+                                mark3.rect = QRectF(40, 120, 80, 40);
+                                pdfView->addAnnotation(mark3);
+                                settle(20);
+                                check(noteStore && noteStore->notes().size() == notesBefore + 1,
+                                      "A Workspace PDF that can't be copied leaves no empty note");
+                                auto *warning = window.findChild<QMessageBox *>(
+                                    QStringLiteral("PromotionFailed"));
+                                check(warning && warning->isVisible(),
+                                      "A failed copy into a new note is reported");
+                                if (warning) warning->close();
+                                settle(20);
+                                QFile::setPermissions(pdfDoc.path, readable);
+                                SourceMark mark4 = mark;
+                                mark4.id = QStringLiteral("ws-mark-4");
+                                mark4.rect = QRectF(50, 170, 80, 40);
+                                pdfView->addAnnotation(mark4);
+                                settle(30);
+                                check(noteStore && noteStore->notes().size() == notesBefore + 2,
+                                      "The next edit retries creating the work");
+                            }
+                            QFile::setPermissions(pdfDoc.path, readable);
+                            window.showHome();
+                            settle(20);
+                        }
+                        homeScope->setCurrent(0);
+                        homeScope->changed(homeScope->current());
+                        settle(20);
+                        auto *activityBar = window.findChild<ActivityBar *>();
+                        check(activityBar && activityBar->parentWidget()
+                                  && activityBar->parentWidget()->objectName() == QLatin1String("TopBar"),
+                              "ActivityBar lives in TopBar so background OCR/indexing is visible on Home");
+                        if (activityBar) {
+                            activityBar->setJob(QStringLiteral("test:ocr"), QStringLiteral("OCR image.png"), 1, 3);
+                            settle(360);
+                            check(activityBar->isVisible()
+                                      && activityBar->currentText().contains(QStringLiteral("1/3")),
+                                  "ActivityBar displays progress while on Home");
+                            activityBar->finishJob(QStringLiteral("test:ocr"));
+                        }
+                        auto *statsBar = window.findChild<QWidget *>(QStringLiteral("HomeStatsBar"));
+                        check(statsBar && statsBar->isVisible(), "Home stats bar is visible");
+                        if (statsBar) {
+                            QStringList statTexts;
+                            for (QLabel *lbl : statsBar->findChildren<QLabel *>()) {
+                                statTexts.append(lbl->text());
+                            }
+                            const QString combined = statTexts.join(QStringLiteral(" | "));
+                            check(combined.contains(QStringLiteral("workspace files"))
+                                      && combined.contains(QStringLiteral("works"))
+                                      && combined.contains(QStringLiteral("OCR")),
+                                  "Home stats bar reports workspace counts, works and OCR status");
+                        }
+                        auto *searchResults = dynamic_cast<HomeSearchList *>(
+                            window.findChild<QListWidget *>(QStringLiteral("HomeSearchResults")));
+                        check(searchResults != nullptr, "HomeSearchResults list is exposed");
+                        if (searchResults) {
+                            HomeSearch::Item hit;
+                            hit.workId = pdfDoc.id;
+                            hit.path = imgDocPath;
+                            hit.page = 0;
+                            hit.title = QStringLiteral("match-img");
+                            hit.kind = QStringLiteral("p. 1");
+                            hit.snippet = QStringLiteral("ocr match snippet");
+                            searchResults->setSearchItems({hit});
+                            check(searchResults->count() == 1 && searchResults->isVisible(),
+                                  "HomeSearchResults displays matched image entries");
+                            searchResults->setSearchItems({});
+                        }
+
+                        // A search survives opening a result and coming back,
+                        // and ends when switching between Works and Workspace.
+                        QLineEdit *homeSearch = nullptr;
+                        for (QLineEdit *line : window.findChildren<QLineEdit *>()) {
+                            if (line->placeholderText() == QStringLiteral("Search all media…")) homeSearch = line;
+                        }
+                        check(homeSearch != nullptr, "Home search field is exposed");
+                        if (homeSearch && searchResults) {
+                            homeScope->setCurrent(1); // Workspace
+                            settle(20);
+                            const QString term = QStringLiteral("workspace pdf");
+                            homeSearch->setText(term);
+                            for (int attempt = 0; attempt < 1000 && searchResults->count() == 0; ++attempt) {
+                                settle(10);
+                            }
+                            const int hits = searchResults->count();
+                            const int shown = workTable->rowCount();
+                            check(hits > 0 && shown > 0, "Home search finds the Workspace PDF");
+                            if (hits > 0) {
+                                emit searchResults->itemActivated(searchResults->item(0));
+                                settle(40);
+                                check(!homeScope->isVisible(), "Activating a search result opens it");
+                                check(homeSearch->text() == term, "Opening a search result keeps the search");
+                                window.showHome();
+                                settle(40);
+                                check(homeSearch->text() == term && searchResults->isVisible()
+                                          && searchResults->count() == hits
+                                          && workTable->rowCount() == shown,
+                                      "Returning Home shows the same search results");
+                                SearchIndex::Hit paletteHit;
+                                paletteHit.kind = SearchIndex::Hit::Page;
+                                paletteHit.noteId = pdfDoc.id;
+                                paletteHit.path = pdfDoc.path;
+                                auto *palette = window.findChild<SearchPalette *>();
+                                check(palette != nullptr, "Ctrl+K palette is exposed");
+                                if (palette) emit palette->activated(paletteHit);
+                                settle(40);
+                                window.showHome();
+                                settle(40);
+                                check(homeSearch->text() == term && searchResults->count() == hits,
+                                      "Opening a Ctrl+K result keeps the Home search");
+                            }
+                            homeScope->setCurrent(0); // Works
+                            settle(20);
+                            check(homeSearch->text().isEmpty() && searchResults->isHidden(),
+                                  "Switching to Works clears the search and its results");
+                            homeSearch->setText(term);
+                            homeScope->setCurrent(1); // before the search has run
+                            settle(400);
+                            check(homeSearch->text().isEmpty() && searchResults->count() == 0
+                                      && workTable->rowCount() > shown,
+                                  "Switching to Workspace clears the search and lists everything");
+                            homeScope->setCurrent(0);
+                            settle(20);
+                        }
+                    }
                 }
             }
             window.close();
@@ -2763,6 +3041,39 @@ int main(int argc, char **argv)
         check(dialog.findChild<SourcePane *>() != nullptr,
               "Source excursion reuses the real SourcePane for native readings");
         dialog.close();
+    }
+
+    // Starting the app again indexes nothing: every source is already done.
+    {
+        int indexed = 0;
+        int ocrFinished = 0;
+        int sources = 0;
+        for (int launch = 0; launch < 2; ++launch) {
+            MainWindow window;
+            auto *index = window.findChild<SearchIndex *>();
+            auto *ocr = window.findChild<OcrIndex *>();
+            auto *documents = window.findChild<DocumentStore *>();
+            check(index && ocr && documents, "MainWindow exposes its indexers");
+            if (!index || !ocr || !documents) break;
+            indexed = ocrFinished = 0;
+            sources = 0;
+            QSet<QString> paths;
+            for (const SourceDocument &document : documents->documents()) {
+                if (Ocr::usesOcr(document.path) && QFile::exists(document.path)) paths.insert(document.path);
+            }
+            sources = int(paths.size());
+            QObject::connect(index, &SearchIndex::sourceFinished, [&](const QString &) { ++indexed; });
+            QObject::connect(ocr, &OcrIndex::finished, [&](const QString &path, const QByteArray &, bool) {
+                if (paths.remove(path)) ++ocrFinished;
+            });
+            QElapsedTimer timer;
+            timer.start();
+            while (!paths.isEmpty() && timer.elapsed() < 60000) settle(20);
+            index->flush();
+            settle(100);
+        }
+        check(sources > 0 && ocrFinished == sources, "the second launch still checks every source");
+        check(indexed == 0, "the second launch re-indexes no source");
     }
 
     std::printf("%s (%d failures)\n",

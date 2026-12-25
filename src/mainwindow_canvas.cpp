@@ -115,6 +115,7 @@ void MainWindow::switchToCanvas(const QString &id)
         m_canvas->setFocus();
         return;
     }
+    pushNavCurrent();
     flushPendingSave();
     saveSourcePaneWidth();
     ++m_sourceLoadSerial;
@@ -124,6 +125,8 @@ void MainWindow::switchToCanvas(const QString &id)
     m_loading = true;
     m_currentId.clear();
     m_currentDocumentId.clear();
+    m_currentWorkspacePath.clear();
+    if (m_sources) m_sources->setWorkspaceViewing(false);
     m_currentCanvasId = id;
     m_canvas->setCanvas(*stored);
     m_canvas->setMode(CanvasWidget::Mode::Edit);

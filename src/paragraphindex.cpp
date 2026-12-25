@@ -1,6 +1,7 @@
 #include "paragraphindex.h"
 
 #include "anchor.h"
+#include "ocr.h"
 #include "paragraphrank.h"
 #include "paragraphsplit.h"
 #include "sourceblock.h"
@@ -91,6 +92,9 @@ sqlite3 *openDb(const QString &path)
     sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr);
     sqlite3_exec(db, "ALTER TABLE indexed_sources ADD COLUMN ocr_recipe INTEGER NOT NULL DEFAULT 0",
                  nullptr, nullptr, nullptr);
+    // The OCR recipe a PDF/image was indexed with ('' = before this column).
+    sqlite3_exec(db, "ALTER TABLE indexed_sources ADD COLUMN ocr_data TEXT NOT NULL DEFAULT ''",
+                 nullptr, nullptr, nullptr);
     return db;
 }
 
@@ -170,7 +174,7 @@ public:
             sqlite3_finalize(prune);
         }
         m_fileState = prepare(m_db,
-            "SELECT size, mtime, model_sha, text_recipe, block_count, ocr_recipe FROM indexed_sources "
+            "SELECT size, mtime, model_sha, text_recipe, ocr_recipe, ocr_data FROM indexed_sources "
             "WHERE note_id = ?1 AND path = ?2");
         m_insertVector = prepare(m_db,
             "INSERT OR REPLACE INTO block_vectors(block_id, model_sha, vector) VALUES (?1, ?2, ?3)");
@@ -178,7 +182,7 @@ public:
             "SELECT 1 FROM block_vectors WHERE block_id = ?1 AND model_sha = ?2");
         m_upsertFile = prepare(m_db,
             "INSERT OR REPLACE INTO indexed_sources(note_id, path, doc_sha, size, mtime, model_sha, "
-            "text_recipe, block_count, ocr_recipe) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)");
+            "text_recipe, block_count, ocr_recipe, ocr_data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)");
         m_deleteFile = prepare(m_db,
             "DELETE FROM indexed_sources WHERE note_id = ?1 AND path = ?2");
         m_count = prepare(m_db, "SELECT COALESCE(SUM(block_count), 0) FROM indexed_sources");
@@ -332,6 +336,7 @@ private:
         bool extracted = false;
         bool ocrPending = false;
         bool force = false;
+        QString ocrData; // OCR recipe the text comes from
     };
 
     struct Cached
@@ -482,10 +487,19 @@ private:
             }
             const qint64 size = info.size();
             const qint64 mtime = info.lastModified().toMSecsSinceEpoch();
-            if (!job.force && unchanged(job.noteId, job.path, size, mtime)) {
-                finishCurrent();
-                continueProcessing();
-                return;
+            job.ocrData = Ocr::usesOcr(job.path) ? Ocr::recipe() : QString();
+            QString indexedOcr;
+            if (!job.force && unchanged(job.noteId, job.path, size, mtime, &indexedOcr)) {
+                // A newer OCR recipe: keep the old paragraphs until the pages
+                // have been read again, then read them from the new text.
+                if (indexedOcr == job.ocrData
+                    || !Ocr::documentChecked(job.path, AnchorResolver::cachedFileSha256(job.path),
+                                             job.ocrData)) {
+                    finishCurrent();
+                    continueProcessing();
+                    return;
+                }
+                job.force = true;
             }
             publish(ParagraphStatus::Indexing, tr("Reading %1…").arg(info.fileName()));
             job.docSha = AnchorResolver::cachedFileSha256(job.path);
@@ -589,7 +603,9 @@ private:
         continueProcessing();
     }
 
-    bool unchanged(const QString &noteId, const QString &path, qint64 size, qint64 mtime)
+    // A source with no text worth a vector (a photo) is up to date too.
+    bool unchanged(const QString &noteId, const QString &path, qint64 size, qint64 mtime,
+                   QString *ocrData)
     {
         if (!m_fileState) return false;
         bindText(m_fileState, 1, noteId);
@@ -600,8 +616,8 @@ private:
                 && sqlite3_column_int64(m_fileState, 1) == mtime
                 && columnText(m_fileState, 2) == m_manifest.sha256
                 && quint32(sqlite3_column_int(m_fileState, 3)) == SourceBlockRules::kTextRecipeVersion
-                && sqlite3_column_int(m_fileState, 4) > 0
-                && quint32(sqlite3_column_int(m_fileState, 5)) == SourceBlockRules::kOcrRecipeVersion;
+                && quint32(sqlite3_column_int(m_fileState, 4)) == SourceBlockRules::kOcrRecipeVersion;
+            *ocrData = columnText(m_fileState, 5);
         }
         sqlite3_reset(m_fileState);
         sqlite3_clear_bindings(m_fileState);
@@ -664,6 +680,7 @@ private:
         sqlite3_bind_int(m_upsertFile, 7, int(SourceBlockRules::kTextRecipeVersion));
         sqlite3_bind_int(m_upsertFile, 8, job.blockCount);
         sqlite3_bind_int(m_upsertFile, 9, int(SourceBlockRules::kOcrRecipeVersion));
+        bindText(m_upsertFile, 10, job.ocrData);
         run(m_upsertFile);
     }
 

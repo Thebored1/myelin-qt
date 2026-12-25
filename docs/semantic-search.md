@@ -21,7 +21,11 @@ Scanned PDF pages and standalone images are OCR'd natively with Tesseract
 cached in `ocr.sqlite` keyed by source SHA-256 + page + OCR recipe (engine
 version, language-data hash, language, DPI, preprocessing/orientation).
 Standalone images are always eligible (no dark/light appearance gate); dark
-screenshots are auto-inverted for recognition. Mixed native/scanned PDF pages
+screenshots are auto-inverted for recognition. When an image yields no text,
+`Ocr::recognizePicture` looks again for lettering laid over the picture: the
+near-white and near-black pixels are cut out at three thresholds each and read
+separately, and the best reading is kept only where another threshold agrees
+or the score is high (`src/ocroverlay.cpp`). Mixed native/scanned PDF pages
 are classified with image-coverage + native-text checks, not a 24-character
 header threshold. A mixed page keeps its exact native text blocks (search,
 Liquid and verified anchors resolve against native text) and adds OCR blocks

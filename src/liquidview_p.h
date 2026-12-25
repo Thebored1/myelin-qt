@@ -10,7 +10,7 @@ inline constexpr qreal kBlockGap = 10;
 inline constexpr int kMaxLayouts = 400;
 inline constexpr int kRefineBudgetMs = 6; // per idle slice
 
-QString displayText(const QString &text, bool code = false);
+QString displayText(const QString &text, bool code = false, bool ocr = false);
 bool blank(const QString &text);
 bool wordChar(QChar c);
 } // namespace LiquidDetail

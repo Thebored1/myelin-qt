@@ -35,7 +35,7 @@
 using namespace LiquidDetail;
 
 namespace LiquidDetail {
-QString displayText(const QString &text, bool code)
+QString displayText(const QString &text, bool code, bool ocr)
 {
     const qsizetype n = text.size();
     const QChar *in = text.constData();
@@ -55,8 +55,17 @@ QString displayText(const QString &text, bool code)
         } else if (c == QLatin1Char('\r')) {
             d[i] = QChar(0x200B);
         } else if (c == QLatin1Char('\n')) {
-            const bool afterHyphen = i > 0 && (in[i - 1] == QChar(0xFFFE)
+            bool afterHyphen = i > 0 && (in[i - 1] == QChar(0xFFFE)
                 || (in[i - 1] == QLatin1Char('\r') && i > 1 && in[i - 2] == QChar(0xFFFE)));
+            // OCR keeps the printed hyphen of a word broken across lines
+            // ("deal-\ning"): shown as a soft hyphen, the word reads whole.
+            // Display only: the text, its offsets and the block ID keep it.
+            if (ocr && !code && !afterHyphen && i > 1 && i + 1 < n
+                && in[i - 1] == QLatin1Char('-') && in[i - 2].isLetter()
+                && in[i + 1].isLower()) {
+                d[i - 1] = QChar(0x00AD);
+                afterHyphen = true;
+            }
             // Code keeps its line breaks (U+2028 breaks a QTextLayout line).
             d[i] = code ? QChar(QChar::LineSeparator)
                         : afterHyphen ? QChar(0x200B) : QLatin1Char(' ');
@@ -109,6 +118,10 @@ LiquidView::LiquidView(QWidget *parent)
     m_refineTimer->setSingleShot(true);
     m_refineTimer->setInterval(0);
     connect(m_refineTimer, &QTimer::timeout, this, &LiquidView::refineSome);
+    m_pagesTimer = new QTimer(this);
+    m_pagesTimer->setSingleShot(true);
+    m_pagesTimer->setInterval(120);
+    connect(m_pagesTimer, &QTimer::timeout, this, &LiquidView::emitVisiblePages);
 }
 
 LiquidView::~LiquidView()
@@ -122,14 +135,25 @@ void LiquidView::setSourcePath(const QString &path)
     if (path == m_sourcePath) return;
     m_sourcePath = path;
     m_cropChars.clear();
+    m_ocrWords.clear();
     clearCropSelection();
     if (m_pdfiumDoc) {
-        if (const Pdfium::Api *pdf = Pdfium::api()) {
-            QMutexLocker lock(&Pdfium::mutex());
-            pdf->CloseDocument(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc));
+        // A render job may still hold the old handle: close it under the
+        // mutex and mark it, so the job skips it.
+        QMutexLocker lock(&Pdfium::mutex());
+        if (m_pdfiumDoc->document) {
+            if (const Pdfium::Api *pdf = Pdfium::api()) {
+                pdf->CloseDocument(static_cast<FPDF_DOCUMENT>(m_pdfiumDoc->document));
+            }
         }
-        m_pdfiumDoc = nullptr;
+        m_pdfiumDoc->document = nullptr;
+        m_pdfiumDoc->closed = true;
     }
+    m_pdfiumDoc = std::make_shared<PdfiumDoc>();
+    m_pdfiumDoc->path = path;
+    m_crops.clear();
+    m_pendingCrops.clear();
+    m_cropRequested.clear();
 }
 
 
@@ -156,6 +180,8 @@ void LiquidView::setBlocks(const QVector<SourceBlock> &blocks)
     m_pendingCrops.clear();
     m_cropRequested.clear();
     m_cropChars.clear();
+    m_ocrWords.clear();
+    indexFormulaBlocks();
     m_hold = {};
     clearFind();
     m_cropBlock = -1;
@@ -174,30 +200,28 @@ void LiquidView::setBlocks(const QVector<SourceBlock> &blocks)
     m_adjusting = false;
     relayout();
     viewport()->update();
+    m_lastPages.clear();
+    schedulePagesUpdate();
 }
 
 void LiquidView::setPdfDocument(QPdfDocument *document)
 {
     if (m_pdf == document) return;
     m_pdf = document;
-    if (!m_renderer) {
-        m_renderer = new QPdfPageRenderer(this);
-        m_renderer->setRenderMode(QPdfPageRenderer::RenderMode::MultiThreaded);
-        connect(m_renderer, &QPdfPageRenderer::pageRendered, this,
-                [this](int, QSize, const QImage &image, QPdfDocumentRenderOptions, quint64 id) {
-                    if (!m_pendingCrops.contains(id)) return; // stale: blocks or width changed
-                    const int index = m_pendingCrops.take(id);
-                    if (m_cropRequested.value(index) != id) return;
-                    QImage crop = image;
-                    crop.setDevicePixelRatio(devicePixelRatioF());
-                    m_crops.insert(index, crop);
-                    viewport()->update();
-                });
-    }
-    m_renderer->setDocument(document);
     m_crops.clear();
     m_pendingCrops.clear();
     m_cropRequested.clear();
+}
+
+void LiquidView::cropRendered(quint64 id, const QImage &image)
+{
+    if (!m_pendingCrops.contains(id)) return; // stale: blocks, width or source changed
+    const int index = m_pendingCrops.take(id);
+    if (m_cropRequested.value(index) != id || image.isNull()) return;
+    QImage crop = image;
+    crop.setDevicePixelRatio(devicePixelRatioF());
+    m_crops.insert(index, crop);
+    viewport()->update();
 }
 
 void LiquidView::setImage(const QImage &image)
@@ -220,6 +244,7 @@ void LiquidView::resizeEvent(QResizeEvent *event)
 {
     QAbstractScrollArea::resizeEvent(event);
     relayout();
+    schedulePagesUpdate();
 }
 
 void LiquidView::scrollContentsBy(int, int)
@@ -228,5 +253,6 @@ void LiquidView::scrollContentsBy(int, int)
         m_hold = {}; // the reader scrolled: the next resize holds the new spot
         makeVisibleExact();
     }
+    schedulePagesUpdate();
     viewport()->update();
 }

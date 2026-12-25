@@ -26,6 +26,9 @@ int main(int argc, char *argv[])
         }
 #endif
     }
+    // Keep file dialogs in the app's dark palette instead of jumping to the
+    // desktop's light native dialog theme.
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs, true);
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Myelin Notes"));
     QApplication::setOrganizationName(QStringLiteral("Myelin"));

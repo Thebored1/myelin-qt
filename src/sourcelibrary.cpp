@@ -67,7 +67,8 @@ QVector<Entry> build(const QVector<Use> &uses, const std::atomic<bool> *cancelle
             entry.modified = modified;
         }
         if (!entry.paths.contains(use.path)) entry.paths.append(use.path);
-        if (!entry.workIds.contains(use.workId)) {
+        if (use.kind != WorkKind::Document && !use.workId.isEmpty()
+            && !entry.workIds.contains(use.workId)) {
             entry.workIds.append(use.workId);
             entry.workTitles.append(use.workTitle);
         }

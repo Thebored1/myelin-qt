@@ -507,7 +507,41 @@ void MarkdownEditor::keyPressEvent(QKeyEvent *event)
         // QTextEdit's Enter at the end of an existing blank block merely
         // replaces one block separator with another. Insert a block
         // explicitly so a new empty line is actually created.
+        const QTextCursor before = textCursor();
+        const bool hadSelection = before.hasSelection();
+        const int oldLine = lineForBlock(before.block().blockNumber());
         textCursor().insertBlock();
+
+        // A freshly inserted block is not in the old block-to-source-line map
+        // yet. Re-render the source now: the line that was left becomes
+        // rendered, and only the caret's new line stays raw. Without this the
+        // new block inherits the raw background and no later click can map it
+        // back to its source line, leaving the whole edited note unrendered.
+        int newLine = -1;
+        if (!hadSelection && oldLine >= 0) {
+            newLine = oldLine + 1;
+        } else if (m_rawFirstLine >= 0) {
+            const QStringList lines = m_source.split(QLatin1Char('\n'));
+            int sourceStart = 0;
+            for (int i = 0; i < m_rawFirstLine && i < lines.size(); ++i) {
+                sourceStart += static_cast<int>(lines.at(i).length()) + 1;
+            }
+            const QTextCursor after = textCursor();
+            const int sourcePosition = qBound(0,
+                sourceStart + (after.position() - m_rawDocStart),
+                static_cast<int>(m_source.size()));
+            newLine = int(m_source.left(sourcePosition).count(QLatin1Char('\n')));
+        }
+        if (newLine >= 0) {
+            const QStringList lines = m_source.split(QLatin1Char('\n'));
+            newLine = qBound(0, newLine, int(lines.size()) - 1);
+            m_rawFirstLine = newLine;
+            m_rawLastLine = newLine;
+            m_sourceDirty = true;
+            rebuild();
+            placeCursor(newLine, 0);
+            ensureCursorVisible();
+        }
         event->accept();
         return;
     }

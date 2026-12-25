@@ -1,0 +1,45 @@
+MicroTeX — LaTeX math rendering library (MIT, see LICENSE)
+Upstream:  https://github.com/NanoMichael/MicroTeX
+Branch:    openmath (the OpenType-math engine; `master` is the older
+           cLaTeXMath port with TTF/XML fonts)
+Commit:    086f4eb740270b28bd0c61a0a359aea9300d61ae (2024-08-06,
+           "fix(build.zig): make the configuration header portable")
+Fetched:   2026-12-20 with `git clone https://github.com/NanoMichael/MicroTeX.git`
+           + `git checkout 086f4eb740270b28bd0c61a0a359aea9300d61ae`
+LICENSE sha256: bc05c564a978284269047da23db39cdc1db811a88670989dc48cacfd54f203d9
+
+Vendored, unmodified:
+  lib/            upstream lib/ minus wrapper/ (C wrapper, unused) and the
+                  build files (CMakeLists.txt, meson.build,
+                  microtexConfig.cmake.in, microtexconfig.h.in)
+  platform/qt/    graphic_qt.h, graphic_qt.cpp (Qt graphics backend)
+  res/xits/       XITSMath-Regular.clm2, OFL.txt, FONTLOG.txt, README.txt
+
+Added for this build (not upstream):
+  config/microtexconfig.h   hand-written replacement for the configure-time
+                            lib/microtexconfig.h.in (version 1.0.0, no
+                            HAVE_AUTO_FONT_FIND: no font search on disk)
+  VERSION                   this file
+Build: cmake/microtex.cmake (static library `myelin-microtex`,
+GLYPH_RENDER_TYPE=1 = glyphs drawn from the outlines in the .clm2 data, so no
+font file is installed or registered with QFontDatabase).
+
+Font: XITS Math 1.302 (Khaled Hosny et al., based on the STIX fonts; Times-
+like). Licence: SIL Open Font License 1.1, res/xits/OFL.txt. Reserved Font
+Names: "STIX Fonts", "TM Math" (not used by anything here). Upstream font
+project: https://github.com/aliftype/xits
+
+res/xits/XITSMath-Regular.clm2 is MicroTeX's own font-data format (clm data
+version 5.2: metrics, OpenType MATH table, kerning and glyph outlines). It was
+not regenerated here: it is the file MicroTeX ships at the pinned commit
+(res/xits/XITSMath-Regular.clm2, last generated upstream in commit
+298191b89b9d58de666edf0c9a9d387a872ab0ee, 2022-03-16) with MicroTeX's tool
+prebuilt/otf2clm.py from res/xits/XITSMath-Regular.otf (XITS Math 1.302,
+sha256 3025792adb0b7072ace08bf5726d341de32f2254612ddec6dd98271a8dd29689).
+  XITSMath-Regular.clm2 sha256:
+    1bf9cbe66a4357d63600e3f8e8415321d9d2f87f1476cd4b7e36bed6534e3042
+To regenerate (needs FontForge with Python; same tool, same input):
+  cd prebuilt
+  fontforge -lang=py -script otf2clm.py --single \
+      ../res/xits/XITSMath-Regular.otf true <out-dir>
+  (`true` = include glyph outlines -> .clm2; this build needs them.)

@@ -32,6 +32,16 @@ public:
         schedule();
     }
 
+    void emitStats()
+    {
+        int docs = 0;
+        int pages = 0;
+        if (m_stop.load() || !OcrCache::instance().stats(&docs, &pages)) return;
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, docs, pages] {
+            emit owner->statsReady(docs, pages);
+        }, Qt::QueuedConnection);
+    }
+
     void flush();
     bool idle() const { return m_queue.isEmpty() && m_running.isEmpty(); }
 
@@ -42,16 +52,20 @@ public:
         if (m_queue.isEmpty()) return;
         const QString path = m_queue.dequeue();
         if (!QFileInfo::exists(path)) {
+            // Deleted while queued: still report it, or whoever counts
+            // outstanding files waits for this one forever.
             m_pending.remove(path);
+            emitFinished(path, {}, false);
             schedule();
             return;
         }
         m_busy = true;
         m_running = path;
+        bool changed = false;
         const QByteArray sha = AnchorResolver::fileSha256(path);
         const QString suffix = QFileInfo(path).suffix().toLower();
         if (sha.size() != 32) {
-            emitFinished(path, sha);
+            emitFinished(path, sha, changed);
         } else if (suffix == QLatin1String("pdf")) {
             const QString recipe = Ocr::recipe();
             const Pdfium::Api *pdf = Pdfium::api();
@@ -68,8 +82,8 @@ public:
                 }
                 for (int page = 0; page < pages; ++page) {
                     if (m_stop.load()) break;
-                    emitProgress(path, page, pages);
                     if (OcrCache::instance().checked(sha, page, recipe)) continue;
+                    emitProgress(path, page, pages);
                     bool nativePage = false;
                     QImage full;
                     QSizeF pageSize;
@@ -155,17 +169,17 @@ public:
                         pdf->ClosePage(pdfPage);
                     }
                     if (nativePage) {
-                        OcrCache::instance().storeSkipped(sha, page, recipe);
+                        changed |= OcrCache::instance().storeSkipped(sha, page, recipe);
                         continue;
                     }
                     if (full.isNull()) continue; // render failed; retry later
                     const OcrPage result = Ocr::recognize(full, pageSize, page,
                         [this] { return m_stop.load(); });
                     if (result.status == OcrStatus::Recognized) {
-                        OcrCache::instance().storePage(sha, result);
+                        changed |= OcrCache::instance().storePage(sha, result);
                         emitPageReady(path, sha, page);
                     } else if (result.status == OcrStatus::CompletedEmpty) {
-                        OcrCache::instance().storeSkipped(sha, page, recipe);
+                        changed |= OcrCache::instance().storeSkipped(sha, page, recipe);
                     } else if (result.status == OcrStatus::Cancelled) {
                         break; // never cache cancelled work
                     }
@@ -176,30 +190,30 @@ public:
                     pdf->CloseDocument(document);
                 }
             }
-            emitFinished(path, sha);
+            emitFinished(path, sha, changed);
         } else if (Ocr::isImagePath(path)) {
-            emitProgress(path, 0, 1);
             const QString recipe = Ocr::recipe();
             if (!OcrCache::instance().checked(sha, 0, recipe)) {
+                emitProgress(path, 0, 1);
                 QImage image;
                 QString imageError;
                 image = Ocr::loadImage(path, nullptr, &imageError);
                 if (!image.isNull()) {
-                    const OcrPage result = Ocr::recognize(
+                    const OcrPage result = Ocr::recognizePicture(
                         image, QSizeF(image.width(), image.height()), 0,
                         [this] { return m_stop.load(); });
                     if (result.status == OcrStatus::Recognized) {
-                        OcrCache::instance().storePage(sha, result);
+                        changed |= OcrCache::instance().storePage(sha, result);
                         emitPageReady(path, sha, 0);
                     } else if (result.status == OcrStatus::CompletedEmpty) {
-                        OcrCache::instance().storeSkipped(sha, 0, recipe);
+                        changed |= OcrCache::instance().storeSkipped(sha, 0, recipe);
                     }
                     // Cancelled/Failed images write nothing and retry later.
                 }
             }
-            emitFinished(path, sha);
+            emitFinished(path, sha, changed);
         } else {
-            emitFinished(path, sha);
+            emitFinished(path, sha, changed);
         }
         m_pending.remove(path);
         m_running.clear();
@@ -233,10 +247,10 @@ private:
             emit owner->pageReady(path, sha, page);
         }, Qt::QueuedConnection);
     }
-    void emitFinished(const QString &path, const QByteArray &sha)
+    void emitFinished(const QString &path, const QByteArray &sha, bool changed)
     {
-        QMetaObject::invokeMethod(m_owner, [owner = m_owner, path, sha] {
-            emit owner->finished(path, sha);
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, path, sha, changed] {
+            emit owner->finished(path, sha, changed);
         }, Qt::QueuedConnection);
     }
     OcrIndex *m_owner = nullptr;
@@ -268,6 +282,12 @@ void OcrIndex::request(const QString &path)
     QMetaObject::invokeMethod(m_worker, [worker = m_worker, path] {
         worker->request(path);
     }, Qt::QueuedConnection);
+}
+
+void OcrIndex::requestStats()
+{
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker] { worker->emitStats(); },
+                              Qt::QueuedConnection);
 }
 
 void OcrIndex::flush()

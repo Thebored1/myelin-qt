@@ -138,6 +138,12 @@ class HomeSearchList : public QListWidget
 public:
     explicit HomeSearchList(QWidget *parent = nullptr);
     void setSearchItems(const QVector<HomeSearch::Item> &items);
+    QImage thumbnailFor(const QString &path);
+
+private:
+    void requestThumbnail(const QString &path);
+    QHash<QString, QImage> m_thumbnails;
+    QSet<QString> m_thumbPending;
 };
 
 // Home's work table: Kind, Item, Preview, Sources, Modified. Rows are notes,
@@ -146,6 +152,7 @@ public:
 class NotesTable : public QAbstractScrollArea
 {
 public:
+    enum class ViewMode { Table, Grid };
     struct Row
     {
         QString id;
@@ -159,10 +166,16 @@ public:
         QString thumbnail; // local image path for inline media preview
     };
     explicit NotesTable(QWidget *parent);
+    void setViewMode(ViewMode mode);
+    ViewMode viewMode() const { return m_viewMode; }
     void setRows(const QVector<Row> &rows);
     void setCurrentId(const QString &id);
+    void setEmptyText(const QString &text);
+    void setCountColumn(const QString &header, bool visible);
     int rowCount() const { return int(m_rows.size()); }
+    const QVector<Row> &rows() const { return m_rows; }
     std::function<void(const QString &id)> activated;
+    std::function<void(const QString &id, const QPoint &globalPos)> contextRequested;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -190,10 +203,25 @@ private:
         int previewW = 0;
     };
 
+    struct GridMetrics
+    {
+        int cols = 1;
+        int pad = 18;
+        int topPad = 12;
+        int bottomPad = 18;
+        int gap = 16;
+        int cardW = 220;
+        int thumbH = 168;
+        int footerH = 50;
+        int cardH = 218;
+    };
+
     static constexpr int kHeader = 36;
     static constexpr int kRow = 44;
     static constexpr int kMediaRow = 104;
     Columns columns(int width) const;
+    GridMetrics gridMetrics(int width) const;
+    void ensureFocusVisible();
     void recalcRowTops();
     void requestThumbnail(const QString &path);
     int rowAt(const QPoint &viewportPoint) const;
@@ -206,8 +234,12 @@ private:
     QHash<QString, QImage> m_thumbnails;
     QSet<QString> m_thumbPending;
     QString m_currentId;
+    QString m_emptyText;
+    QString m_countHeader = QStringLiteral("Used by");
+    bool m_showCountColumn = true;
     SortColumn m_sortColumn = ModifiedColumn;
     bool m_sortAscending = false;
+    ViewMode m_viewMode = ViewMode::Table;
     int m_hover = -1;
     int m_headerHover = -1;
     int m_focus = -1;

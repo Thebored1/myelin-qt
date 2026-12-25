@@ -20,6 +20,7 @@ revision history** in `AppDataLocation/history.sqlite`:
 - notes (`kind = "note"`, scope = note id)
 - canvas works (`kind = "canvas"`, scope = canvas id)
 - PDF marks (`kind = "marks"`, scope = document SHA-256 hex)
+- formula corrections (`kind = "formulas"`, scope = document SHA-256 hex)
 
 What this means for every new surface:
 
@@ -129,7 +130,26 @@ behavioral round-trips.
   tables/equations remain visual crops, OCR runs on a low-priority background
   worker off the GUI path, mixed pages keep exact native blocks beside OCR body
   blocks rather than substituting one for the other, and OCR text is never an
-  ordinary verified anchor or evidence locator.
+  ordinary verified anchor or evidence locator. The cache holds Tesseract's
+  raw output; readers get it layout-refined (`OcrLayout::refine`, versioned
+  with the OCR block recipe), so layout improvements never re-run OCR. An
+  image page OCR reads nothing in gets a second look for lettering laid over
+  the picture (`OcrOverlay`); that text is for search and marking, and Liquid
+  still shows the picture.
+- Opening the app re-indexes nothing: a source is read again only when its
+  size/mtime, its OCR recipe or its cached OCR pages changed. The search and
+  paragraph indexes record the OCR recipe they were built from, and
+  `OcrIndex::finished` says whether anything new was cached.
+- Formula LaTeX readings are derived data too: `formula.sqlite` keyed by
+  source SHA-256 + page + formula recipe (pipeline version + every pinned
+  model hash), computed lazily on a low-priority worker (visible Liquid pages
+  first), never an anchor. Trust status is computed from the stored readings,
+  never stored. The user's formula corrections are user data
+  (`formulacorrections.sqlite`) with Local Version History.
+- Model files are pinned by SHA-256 in a resource manifest and hashed before
+  they are loaded; the app never downloads them. The formula models ship with
+  the app (`resources/formula-models/`); a new set replaces the old files
+  there in the same change as the manifest. Inference runtimes are loaded at runtime, never linked.
 
 
 ---
@@ -236,6 +256,10 @@ canonical-id checks.
   (md4c MIT, zlib, SQLite public domain, pdfium BSD-3/Apache-2.0, Harrier
   model/llama.cpp MIT, bundled font OFL).
 - PDFium is loaded at runtime, not linked (it carries its own FreeType).
+- ONNX Runtime (MIT) is loaded at runtime, not linked. MicroTeX (MIT) is built
+  from vendored source with the XITS Math font (OFL 1.1). Formula models are
+  permissive only (PP-DocLayoutV3 Apache-2.0, Pix2Text MFR MIT); AGPL models
+  (e.g. Ultralytics-trained YOLO detectors) are not allowed.
 
 **Enforcement:** `fundamentals-test` CMake Qt component audit + required Qt
 version/docs check + LICENSE-THIRD-PARTY presence.

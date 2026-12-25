@@ -235,11 +235,6 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
     if (!isCanvas && !isDocument && !m_store->note(noteId)) {
         return;
     }
-    if (!m_search->text().isEmpty()) {
-        const QSignalBlocker blocker(m_search);
-        m_search->clear(); // the work list filter might hide the result
-        clearHomeSearch();
-    }
     if (isCanvas) {
         switchToCanvas(noteId);
         showNoteScreen();
@@ -274,11 +269,6 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
     const bool isDocument = m_documents->document(hit.noteId) != nullptr;
     if (!isCanvas && !isDocument && !m_store->note(hit.noteId)) {
         return;
-    }
-    if (!m_search->text().isEmpty()) {
-        const QSignalBlocker blocker(m_search);
-        m_search->clear();
-        clearHomeSearch();
     }
     if (isCanvas) {
         switchToCanvas(hit.noteId);

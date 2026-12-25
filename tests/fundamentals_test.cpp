@@ -8,6 +8,7 @@
 #include "notestore.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -93,6 +94,8 @@ int main(int argc, char **argv)
     bool hasStylesheet = false;
     bool hasQss = false;
     bool hasThreadTerminate = false;
+    bool hasClipRender = false;
+    bool hasGuiOcrStats = false;
     bool badNetworkOwner = false;
     bool historySurfaceWiring = true;
     QStringList sourceCpp;
@@ -105,6 +108,11 @@ int main(int argc, char **argv)
         const QString text = QString::fromUtf8(readFile(path));
         if (info.suffix() == QLatin1String("cpp")) sourceCpp.append(info.fileName());
         if (text.contains(QStringLiteral("setStyleSheet"))) hasStylesheet = true;
+        if (text.contains(QStringLiteral("setScaledClipRect("))) hasClipRender = true;
+        if (info.fileName().startsWith(QLatin1String("mainwindow"))
+            && text.contains(QStringLiteral("OcrCache::instance().stats("))) {
+            hasGuiOcrStats = true;
+        }
         if (text.contains(QStringLiteral("m_thread->terminate"))
             || text.contains(QStringLiteral("thread->terminate"))) {
             hasThreadTerminate = true;
@@ -117,6 +125,9 @@ int main(int argc, char **argv)
     }
     check(!hasStylesheet, "no Qt stylesheets in src/ (use palette/QProxyStyle)");
     check(!hasQss, "no .qss stylesheet files in src/");
+    check(!hasClipRender,
+          "page regions render through Pdfium::renderRegion, never QtPdf's clipped render");
+    check(!hasGuiOcrStats, "OCR cache totals are counted on the OCR worker, never by MainWindow");
     check(!hasThreadTerminate, "no QThread::terminate-style forced shutdowns in src/");
     check(!badNetworkOwner, "network managers are created only by paper dict fetcher / local model");
     const QString paperFetch = QString::fromUtf8(
@@ -150,6 +161,54 @@ int main(int argc, char **argv)
         && sourceUi.contains(QStringLiteral("openHistory"))
         && sourceMarks.contains(QStringLiteral("HistoryDialog"));
     check(historySurfaceWiring, "note, canvas and PDF mark surfaces wire persistent history + History UI");
+
+    // Formula corrections are an editable surface too: live store + history
+    // (kind "formulas") + History dialog with restore, opened from Liquid.
+    const QString formulaReview = QString::fromUtf8(
+        readFile(root + QStringLiteral("/src/formulareview.cpp")));
+    const QString sourceFormulas = QString::fromUtf8(
+        readFile(root + QStringLiteral("/src/sourcepane_formulas.cpp")));
+    check(formulaReview.contains(QStringLiteral("HistoryStore"))
+              && formulaReview.contains(QStringLiteral("restoreHistoryRevision"))
+              && formulaReview.contains(QStringLiteral("HistoryDialog"))
+              && formulaReview.contains(QStringLiteral("Recovered formula corrections"))
+              && sourceFormulas.contains(QStringLiteral("FormulaCorrections")),
+          "formula corrections wire persistent history, History UI and reconciliation");
+
+    // Formula models: ONNX Runtime is dlopen'd (never linked) and every model
+    // file is pinned by SHA-256 and verified before it is loaded.
+    const QString onnx = QString::fromUtf8(readFile(root + QStringLiteral("/src/onnxlib.cpp")));
+    const QString engine = QString::fromUtf8(readFile(root + QStringLiteral("/src/formulaengine.cpp")));
+    const QString manifest = QString::fromUtf8(
+        readFile(root + QStringLiteral("/resources/formula-models.json")));
+    const QString cmakeText = QString::fromUtf8(readFile(root + QStringLiteral("/CMakeLists.txt")));
+    check(onnx.contains(QStringLiteral("dlopen")) && !cmakeText.contains(QStringLiteral("onnxruntime::"))
+              && !QRegularExpression(QStringLiteral("target_link_libraries\\([^)]*onnxruntime"))
+                      .match(cmakeText).hasMatch(),
+          "ONNX Runtime is loaded at runtime, not linked");
+    check(engine.contains(QStringLiteral("does not match its pinned SHA-256"))
+              && QRegularExpression(QStringLiteral("\"sha256\": \"[0-9a-f]{64}\"")).match(manifest).hasMatch()
+              && !manifest.contains(QStringLiteral("AGPL")),
+          "formula models are pinned by SHA-256, verified before loading, and permissively licensed");
+    // The models ship with the app: exactly the pinned bytes are in the tree.
+    const QJsonArray modelFiles = QJsonDocument::fromJson(manifest.toUtf8()).object()
+                                      .value(QStringLiteral("files")).toArray();
+    bool bundled = !modelFiles.isEmpty();
+    for (const QJsonValue &value : modelFiles) {
+        const QJsonObject model = value.toObject();
+        QFile file(root + QStringLiteral("/resources/formula-models/")
+                   + model.value(QStringLiteral("filename")).toString());
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        bundled = bundled && file.open(QIODevice::ReadOnly) && hash.addData(&file)
+            && QString::fromLatin1(hash.result().toHex()) == model.value(QStringLiteral("sha256")).toString();
+    }
+    check(bundled && cmakeText.contains(QStringLiteral("install(FILES ${FORMULA_MODEL_FILES}")),
+          "formula models are bundled with the app and match their pins");
+    for (const char *db : {"formulastore.cpp"}) {
+        const QString text = QString::fromUtf8(readFile(root + QStringLiteral("/src/") + QLatin1String(db)));
+        check(text.contains(QStringLiteral("journal_mode = WAL")) && text.contains(QStringLiteral("user_version")),
+              "formula stores use SQLite WAL and a schema version");
+    }
 
     // Persistence stores must use atomic writes; SQLite history/search stores WAL.
     for (const char *store : {"notestore.cpp", "canvasstore.cpp", "documentstore.cpp"}) {

@@ -8,22 +8,30 @@ Notes are one kind of work, not the only one.
 - Create, edit and delete notes
 - Open a PDF, EPUB, HTML, Markdown, text or image file as its own **document**, with no note attached
 - **+ New work** opens a screen to choose: create a note, or open a document
-- The Home sidebar lists every **Work** with its own dropdown filter (**All work**, **Notes**,
-  **Documents**, **Images**, **Canvases**) and compact media tags (NOTE, PDF, IMG, CANVAS).
-  The sidebar has no Sources section and is independent of Home's tabs/search.
+- The Home sidebar lists every **Work** (notes and canvases) with its own dropdown filter
+  (**All work**, **Notes**, **Canvases**) and compact tags (NOTE, CANVAS). Imported files are
+  not works until a note or canvas uses them; until then they are under Home's **Workspace**
+  scope. When Home is narrower than 900 px the sidebar is replaced by a compact **☰ Works**
+  menu in the top bar. The sidebar has no Sources section and is independent of Home's
+  tabs/search.
 - **Import media** copies files into the workspace without touching originals; it is the
   primary action at Home's top right and is also in the sidebar (New work remains in the
-  sidebar and Ctrl+N). Imported media joins the work list and is indexed/OCR'd for search.
+  sidebar and Ctrl+N). Imported media opens as a
+  Workspace item and is indexed/OCR'd for search.
 - Home's segmented tabs filter the workspace **media library**: every copied source across
   standalone documents, notes and canvases, grouped by SHA-256 identity. Tabs are **All**,
   **Docs**, **Images**, **PDFs**, **Other**; rows show media type, used-by works and modified
   time. Image rows show an inline cached thumbnail preview in the list (decoded off the GUI
   thread, are.na-style list cards); images copied by notes/canvases also appear under
-  Images. A **Works / Workspace** selector sits before the media tabs: **Works** groups
-  identical copies by SHA-256 with used-by works, while **Workspace** lists each individual
-  copied item as just that media item (duplicate copies and no work associations). Clicking
-  an image in Works mode stays in the main window and opens its containing work or standalone
-  image document instead of opening a modal/new window.
+  Images. A **Works / Workspace** selector sits before the view: **Works** lists the actual
+  works themselves (notes and canvases, with their source counts), while **Workspace** lists
+  each individual copied media item as just that media item (duplicate copies and no work
+  associations) and shows the media tabs. Switching between them clears the search; opening
+  an item keeps it, so Home still shows the results when you return. Clicking any item in Workspace mode opens it
+  directly in the main window to view, with **← Back** (Alt+Left) beside its name, and editing a Workspace item (such as adding PDF
+  marks or pinning a quote) automatically creates a new Note work for it, which then appears
+  under Works. Right-click an imported copy in Workspace to delete it (the original is
+  untouched); copies owned by a Work are removed from that Work instead.
 - Search across note titles and content, and across every attached or standalone source, including OCR text from scanned PDFs and images
 - Auto-save (500 ms debounce) plus `Ctrl+S`
 - Typora-style Markdown editing: the line under the cursor stays raw, everything else renders inline (headings, emphasis, lists, tables, code)
@@ -42,7 +50,8 @@ Notes are one kind of work, not the only one.
   copy, Pin quote, permanent marks, anchor status highlights and Ctrl+K
   previews (see docs/liquid-sources.md)
 - **OCR + global media search:** OCR runs in a low-priority background worker
-  as soon as media is imported or a new revision is attached (cached by source
+  as soon as media is imported or a new revision is attached, including light or
+  dark lettering laid over a picture (cached by source
   SHA-256 + page + OCR recipe in `AppDataLocation/ocr.sqlite`). The Home search
   field searches notes, canvases, documents, scanned PDF pages and images
   across all imported/created media, combining FTS5 term hits with the local
@@ -58,7 +67,7 @@ Notes are one kind of work, not the only one.
 
 A document can exist on its own: **+ New work → Open document** imports any
 file (PDF, EPUB, HTML, Markdown, text, images) into `AppDataLocation/documents`,
-opens it in the source pane, and keeps it in Home with notes. Images get their
+opens it in the source pane, and keeps it under Home's **Workspace** scope. Images get their
 own image reader and OCR/Liquid support. It is independent of every note, has its own read-only copy,
 and is deleted from Home like any other work.
 
@@ -506,8 +515,10 @@ missing and falls back to the text index below.
 The same palette can still search every note (title and body) and every page
 of every attached source with SQLite FTS5/BM25 (titles weigh more). Results
 show a snippet with the matched words in bold and open on Enter. Every word is
-a prefix match (`evid` finds *evidence*), accents are ignored, and words are
-ANDed; no query syntax to learn and none that can break.
+a prefix match (`evid` finds *evidence*) and accents are ignored. Exact phrase
+matches come first; other results must contain every query word, so unrelated
+pages matching only a common word are never appended. There is no query syntax
+to learn and none that can break.
 
 The index is SQLite FTS5 in `search.sqlite` next to the notes folder. It is
 built on a background thread with its own connection, so indexing never

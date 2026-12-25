@@ -1,5 +1,10 @@
 #include "pdfiumlib.h"
 
+#include <QFile>
+#include <QMutexLocker>
+
+#include <cstring>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -42,6 +47,7 @@ QStringList candidates()
     if (QCoreApplication::instance()) {
         const QString dir = QCoreApplication::applicationDirPath();
         paths << dir + QLatin1Char('/') + name
+              << dir + QStringLiteral("/../lib/myelin-notes/") + name
               << dir + QStringLiteral("/../lib/") + name
               << dir + QStringLiteral("/lib/") + name;
     }
@@ -185,6 +191,50 @@ QMutex &mutex()
 {
     static QMutex m;
     return m;
+}
+
+QImage renderRegion(FPDF_DOCUMENT document, int pageIndex, const QRectF &box, qreal scale)
+{
+    const Api *pdf = api();
+    if (!pdf || !document || box.isEmpty() || scale <= 0) return {};
+    FPDF_PAGE page = pdf->LoadPage(document, pageIndex);
+    if (!page) return {};
+    const int pageWidth = qMax(1, qRound(pdf->GetPageWidthF(page) * scale));
+    const int pageHeight = qMax(1, qRound(pdf->GetPageHeightF(page) * scale));
+    const QRect clip = QRectF(box.topLeft() * scale, box.size() * scale).toAlignedRect()
+                           .intersected(QRect(0, 0, pageWidth, pageHeight));
+    QImage out;
+    if (!clip.isEmpty()) {
+        FPDF_BITMAP bitmap = pdf->BitmapCreate(clip.width(), clip.height(), 0);
+        if (bitmap) {
+            pdf->BitmapFillRect(bitmap, 0, 0, clip.width(), clip.height(), 0xFFFFFFFFu);
+            pdf->RenderPageBitmap(bitmap, page, -clip.x(), -clip.y(), pageWidth, pageHeight, 0,
+                                  FPDF_ANNOT);
+            const uchar *src = static_cast<const uchar *>(pdf->BitmapGetBuffer(bitmap));
+            const int stride = pdf->BitmapGetStride(bitmap);
+            if (src && stride >= clip.width() * 4) {
+                out = QImage(clip.width(), clip.height(), QImage::Format_RGB32);
+                for (int y = 0; y < clip.height(); ++y) {
+                    std::memcpy(out.scanLine(y), src + qsizetype(y) * stride, size_t(clip.width()) * 4);
+                }
+            }
+            pdf->BitmapDestroy(bitmap);
+        }
+    }
+    pdf->ClosePage(page);
+    return out;
+}
+
+QImage renderRegion(const QString &path, int page, const QRectF &box, qreal scale)
+{
+    const Api *pdf = api();
+    if (!pdf) return {};
+    QMutexLocker lock(&mutex());
+    FPDF_DOCUMENT document = pdf->LoadDocument(QFile::encodeName(path).constData(), nullptr);
+    if (!document) return {};
+    QImage out = renderRegion(document, page, box, scale);
+    pdf->CloseDocument(document);
+    return out;
 }
 
 } // namespace Pdfium
