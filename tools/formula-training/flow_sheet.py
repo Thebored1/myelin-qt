@@ -12,7 +12,7 @@ for k in A:
 keys=sorted(G,key=lambda g:(len(g or ''),g or '')); first=[LC.get(G[g][0],A[G[g][0]]) for g in keys]; print('crops',sum(map(len,G.values())),'distinct',len(keys),'readers disagree',len(dis))
 im=[]
 for i in range(0,len(first),400): im+=sheet.draw(first[i:i+400])
-W,H=1950,1900; P='/tmp/claude-1000/s/033528823789/scratchpad/I'; S=Image.new('RGB',(W,H),'white'); d=ImageDraw.Draw(S); x=y=0; rh=0; n=0; idx=[]
+W,H=1950,1900; P='I'; S=Image.new('RGB',(W,H),'white'); d=ImageDraw.Draw(S); x=y=0; rh=0; n=0; idx=[]
 def new():
     global S,d,x,y,rh,n
     S.save(f'{P}{n:02d}.png'); n+=1; S=Image.new('RGB',(W,H),'white'); d=ImageDraw.Draw(S); x=y=rh=0

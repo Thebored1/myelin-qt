@@ -266,6 +266,9 @@ int main(int argc, char **argv)
     check(qtComponentsOk, "only LGPL Qt modules are used (no GPL-only modules)");
     check(QFileInfo::exists(root + QStringLiteral("/LICENSE-THIRD-PARTY")),
           "third-party licence notices are present");
+    check(readFile(root + QStringLiteral("/LICENSE")).contains("GNU GENERAL PUBLIC LICENSE")
+              && readFile(root + QStringLiteral("/LICENSE-EXPORT-EXCEPTION")).contains("resources/canvas_reader.js"),
+          "GPL text and the export exception are present");
     check(QFileInfo::exists(root + QStringLiteral("/docs/fundamentals.md")),
           "fundamentals document is present");
 

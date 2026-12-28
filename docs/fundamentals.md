@@ -246,6 +246,9 @@ canonical-id checks.
 
 ## 10. Licensing and Qt baseline
 
+- Myelin Notes is GPL-3.0-only (`LICENSE`). Exported pages, with the reader code
+  in them, are outside the GPL (`LICENSE-EXPORT-EXCEPTION`); a new file that
+  exports copy from the app is added to the list there.
 - Target **Qt 6.8 LTS** (documented in `docs/qt-lts.md`); no 6.12-only API
   unless the baseline is deliberately moved with a review.
 - Only LGPLv3 Qt modules: Core, Gui, Widgets, Pdf, PdfWidgets, Network
@@ -262,7 +265,7 @@ canonical-id checks.
   (e.g. Ultralytics-trained YOLO detectors) are not allowed.
 
 **Enforcement:** `fundamentals-test` CMake Qt component audit + required Qt
-version/docs check + LICENSE-THIRD-PARTY presence.
+version/docs check + presence of all three licence files.
 
 ---
 

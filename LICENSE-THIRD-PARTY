@@ -1,10 +1,36 @@
-Myelin Notes — third-party notices for the optional offline paragraph model
+Myelin Notes — third-party notices
 
-Myelin Notes itself is distributed under the licence in LICENSE. The files
-below are not part of the Myelin Notes source tree; they are the third-party
-components you may ship alongside it. Nothing here is copyleft, so commercial
-distribution is allowed. Keep this file with every package that includes the
-model or the llama.cpp runtime.
+Myelin Notes itself is free software under the GNU General Public License,
+version 3 only (LICENSE), with an additional permission for exported pages
+(LICENSE-EXPORT-EXCEPTION). The components and files below are by others and
+keep their own licences. Some are in this source tree, some are installed by
+the system, and some are optional downloads.
+
+Two kinds of entry are copyleft: Qt (LGPLv3) and three of the four test
+photographs (CC BY-SA). The rest are under permissive licences, the SIL Open
+Font License or the public domain. Selling copies is allowed, as long as the
+GPL's conditions and the notices here are kept. Ship this file with every
+package of Myelin Notes.
+
+================================================================================
+Qt 6 — application framework (linked dynamically)
+================================================================================
+
+Copyright (C) The Qt Company Ltd. and other contributors. Used under the GNU
+Lesser General Public License, version 3 (https://www.gnu.org/licenses/lgpl-3.0).
+Modules: Qt Core, Gui, Widgets, Pdf, PdfWidgets and Network (Qt Test in tests
+only). Upstream: https://code.qt.io. Qt is not in this source tree; a package
+that includes Qt must include its licence texts and let users replace it.
+
+================================================================================
+md4c, zlib and SQLite — linked system libraries
+================================================================================
+
+md4c: Copyright (c) 2016-2024 Martin Mitáš, MIT License (text below).
+Upstream: https://github.com/mity/md4c
+zlib: Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler, zlib License.
+Upstream: https://zlib.net
+SQLite: public domain. Upstream: https://sqlite.org
 
 ================================================================================
 MIT License (applies to each component listed below)
@@ -104,8 +130,8 @@ Prebuilt libpdfium.so from https://github.com/bblanchon/pdfium-binaries
 (third_party/pdfium/LICENSE); its bundled components (FreeType under the FTL,
 libjpeg-turbo, OpenJPEG, lcms2, libpng, zlib, abseil, ICU, HarfBuzz, highway,
 simdutf, fast_float, dragonbox, agg, llvm-libc) are permissively licensed;
-their texts are in third_party/pdfium/licenses/. No copyleft component is
-linked. Ship libpdfium.so next to the myelin-notes executable together with
+their texts are in third_party/pdfium/licenses/. None of these is copyleft.
+Ship libpdfium.so next to the myelin-notes executable together with
 those licence files.
 
 ================================================================================
@@ -114,7 +140,8 @@ Fonts (resources/fonts) — note and code typefaces
 
 NotoMono-Regular.ttf: Noto Mono, Copyright 2007 Google Inc.
 NotoMono-Bold.ttf: modified from Noto Sans Mono Bold, Copyright 2015
-Google LLC; cut to Noto Mono's characters, with its line metrics and family name, because Noto Mono has no bold of its own.
+Google LLC; cut to Noto Mono's characters, with its line metrics and family
+name, because Noto Mono has no bold of its own.
 JetBrainsMono-*.ttf: JetBrains Mono, Copyright 2020 The JetBrains Mono
 Project Authors (https://github.com/JetBrains/JetBrainsMono).
 
@@ -205,3 +232,34 @@ third_party/microtex/res/xits/OFL.txt (FONTLOG.txt alongside). The font is
 embedded in the binary's resources as MicroTeX's .clm2 font data (metrics and
 glyph outlines converted from XITSMath-Regular.otf by MicroTeX's otf2clm
 tool); it is not installed or registered as a system font.
+
+================================================================================
+Test photographs (tests/fixtures/storyboard-last-bearing)
+================================================================================
+
+Four photographs from Wikimedia Commons are used as reference pictures in a
+test fixture. They are not part of the program and are not installed with it.
+Each keeps its own licence. Changed: the first three were made smaller. They
+are in sources/, and they also appear inside that fixture's work.html,
+work.json or phone-view-*.png where those show the reference pictures.
+
+sources/vilsandi-before-storm.jpg
+  "Vilsandi lighthouse before storm in July" by TormiTuulik
+  CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+  https://commons.wikimedia.org/wiki/File:Vilsandi_lighthouse_before_storm_in_July.jpg
+
+sources/hestskjaer-storm.jpg
+  "Hestskjær fyr i storm fra Nordvest" by Marianne Johnsen
+  CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/
+  https://commons.wikimedia.org/wiki/File:Hestskjær_fyr_i_storm_fra_Nordvest.jpg
+
+sources/port-la-nouvelle-lightning.jpg
+  "Port and lighthouse overnight storm with lightning in Port-la-Nouvelle"
+  by Maxime Raynal
+  CC BY 2.0, https://creativecommons.org/licenses/by/2.0/
+  https://commons.wikimedia.org/wiki/File:Port_and_lighthouse_overnight_storm_with_lightning_in_Port-la-Nouvelle.jpg
+
+sources/south-gare-storm.jpg
+  "South gare lighthouse in a storm" by Mick Lobley (geograph.org.uk 892866)
+  CC BY-SA 2.0, https://creativecommons.org/licenses/by-sa/2.0/
+  https://commons.wikimedia.org/wiki/File:South_gare_lighthouse_in_a_storm_-_geograph.org.uk_-_892866.jpg

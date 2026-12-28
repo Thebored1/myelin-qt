@@ -463,6 +463,14 @@ Notes live in `QStandardPaths::AppDataLocation/notes`, e.g.
 
 ## Licensing
 
+Myelin Notes is Copyright (C) 2026 Thebored1 and is free software under the
+**GNU General Public License, version 3 only** ([LICENSE](LICENSE)).
+
+**Pages and files you export are yours.** An additional permission
+([LICENSE-EXPORT-EXCEPTION](LICENSE-EXPORT-EXCEPTION)) keeps them, and the
+reader code embedded in them, outside the GPL. Third-party components and their
+licences are listed in [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).
+
 Qt modules used, all under **LGPLv3**:
 
 - Qt Core, Qt Gui, Qt Widgets

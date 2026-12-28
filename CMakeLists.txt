@@ -430,7 +430,7 @@ install(TARGETS myelin-notes
     BUNDLE DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
-install(FILES LICENSE-THIRD-PARTY
+install(FILES LICENSE LICENSE-EXPORT-EXCEPTION LICENSE-THIRD-PARTY
     DESTINATION ${CMAKE_INSTALL_DATADIR}/myelin-notes
 )
 # Libraries loaded at runtime go to a private folder (see candidates() in
