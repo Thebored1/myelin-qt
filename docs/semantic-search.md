@@ -72,15 +72,12 @@ The app looks, in order, at:
    `~/work/scifact-bench/quants/...` (model), `~/work/llama.cpp/build/bin/...`
    and LM Studio backend builds under `~/.lmstudio/extensions/backends/`
 
-A symlink is fine. On the development machine the installed symlinks point at
-the benchmark copy of the model and the CUDA llama.cpp backend:
+A symlink is fine:
 
 ```sh
 mkdir -p ~/.local/share/Myelin/"Myelin Notes"/{models,bin}
-ln -s ~/work/scifact-bench/quants/harrier-oss-v1-0.6B-Q4_K_M.gguf \
-      ~/.local/share/Myelin/"Myelin Notes"/models/
-ln -s ~/.lmstudio/extensions/backends/llama.cpp-linux-x86_64-nvidia-cuda12-avx2-2.86.1/llama-server \
-      ~/.local/share/Myelin/"Myelin Notes"/bin/
+ln -s /path/to/harrier-oss-v1-0.6B-Q4_K_M.gguf ~/.local/share/Myelin/"Myelin Notes"/models/
+ln -s /path/to/llama-server ~/.local/share/Myelin/"Myelin Notes"/bin/
 ```
 
 LM Studio's CUDA backend needs its sibling libraries and CUDA vendor folder on

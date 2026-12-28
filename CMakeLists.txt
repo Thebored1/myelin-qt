@@ -349,9 +349,8 @@ target_link_libraries(myelin-notes PRIVATE myelin-core)
 
 # Performance budgets. Performance is the key requirement (see CLAUDE.md):
 # `ctest` fails if any hot path gets slower than its budget.
-# Optional local evaluation harness for tools/ocr_eval.cpp. Not built by
-# default; used to produce docs/ocr-evaluation-manifest.tsv and the empty-OCR
-# audit against a user's screenshot folder.
+# Optional local evaluation harness for tools/ocr_eval.cpp, run against a
+# folder of your own screenshots. Not built by default.
 option(MYELIN_BUILD_OCR_EVAL "Build the screenshot OCR evaluation harness" OFF)
 
 option(MYELIN_BUILD_BENCH "Build the performance benchmark" ON)
