@@ -19,6 +19,10 @@ find_library(MD4C_HTML_LIBRARY NAMES md4c-html REQUIRED)
 
 # SQLite (public domain) with FTS5 for search.
 find_package(SQLite3 REQUIRED)
+# CMake before 4.3 calls the target SQLite::SQLite3.
+if(NOT TARGET SQLite3::SQLite3)
+    add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+endif()
 
 # Tesseract (Apache-2.0) — native C++ OCR, linked directly. The repository
 # carries only its public C++ headers as a build fallback for systems with the
