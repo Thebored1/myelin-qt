@@ -1,5 +1,7 @@
 #include "exporter.h"
 
+#include "theme.h"
+
 #include <QResource>
 
 #include "canvascuration.h"
@@ -458,6 +460,7 @@ QString uniqueExportName(const QString &wanted, QSet<QString> &used)
 QJsonObject objectExportJson(const CanvasObject &object)
 {
     QJsonObject json = object.toJson();
+    const Theme::ExportColors colors; // the same file whatever the app looks like
     if (object.kind == QLatin1String("visual")) {
         json.insert(QStringLiteral("visual_display"), CanvasVisuals::display(object));
     } else if (object.kind == QLatin1String("drawing")) {

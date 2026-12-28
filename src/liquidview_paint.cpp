@@ -64,16 +64,22 @@ void LiquidView::paintEvent(QPaintEvent *)
         const SourceBlock &block = m_blocks.at(i);
         if (isVisual(i)) {
             const QRectF area = visualArea(i, top);
+            const Typeset *set = typeset(i);
+            if (set) drawTypeset(&painter, *set, area.topLeft());
             // Pages are white: crops keep their page colour on any theme.
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(Qt::white);
-            painter.drawRoundedRect(area.adjusted(-6, -6, 6, 6), 4, 4);
+            if (!set) {
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(Qt::white);
+                painter.drawRoundedRect(area.adjusted(-6, -6, 6, 6), 4, 4);
+            }
             auto crop = m_crops.constFind(i);
-            if (crop == m_crops.cend()) {
+            if (!set && crop == m_crops.cend()) {
                 const_cast<LiquidView *>(this)->requestCrop(i);
                 crop = m_crops.constFind(i);
             }
-            if (crop != m_crops.cend()) {
+            if (set) {
+                // Drawn above.
+            } else if (crop != m_crops.cend()) {
                 // Native pixels, never resampled: shrinking by even 0.3% with
                 // nearest-neighbour drops whole pixel rows from the glyphs.
                 const QImage &image = crop.value();
@@ -165,6 +171,7 @@ void LiquidView::paintEvent(QPaintEvent *)
                            ? Theme::TextDim
                            : Theme::Text);
         l->draw(&painter, QPointF(left, top));
+        drawInlines(&painter, i, l, QPointF(left, top));
     }
 }
 

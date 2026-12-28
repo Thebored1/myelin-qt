@@ -19,7 +19,7 @@ struct sqlite3;
 class FormulaStore
 {
 public:
-    static constexpr int kSchemaVersion = 2; // 2: votes that settled a disagreement
+    static constexpr int kSchemaVersion = 3; // 2: votes that settled a disagreement; 3: stray ink
 
     explicit FormulaStore(const QString &path);
     ~FormulaStore();
@@ -35,7 +35,10 @@ public:
     // Pages already processed under `recipe`.
     QSet<int> donePages(const QByteArray &docSha, const QString &recipe) const;
     bool storePage(const QByteArray &docSha, int page, const QString &recipe,
-                   const QVector<FormulaRecord> &records, QString *error = nullptr);
+                   const QVector<FormulaRecord> &records, const QVector<QRectF> &strays = {},
+                   QString *error = nullptr);
+    // Ink of the page that nothing read (FormulaPlace::strayInk).
+    QVector<QRectF> strays(const QByteArray &docSha, int page, const QString &recipe) const;
     // Drops pages of other recipes for this document (a model or pipeline
     // update supersedes them).
     bool pruneRecipes(const QByteArray &docSha, const QString &keepRecipe);

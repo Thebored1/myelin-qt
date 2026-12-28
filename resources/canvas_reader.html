@@ -13,10 +13,26 @@
                font:14px/1.5 Inter, system-ui, sans-serif; }
   #app { position:relative; width:100%; height:100%; }
   #stage { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  /* Invisible real text lying exactly over the painted prose. It must stay a
+     scrollable area (overflow:hidden would not do): find in page only brings a
+     match into view inside something the reader could scroll. */
+  #textLayer { position:absolute; inset:0; z-index:1; overflow:scroll; overflow-anchor:none;
+               scrollbar-width:none; scroll-padding:96px 12%; pointer-events:none;
+               outline:none; }
+  #textLayer::-webkit-scrollbar { display:none; }
+  #textSpace { position:relative; }
+  #textWorld { position:absolute; left:0; top:0; transform-origin:0 0; }
+  .world-text { position:absolute; margin:0; color:transparent; pointer-events:auto; cursor:text;
+                user-select:text; -webkit-user-select:text; touch-action:none; }
+  .world-text span { white-space:nowrap; }
+  .world-text ::selection { color:transparent; background:rgba(147,169,210,.45); }
+  .world-box, .world-box:hover { position:absolute; padding:0; border:0; border-radius:0;
+                                 background:none; pointer-events:none; }
+  .world-box:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
   #hud { position:absolute; left:0; right:0; top:0; z-index:5; display:flex; align-items:center;
          gap:8px; padding:10px 14px; pointer-events:none; }
   #hud > * { pointer-events:auto; }
-  #title { font-weight:600; background:rgba(20,20,20,.78); border:1px solid var(--border);
+  #title { margin:0; font:600 14px/1.5 Inter, system-ui, sans-serif; background:rgba(20,20,20,.78); border:1px solid var(--border);
            border-radius:8px; padding:6px 12px; max-width:38vw; overflow:hidden;
            text-overflow:ellipsis; white-space:nowrap; }
   .controls { display:flex; gap:6px; flex-wrap:wrap; }
@@ -25,7 +41,7 @@
   button:hover { border-color:var(--accent); }
   button:disabled { opacity:.45; cursor:default; }
   button.primary { border-color:var(--accent); color:#dbe6ff; }
-  #routeLabel { margin-left:auto; font:12px ui-monospace, monospace; color:var(--dim);
+  #routeLabel { margin-left:auto; font:12px Inter, system-ui, sans-serif; color:var(--dim);
                 background:rgba(20,20,20,.78); border:1px solid var(--border); border-radius:8px;
                 padding:5px 10px; }
   #panel { position:absolute; right:0; top:0; bottom:0; width:min(620px, 90vw); z-index:10;
@@ -82,9 +98,9 @@
 </head>
 <body>
 <div id="app">
-  <canvas id="stage"></canvas>
+  <canvas id="stage" aria-hidden="true"></canvas>
   <div id="hud">
-    <div id="title">{{TITLE}}</div>
+    <h1 id="title">{{TITLE}}</h1>
     <div class="controls">
       <button id="prevBtn" type="button" aria-label="Previous view">‹ View</button>
       <button id="nextBtn" type="button" aria-label="Next view">View ›</button>
@@ -95,6 +111,7 @@
     </div>
     <div id="routeLabel"></div>
   </div>
+  <main id="textLayer" tabindex="-1"><div id="textSpace"><div id="textWorld"></div></div></main>
   <div id="sourceExcursion" class="hidden" role="dialog" aria-modal="true" aria-label="Source inspection">
     <div class="source-bar">
       <button id="sourceBack" type="button">← Back to Work</button>

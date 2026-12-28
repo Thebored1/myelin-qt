@@ -227,6 +227,8 @@ MainWindow::MainWindow(QWidget *parent)
 
 void MainWindow::connectSignals()
 {
+    // The one list whose entries carry a colour of their own.
+    connect(Theme::Notifier::instance(), &Theme::Notifier::changed, this, &MainWindow::refreshCanvasViews);
     connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
         m_filterTimer->start();
         if (text.trimmed().isEmpty()) {
@@ -779,6 +781,19 @@ void MainWindow::openSettings()
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Settings"));
     auto *form = new QFormLayout(&dialog);
+    auto *theme = new QComboBox(&dialog);
+    theme->setObjectName(QStringLiteral("ThemeChoice"));
+    theme->addItem(tr("Dark"), QStringLiteral("dark"));
+    theme->addItem(tr("Light"), QStringLiteral("light"));
+    theme->addItem(tr("Match system"), QStringLiteral("system"));
+    theme->setCurrentIndex(qMax(0, theme->findData(Theme::preference())));
+    form->addRow(tr("Appearance"), theme);
+    // Shown at once; Cancel puts the old one back.
+    const QString themeBefore = Theme::preference();
+    connect(theme, &QComboBox::activated, &dialog, [theme] {
+        Theme::setPreference(theme->currentData().toString());
+    });
+    connect(&dialog, &QDialog::rejected, &dialog, [themeBefore] { Theme::setPreference(themeBefore); });
     auto *device = new QComboBox(&dialog);
     device->addItem(tr("GPU (fastest)"), QStringLiteral("gpu"));
     device->addItem(tr("CPU (works without a GPU)"), QStringLiteral("cpu"));

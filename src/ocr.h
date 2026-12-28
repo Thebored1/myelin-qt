@@ -73,6 +73,9 @@ inline constexpr quint32 kPreprocessVersion = 2;
 // Version of the picture-lettering pass (OcrOverlay). It only ever adds text
 // to images page OCR read nothing in, so a bump keeps every other cached page.
 inline constexpr quint32 kOverlayVersion = 1;
+// Tables of contents get a second, row-by-row read (OcrLayout::contentsRegions).
+// The recipe does not name it: ocr.sqlite schema 2 drops older contents pages, so
+// only those are read again.
 inline constexpr int kRenderDpi = 300;
 
 QString recipe();
@@ -135,6 +138,8 @@ private:
     bool openLocked(QString *error = nullptr) const;
     void closeLocked() const;
     void migrateLocked() const;
+    void migrateOverlayLocked() const;
+    void migrateContentsLocked() const;
 
     mutable class QMutex *m_mutex = nullptr;
     mutable class QMutex *m_recognizeMutex = nullptr;

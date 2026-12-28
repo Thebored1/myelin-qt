@@ -470,7 +470,7 @@ void SourcePane::showAnchor(const Anchor &anchor, AnchorStatus status, int match
     case AnchorStatus::Relocated:
         m_statusLabel->show(), m_statusLabel->setText(tr("Relocated — source changed; exact text found at p.%1 [%2–%3]")
                                    .arg(anchor.page + 1).arg(anchor.start).arg(anchor.end));
-        color = Theme::Warning; color.setAlpha(130);
+        color = Theme::Mark; color.setAlpha(130);
         break;
     case AnchorStatus::Ambiguous:
         m_statusLabel->show(), m_statusLabel->setText(tr("Ambiguous — %1 matching quotes, not re-anchored").arg(matchCount));

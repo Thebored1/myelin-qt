@@ -71,7 +71,8 @@ cmake --build build && (cd build && ctest --output-on-failure)
   ~2 ms / scroll+paint ~1.5 ms / drag ~0.6 ms / crop text drag ~0.7 ms, block extraction ~10 ms/page,
   OCR page layout refine ~1.5 ms (dense 1.3k-word page), liquid formula
   page arrival ~0.2 ms / formula crop text ~0.2 ms / scroll+paint with
-  formula layer ~0.5 ms.
+  formula layer ~0.5 ms, formulas set as type: page of them re-set in view
+  ~4 ms / resize ~3 ms / scroll+paint ~2 ms.
 - PDF geometry comes from pdfium (third_party/pdfium, dlopen'd, see
   src/pdfiumlib.h); QtPdf page text stays the offset authority. Never get
   geometry through QPdfDocument::getSelection*: each call re-parses the page.

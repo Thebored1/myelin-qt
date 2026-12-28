@@ -90,11 +90,21 @@ QString comparable(const QString &latex);
 bool agree(const QString &a, const QString &b);
 // The reading has a sign both recognisers are known to see where this kind of
 // book prints something else: \\dagger for a small 1/2 or a bold t, \\sharp
-// for a fraction, \\bullet for a bold letter. Never trusted, even when both
+// for a fraction, \\bullet for a bold letter, D_x for a worn D_\\infty. Never trusted, even when both
 // agree on it. Adjoints (A^\\dagger) and subscripts are left alone.
 bool misread(const QString &latex);
 // How many things speak against a reading; decides between two that differ.
 int doubts(const QString &latex);
+// How a letter of a formula is set, as far as the PDF's own fonts tell.
+struct SetLetter
+{
+    QChar letter;                    // Latin or Greek; '\u22A4' for a transpose sign
+    enum Style { Plain, BoldItalic, Bold, Script } style = Plain;
+};
+// A reading of a formula from a page with a text layer, with bold and script
+// letters as the page's fonts have them; recognisers often drop them. Only
+// when the reading has exactly the page's letters, else unchanged.
+QString withPageStyles(const QString &latex, const QVector<SetLetter> &letters, bool *confirmed = nullptr);
 // The recognisers' spaced token output written as ordinary LaTeX
 // ("1 8 0 ^ { \\circ }" -> "180^{\\circ}"). Math mode ignores those spaces,
 // so the formula is unchanged; a space stays only after a control word that
@@ -176,16 +186,21 @@ public:
     FormulaReading read(int model, const QImage &crop, const std::atomic<bool> *cancel = nullptr,
                         QString *error = nullptr);
 
-    // The formulas of one page that belong to `formulaBlocks` (page units), and
-    // every other displayed formula on it (the page layout takes many for prose
-    // or figures), in reading order, read by both models. `scale` = pixels per unit of
+    // Every formula of one page: those of `formulaBlocks` (page units), the
+    // other displayed ones (the page layout takes many for prose or figures) and
+    // those inside sentences, in reading order, read by both models. `scale` = pixels per unit of
     // `gray`; `lineCap` = one text line in units (12 for PDF points). Returns false when cancelled or on a model error.
-    // `partial`, when set, gets the page's readings so far after each
-    // first-pass reading (records flagged partial), before the second pass.
+    // `partial`, when set, gets every record of the page as it stands (unread
+    // ones empty, unfinished ones flagged partial): after each first-pass
+    // reading of the crops and displays, and with `cropsDone` once those are
+    // settled. The formulas inside sentences are read last.
+    // Regions of the next pages that hold no mathematics whatever they look
+    // like (program code): detections there are not read.
+    void setExcluded(const QVector<QRectF> &boxes);
     bool processPage(const QImage &gray, qreal scale, qreal lineCap, int page,
                      const QVector<QRectF> &formulaBlocks, QVector<FormulaRecord> *out,
                      const std::atomic<bool> *cancel = nullptr, QString *error = nullptr,
-                     const std::function<void(const QVector<FormulaRecord> &)> &partial = {});
+                     const std::function<void(const QVector<FormulaRecord> &, bool cropsDone)> &partial = {});
 
     // The book pages of a scan that has two side by side, cut to their printed
     // height; empty for a single page. Told by the print (wider than tall,
@@ -203,7 +218,7 @@ public:
     // Which detector formulas belong to which formula blocks (pure; tests).
     static QVector<FormulaRecord> assign(const QVector<FormulaDetection> &detections,
                                          const QVector<QRectF> &formulaBlocks, int page,
-                                         bool everyDisplay = false);
+                                         bool everyDisplay = false, bool everyInline = false);
 
     // Render-and-compare hook: similarity in [0, 1] of the LaTeX rendered
     // next to the scan crop, or -1 when it cannot be rendered.

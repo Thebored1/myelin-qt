@@ -185,6 +185,10 @@ qt_add_library(myelin-core STATIC
     src/formulamatch.cpp
     src/latexrender.h
     src/latexrender.cpp
+    src/pdftextpage.h
+    src/pdftextpage.cpp
+    src/formulaplace.h
+    src/formulaplace.cpp
     src/formulastore.h
     src/formulastore.cpp
     src/formulaindex.h
@@ -199,9 +203,12 @@ qt_add_library(myelin-core STATIC
     src/liquidview_layout.cpp
     src/liquidview_paint.cpp
     src/liquidview_formulas.cpp
+    src/liquidview_typeset.cpp
     src/liquidview_selection.cpp
     src/theme.h
     src/theme.cpp
+    src/toolbar.h
+    src/toolbar.cpp
     src/historystore.h
     src/historystore.cpp
     src/historydialog.h
@@ -235,13 +242,14 @@ qt_add_resources(myelin-core "publish"
           resources/formula-models.json
 )
 
-# Bundled font (SIL Open Font License 1.1): the JetBrains Mono code face.
-# Inter is the single interface/reading face and is taken from the system.
+# Bundled fonts (SIL Open Font License 1.1): Noto Mono for note text, JetBrains
+# Mono for code. Inter, the interface face, is taken from the system.
 qt_add_resources(myelin-core "fonts"
     PREFIX "/fonts"
     BASE resources/fonts
     FILES resources/fonts/JetBrainsMono-Regular.ttf resources/fonts/JetBrainsMono-Italic.ttf
           resources/fonts/JetBrainsMono-Bold.ttf resources/fonts/NotoMono-Regular.ttf
+          resources/fonts/NotoMono-Bold.ttf
 )
 
 target_include_directories(myelin-core PUBLIC src ${MD4C_INCLUDE_DIR} ${TESSERACT_INCLUDE_DIR})
@@ -389,6 +397,10 @@ if(MYELIN_BUILD_BENCH)
     qt_add_executable(ocr-test tests/ocr_test.cpp)
     target_link_libraries(ocr-test PRIVATE myelin-core Qt6::Test)
     add_test(NAME ocr COMMAND ocr-test)
+
+    qt_add_executable(theme-test tests/theme_test.cpp)
+    target_link_libraries(theme-test PRIVATE myelin-core Qt6::Test)
+    add_test(NAME theme COMMAND theme-test)
 
     qt_add_executable(latexrender-test tests/latexrender_test.cpp)
     target_link_libraries(latexrender-test PRIVATE myelin-core Qt6::Test)

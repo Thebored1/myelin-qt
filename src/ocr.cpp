@@ -528,6 +528,183 @@ struct CancelContext
     }
 };
 
+namespace {
+
+// Reads `region` (page units) of a contents page again as rows of text and
+// puts them in place of what the page pass read there. The automatic page mode
+// takes the columns apart and loses many of the numbers.
+void readContents(tesseract::TessBaseAPI *api, const QImage &gray, const QRectF &region,
+                  tesseract::ETEXT_DESC *monitor, CancelContext *cancel, OcrPage *page)
+{
+    const qreal sx = gray.width() / page->pageSize.width();
+    const qreal sy = gray.height() / page->pageSize.height();
+    const QRect pixels = QRectF(region.x() * sx, region.y() * sy, region.width() * sx, region.height() * sy)
+                             .toAlignedRect().intersected(gray.rect());
+    if (pixels.isEmpty()) return;
+    // Twice the size: small figures (5 and 3, 1 and 7) come apart.
+    const QImage large = gray.copy(pixels).scaled(pixels.size() * 2, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_Grayscale8);
+    api->SetPageSegMode(tesseract::PSM_SINGLE_BLOCK);
+    api->SetImage(large.constBits(), large.width(), large.height(), 1, large.bytesPerLine());
+    api->SetSourceResolution(2 * kRenderDpi);
+    const int failed = api->Recognize(monitor);
+    api->SetPageSegMode(tesseract::PSM_AUTO);
+    if (failed != 0 || cancel->check()) return;
+
+    QVector<OcrWord> before;
+    for (const OcrWord &word : std::as_const(page->words)) {
+        if (region.contains(word.box.center())) before.append(word);
+    }
+    static const QString noise = QStringLiteral(".,:;_|~'`\"*-\u2018\u2019\u201C\u201D\u00B0\u2014");
+    static const QRegularExpression plain(QStringLiteral("^[\\w.,()'\\x{2019}-]+$"),
+                                          QRegularExpression::UseUnicodePropertiesOption);
+    QVector<QVector<OcrWord>> rows;
+    std::unique_ptr<tesseract::ResultIterator> it(api->GetIterator());
+    if (!it) return;
+    it->Begin();
+    if (it->Empty(tesseract::RIL_WORD)) return;
+    int count = 0;
+    bool newRow = true;
+    do {
+        newRow = newRow || it->IsAtBeginningOf(tesseract::RIL_TEXTLINE);
+        int l = 0, t = 0, r = 0, b = 0;
+        if (!it->BoundingBox(tesseract::RIL_WORD, &l, &t, &r, &b)) continue;
+        char *rawText = it->GetUTF8Text(tesseract::RIL_WORD);
+        if (!rawText) continue;
+        QString text = wordTextCleanup(QString::fromUtf8(rawText));
+        delete[] rawText;
+        // Specks of the scan read as punctuation on their own or stuck to a word.
+        while (text.size() > 1 && (text.front() == QLatin1Char('_') || text.front() == QLatin1Char('.')
+                                   || text.front() == QLatin1Char('='))) {
+            text.remove(0, 1);
+        }
+        if (std::all_of(text.cbegin(), text.cend(), [](QChar c) { return noise.contains(c); })) continue;
+        OcrWord word;
+        word.text = text;
+        word.confidence = qRound(it->Confidence(tesseract::RIL_WORD));
+        word.box = QRectF((pixels.left() + l / 2.0) / sx, (pixels.top() + t / 2.0) / sy,
+                          (r - l) / 2.0 / sx, (b - t) / 2.0 / sy);
+        // Where the page pass read the same word more surely, or this one is
+        // not a word at all ("[15" for "115"), its reading stands.
+        for (const OcrWord &old : std::as_const(before)) {
+            const QRectF shared = old.box.intersected(word.box);
+            const QRectF both = old.box.united(word.box);
+            if (shared.width() * shared.height() < 0.5 * both.width() * both.height()) continue;
+            if ((!plain.match(text).hasMatch() && plain.match(old.text).hasMatch())
+                || old.confidence > word.confidence + 20) {
+                word.text = old.text;
+                word.confidence = old.confidence;
+            }
+            break;
+        }
+        if (newRow) rows.append(QVector<OcrWord>());
+        newRow = false;
+        rows.last().append(word);
+        ++count;
+    } while (it->Next(tesseract::RIL_WORD));
+    if (count * 10 < before.size() * 8) return; // read less than before: keep that
+
+    // Rows into paragraphs: a gap between chapters separates them, and the
+    // running head stands alone.
+    QVector<qreal> heights;
+    for (const QVector<OcrWord> &row : std::as_const(rows)) {
+        for (const OcrWord &word : row) heights.append(word.box.height());
+    }
+    std::nth_element(heights.begin(), heights.begin() + heights.size() / 2, heights.end());
+    const qreal body = heights.at(heights.size() / 2);
+    static const QRegularExpression head(QStringLiteral("^([ivxl]+|[0-9]+)?\\s*contents\\s*([a-z]{1,6}|[0-9]+)?$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    struct Piece { OcrParagraph para; QVector<OcrWord> words; };
+    QVector<Piece> fresh;
+    qreal bottom = 0;
+    bool afterHead = false;
+    // The page number at the end of a row: 4] is 41.
+    static const QRegularExpression figures(QStringLiteral("^(?=.*[0-9])[0-9lI|\\]\\[O]{1,4}$"));
+    for (QVector<OcrWord> &row : rows) {
+        QString &last = row.last().text;
+        if (!figures.match(last).hasMatch()) continue;
+        for (QChar &c : last) {
+            if (c == QLatin1Char('O')) c = QLatin1Char('0');
+            else if (!c.isDigit()) c = QLatin1Char('1');
+        }
+    }
+    for (int r = 0; r < rows.size(); ++r) {
+        QRectF box;
+        QStringList texts;
+        for (const OcrWord &word : rows.at(r)) {
+            box |= word.box;
+            texts << word.text;
+        }
+        const bool isHead = r <= 1 && head.match(texts.join(QLatin1Char(' '))).hasMatch();
+        if (fresh.isEmpty() || isHead || afterHead || box.top() - bottom > 1.2 * body) {
+            fresh.append(Piece());
+            fresh.last().para.kind = isHead ? QStringLiteral("paragraph") : QStringLiteral("listing");
+        }
+        afterHead = isHead;
+        bottom = box.bottom();
+        Piece &piece = fresh.last();
+        for (int w = 0; w < rows.at(r).size(); ++w) {
+            OcrWord word = rows.at(r).at(w);
+            if (!piece.para.text.isEmpty()) piece.para.text += w == 0 ? QLatin1Char('\n') : QLatin1Char(' ');
+            word.start = int(piece.para.text.size());
+            piece.para.text += word.text;
+            word.end = int(piece.para.text.size());
+            piece.words.append(word);
+            piece.para.confidence += word.confidence;
+        }
+        piece.para.box |= box;
+    }
+    // Rows of text the page pass took for a picture are text after all.
+    page->visuals.removeIf([&](const QRectF &visual) {
+        int inside = 0;
+        for (const Piece &piece : std::as_const(fresh)) {
+            for (const OcrWord &word : piece.words) {
+                inside += word.confidence >= 60 && word.text.size() >= 2 && visual.contains(word.box.center()) ? 1 : 0;
+            }
+        }
+        return inside >= 8;
+    });
+    for (Piece &piece : fresh) piece.para.confidence /= std::max(1, int(piece.words.size()));
+
+    // The page again, with these paragraphs where the old ones began.
+    QVector<Piece> pieces;
+    bool placed = false;
+    auto place = [&] {
+        if (!placed) pieces += fresh;
+        placed = true;
+    };
+    for (const OcrParagraph &para : std::as_const(page->paragraphs)) {
+        Piece piece{para, {}};
+        for (const OcrWord &word : std::as_const(page->words)) {
+            if (word.start < para.start || word.end > para.end) continue;
+            piece.words.append(word);
+            piece.words.last().start -= para.start;
+            piece.words.last().end -= para.start;
+        }
+        if (region.contains(para.box.center())) place();
+        else pieces.append(piece);
+    }
+    place();
+    page->text.clear();
+    page->paragraphs.clear();
+    page->words.clear();
+    for (Piece &piece : pieces) {
+        if (!page->text.isEmpty()) page->text += QStringLiteral("\n\n");
+        const int base = int(page->text.size());
+        piece.para.start = base;
+        piece.para.end = base + int(piece.para.text.size());
+        page->text += piece.para.text;
+        page->paragraphs.append(piece.para);
+        for (OcrWord word : std::as_const(piece.words)) {
+            word.start += base;
+            word.end += base;
+            page->words.append(word);
+        }
+    }
+}
+
+} // namespace
+
 OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
                   std::function<bool()> cancelled)
 {
@@ -769,6 +946,18 @@ OcrPage recognize(const QImage &image, const QSizeF &pageSize, int pageIndex,
         if (!mergedInto) merged.append(r);
     }
     result.visuals = merged;
+    if (pageSize.width() > 0 && pageSize.height() > 0) {
+        OcrPage probe = result;
+        probe.status = OcrStatus::Recognized;
+        const QVector<QRectF> contents = OcrLayout::contentsRegions(probe);
+        for (const QRectF &region : contents) {
+            readContents(api, flattened, region, &monitor, &cancelContext, &result);
+            if (cancelContext.check()) {
+                result.status = OcrStatus::Cancelled;
+                return result;
+            }
+        }
+    }
     result.status = (!result.text.trimmed().isEmpty() || !result.paragraphs.isEmpty()
                      || !result.visuals.isEmpty())
         ? OcrStatus::Recognized : OcrStatus::CompletedEmpty;
@@ -939,7 +1128,52 @@ void OcrCache::migrateLocked() const
         version = sqlite3_column_int(stmt, 0);
     }
     sqlite3_finalize(stmt);
-    if (version >= 1) return;
+    if (version < 1) migrateOverlayLocked();
+    if (version < 2) migrateContentsLocked();
+}
+
+// 1 -> 2: tables of contents are read a second time, row by row. Only their
+// pages are dropped, to be read again; every other page stays.
+void OcrCache::migrateContentsLocked() const
+{
+    sqlite3_stmt *stmt = nullptr;
+    struct Row { QByteArray sha; int page; };
+    QVector<Row> contents;
+    // Parsing every cached page would take seconds: contents pages say so.
+    if (sqlite3_prepare_v2(m_db, "SELECT doc_sha, page, data FROM ocr_pages WHERE instr(lower(data), 'contents') > 0",
+                           -1, &stmt, nullptr) != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return;
+    }
+    while (sqlite3_step(stmt) == SQLITE_ROW) {
+        const QByteArray data(reinterpret_cast<const char *>(sqlite3_column_text(stmt, 2)),
+                              sqlite3_column_bytes(stmt, 2));
+        const OcrPage page = OcrPage::fromJson(QJsonDocument::fromJson(data).object());
+        if (OcrLayout::contentsRegions(page).isEmpty()) continue;
+        contents.append({QByteArray(static_cast<const char *>(sqlite3_column_blob(stmt, 0)),
+                                    sqlite3_column_bytes(stmt, 0)), sqlite3_column_int(stmt, 1)});
+    }
+    sqlite3_finalize(stmt);
+    if (sqlite3_exec(m_db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) return;
+    bool ok = true;
+    for (const Row &row : std::as_const(contents)) {
+        stmt = nullptr;
+        ok = ok && sqlite3_prepare_v2(m_db, "DELETE FROM ocr_pages WHERE doc_sha = ?1 AND page = ?2", -1,
+                                      &stmt, nullptr) == SQLITE_OK;
+        if (ok) {
+            sqlite3_bind_blob(stmt, 1, row.sha.constData(), int(row.sha.size()), SQLITE_TRANSIENT);
+            sqlite3_bind_int(stmt, 2, row.page);
+            ok = sqlite3_step(stmt) == SQLITE_DONE;
+        }
+        sqlite3_finalize(stmt);
+    }
+    ok = ok && sqlite3_exec(m_db, "PRAGMA user_version = 2; COMMIT", nullptr, nullptr, nullptr) == SQLITE_OK;
+    if (!ok) sqlite3_exec(m_db, "ROLLBACK", nullptr, nullptr, nullptr);
+}
+
+void OcrCache::migrateOverlayLocked() const
+{
+    sqlite3_stmt *stmt = nullptr;
     const QString recipe = Ocr::recipe();
     const QString suffix = Ocr::overlayRecipe();
     const QByteArray now = recipe.toUtf8();

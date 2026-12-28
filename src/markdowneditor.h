@@ -92,6 +92,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void loadThemeColors();
     // Pastes become Markdown: HTML (tables, lists, headings, links) is
     // converted, plain text inserted as is. Rich formatting never reaches
     // the document, so it can't leak into the Markdown source.

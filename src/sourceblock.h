@@ -29,7 +29,7 @@ struct SourceBlock
     int textEnd = 0;
     QString text;           // exact extracted text (text blocks)
     int order = 0;
-    QString kind;           // heading | paragraph | list | caption | visual
+    QString kind;           // heading | paragraph | list | listing | caption | visual
     QByteArray visualFingerprint;
     // Block-relative offsets where a space is shown before the character
     // although the page text has none (QtPdf drops the spaces between
@@ -44,11 +44,14 @@ struct SourceBlock
 // when both read the page alike). Empty when they disagree on visible
 // characters, in which case pdfium geometry must not be used for the page.
 QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText);
+// A printed line that goes on at the same height, from a step back under the
+// fraction it stopped at: "(p+1 over 2), consists of" is one sentence.
+bool lineGoesOnAfterFraction(const QRectF &before, const QRectF &after, qreal bodySize);
 
 namespace SourceBlockRules {
 
 constexpr quint32 kTextRecipeVersion = 12;
-constexpr quint32 kVisualRecipeVersion = 7;
+constexpr quint32 kVisualRecipeVersion = 10; // 10: displayed formulas of native pages
 constexpr quint32 kOcrRecipeVersion = 4; // 4: tighter formula/table crop padding
 
 inline bool isTextRecipe(const QString &recipe)

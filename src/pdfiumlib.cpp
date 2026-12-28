@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QVector>
 #include <QStringList>
 
 #ifdef Q_OS_WIN
@@ -223,6 +224,24 @@ QImage renderRegion(FPDF_DOCUMENT document, int pageIndex, const QRectF &box, qr
     }
     pdf->ClosePage(page);
     return out;
+}
+
+QString pageText(FPDF_TEXTPAGE page)
+{
+    const Api *pdf = api();
+    const int count = pdf && page ? pdf->TextCountChars(page) : 0;
+    if (count <= 0) return {};
+    QVector<unsigned short> buffer(count + 1, 0);
+    const int written = pdf->TextGetText(page, 0, count, buffer.data()) - 1;
+    const auto *units = reinterpret_cast<const char16_t *>(buffer.constData());
+    if (written == count) return QString::fromUtf16(units, count); // nearly every page
+    QString text(count, QChar(0xFFFE));
+    for (int i = 0; i < count; ++i) {
+        const unsigned int code = pdf->TextGetUnicode(page, i);
+        if (code == 0) continue;
+        text[i] = code > 0xFFFF ? QChar(QChar::highSurrogate(code)) : QChar(char16_t(code));
+    }
+    return text;
 }
 
 QImage renderRegion(const QString &path, int page, const QRectF &box, qreal scale)

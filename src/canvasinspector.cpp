@@ -319,7 +319,7 @@ void CanvasInspector::refresh()
             m_content);
         strokesLabel->setWordWrap(true);
         const CanvasStroke first = object.strokes.value(0);
-        auto *color = new QLineEdit(object.strokes.isEmpty() ? Theme::AccentInk.name()
+        auto *color = new QLineEdit(object.strokes.isEmpty() ? Theme::DefaultStroke.name()
                                                              : first.color, m_content);
         color->setPlaceholderText(QStringLiteral("#b4c2dc"));
         auto *width = new QDoubleSpinBox(m_content);
@@ -351,7 +351,7 @@ void CanvasInspector::refresh()
             if (m_loading) return;
             const QString value = color->text().trimmed();
             if (value.isEmpty() || !QColor(value).isValid()) {
-                color->setText(object.strokes.isEmpty() ? Theme::AccentInk.name() : first.color);
+                color->setText(object.strokes.isEmpty() ? Theme::DefaultStroke.name() : first.color);
                 return;
             }
             apply([value](CanvasObject &o) {

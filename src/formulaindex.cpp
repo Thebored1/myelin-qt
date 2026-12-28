@@ -1,18 +1,23 @@
 #include "formulaindex.h"
 
 #include "formulastore.h"
+#include "latexrender.h"
 #include "ocr.h"
 #include "pdfiumlib.h"
+#include "pdftextpage.h"
 
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QMutexLocker>
+#include <QPdfDocument>
+#include <QPdfSelection>
 #include <QSet>
 #include <QThread>
 
 #include <atomic>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -38,7 +43,8 @@ public:
     }
 
     void setDocument(const QString &path, const QByteArray &sha,
-                     const QHash<int, QVector<QRectF>> &blocks, quint64 generation)
+                     const QHash<int, QVector<QRectF>> &blocks,
+                     const QHash<int, NativePage> &nativePages, quint64 generation)
     {
         if (generation != m_generation.load()) return; // superseded already
         closePdf();
@@ -46,6 +52,10 @@ public:
         m_path = path;
         m_sha = sha;
         m_blocks = blocks;
+        m_nativePages = nativePages;
+        m_qtDocument.reset();
+        m_text = {};
+        m_textPage = -1;
         m_pending.clear();
         m_focus.clear();
         m_done = 0;
@@ -61,7 +71,8 @@ public:
         for (const int page : pages) {
             if (done.contains(page)) {
                 ++m_done;
-                emitPage(m_sha, page, m_store.page(m_sha, page, recipe));
+                emitPage(m_sha, page, m_store.page(m_sha, page, recipe),
+                         m_store.strays(m_sha, page, recipe), true);
             } else {
                 m_pending.insert(page);
             }
@@ -138,6 +149,16 @@ private:
         m_document = nullptr;
     }
 
+    // The caller holds Pdfium::mutex().
+    bool openPdf()
+    {
+        const Pdfium::Api *pdf = Pdfium::api();
+        if (!m_document && pdf) {
+            m_document = pdf->LoadDocument(QFile::encodeName(m_path).constData(), nullptr);
+        }
+        return m_document != nullptr;
+    }
+
     // Grayscale render of the page; `scale` pixels per page unit.
     QImage renderPage(int page, qreal *scale, qreal *lineCap)
     {
@@ -150,10 +171,7 @@ private:
         const Pdfium::Api *pdf = Pdfium::api();
         if (!pdf) return {};
         QMutexLocker lock(&Pdfium::mutex());
-        if (!m_document) {
-            m_document = pdf->LoadDocument(QFile::encodeName(m_path).constData(), nullptr);
-            if (!m_document) return {};
-        }
+        if (!openPdf()) return {};
         FPDF_PAGE pdfPage = pdf->LoadPage(static_cast<FPDF_DOCUMENT>(m_document), page);
         if (!pdfPage) return {};
         const qreal widthPt = pdf->GetPageWidthF(pdfPage);
@@ -210,25 +228,38 @@ private:
         qreal scale = 1, lineCap = 12;
         const QImage gray = renderPage(page, &scale, &lineCap);
         QVector<FormulaRecord> records;
+        QVector<QRectF> strays;
         QString error;
+        // The formulas of the crops show as they are read; those inside
+        // sentences all at once at the end, so the text moves only once.
+        auto show = [&](const QVector<FormulaRecord> &all, bool cropsDone) {
+            if (cropsDone) strays = FormulaPlace::strayInk(gray, scale, lineCap, all, textOf(sha, page).words);
+            QVector<FormulaRecord> shown;
+            for (const FormulaRecord &r : all) {
+                if (!r.latexA.isEmpty()) shown.append(r);
+            }
+            for (int i = 0; i < shown.size(); ++i) shown[i].index = i;
+            emitPage(sha, page, shown, strays, false);
+        };
         bool ok = !gray.isNull() && !m_cancel.load();
         if (ok) {
             // First-pass readings show at once; the stored page comes after
             // the second reader.
+            m_engine.setExcluded(m_nativePages.value(page).code);
             ok = m_engine.processPage(gray, scale, lineCap, page, m_blocks.value(page), &records,
-                                      &m_cancel, &error,
-                                      [this, sha, page](const QVector<FormulaRecord> &first) {
-                                          emitPage(sha, page, first);
-                                      });
+                                      &m_cancel, &error, show);
         }
         if (m_stop.load() || m_generation.load() != generation || sha != m_sha) {
             return; // superseded: the new document schedules itself
         }
         m_pending.remove(page);
         if (ok) {
-            m_store.storePage(sha, page, FormulaModels::recipe(), records);
+            const PdfTextPage &text = textOf(sha, page);
+            if (m_nativePages.contains(page)) styleFromPage(text, &records);
+            strays = FormulaPlace::strayInk(gray, scale, lineCap, records, text.words);
+            m_store.storePage(sha, page, FormulaModels::recipe(), records, strays);
             ++m_done;
-            emitPage(sha, page, records);
+            emitPage(sha, page, records, strays, true);
         } else if (!error.isEmpty()) {
             qWarning("formula page %d failed: %s", page, qPrintable(error));
         }
@@ -237,12 +268,66 @@ private:
         schedule();
     }
 
-    void emitPage(const QByteArray &sha, int page, const QVector<FormulaRecord> &records)
+    void emitPage(const QByteArray &sha, int page, const QVector<FormulaRecord> &records,
+                  const QVector<QRectF> &strays, bool complete)
     {
-        QMetaObject::invokeMethod(m_owner, [owner = m_owner, sha, page, records] {
-            emit owner->pageReady(sha, page, records);
+        // Matching readings to the page text needs the OCR page: done here,
+        // off the GUI thread, against the current layout.
+        const PdfTextPage &text = textOf(sha, page);
+        FormulaPlacement placement;
+        if (text.valid) placement = FormulaPlace::place(records, text.letters, &text.words);
+        placement.strays = strays;
+        placement.complete = complete;
+        QMetaObject::invokeMethod(m_owner, [owner = m_owner, sha, page, records, placement] {
+            emit owner->pageReady(sha, page, records, placement);
         }, Qt::QueuedConnection);
     }
+
+    // Bold and script letters as the page's own fonts have them. With them set
+    // right, readers that differed only there agree.
+    static void styleFromPage(const PdfTextPage &text, QVector<FormulaRecord> *records)
+    {
+        for (FormulaRecord &record : *records) {
+            QVector<FormulaLatex::SetLetter> letters;
+            for (int i = 0; i < text.letters.words.size(); ++i) {
+                if (record.box.contains(text.letters.words.at(i).box.center())) letters.append(text.styles.at(i));
+            }
+            bool confirmedA = false, confirmedB = false;
+            for (const auto &[latex, confirmed] : {std::pair(&record.latexA, &confirmedA), std::pair(&record.latexB, &confirmedB)}) {
+                const QString styled = FormulaLatex::withPageStyles(*latex, letters, confirmed);
+                if (styled != *latex && LatexRender::render(styled, 20).error.isEmpty()) *latex = styled;
+            }
+            // A single letter has no structure to misread: the page settles it.
+            if (letters.size() == 1 && confirmedA != confirmedB) {
+                (confirmedA ? record.latexB : record.latexA) = confirmedA ? record.latexA : record.latexB;
+            }
+        }
+    }
+
+    // The page's text and where it lies: OCR's for a scan, the PDF's own where
+    // it has a text layer. The last page is kept; a page is asked for a few times.
+    const PdfTextPage &textOf(const QByteArray &sha, int page)
+    {
+        if (page == m_textPage) return m_text;
+        m_text = {};
+        m_textPage = page;
+        if (!m_nativePages.contains(page)) {
+            m_text.valid = OcrCache::instance().page(sha, page, &m_text.words);
+            m_text.letters = m_text.words;
+            return m_text;
+        }
+        if (!m_qtDocument) {
+            m_qtDocument = std::make_unique<QPdfDocument>();
+            m_qtDocument->load(m_path);
+        }
+        const QString qtText = m_qtDocument->getAllText(page).text();
+        QMutexLocker lock(&Pdfium::mutex());
+        if (openPdf()) {
+            m_text = readPdfTextPage(static_cast<FPDF_DOCUMENT>(m_document), page, qtText, m_nativePages.value(page).prose);
+        }
+        return m_text;
+    }
+
     void emitProgress()
     {
         QMetaObject::invokeMethod(m_owner, [owner = m_owner, path = m_path, done = m_done, total = m_total] {
@@ -270,6 +355,10 @@ private:
     QByteArray m_sha;
     quint64 m_documentGeneration = 0; // generation m_path/m_sha/m_blocks belong to
     QHash<int, QVector<QRectF>> m_blocks;
+    QHash<int, NativePage> m_nativePages;
+    std::unique_ptr<QPdfDocument> m_qtDocument; // text of native pages
+    PdfTextPage m_text;
+    int m_textPage = -1;
     QSet<int> m_pending;
     QVector<int> m_focus;
     int m_done = 0;
@@ -308,12 +397,13 @@ bool FormulaIndex::modelsInstalled(QString *error)
 }
 
 void FormulaIndex::setDocument(const QString &path, const QByteArray &docSha,
-                               const QHash<int, QVector<QRectF>> &formulaBlocks)
+                               const QHash<int, QVector<QRectF>> &formulaBlocks,
+                               const QHash<int, NativePage> &nativePages)
 {
     const quint64 generation = ++m_worker->m_generation;
     m_worker->m_cancel.store(true);
-    QMetaObject::invokeMethod(m_worker, [worker = m_worker, path, docSha, formulaBlocks, generation] {
-        worker->setDocument(path, docSha, formulaBlocks, generation);
+    QMetaObject::invokeMethod(m_worker, [worker = m_worker, path, docSha, formulaBlocks, nativePages, generation] {
+        worker->setDocument(path, docSha, formulaBlocks, nativePages, generation);
     }, Qt::QueuedConnection);
 }
 

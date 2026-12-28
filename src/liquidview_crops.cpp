@@ -145,6 +145,7 @@ bool LiquidView::ocrCropChars(int index, CropChars &out) const
 
 qreal LiquidView::cropScale(int index) const
 {
+    if (typeset(index)) return 1; // its characters are laid out in pixels
     const QRectF &box = m_blocks.at(index).box;
     return box.width() > 0 ? visualWidth(index) / box.width() : 1;
 }
@@ -272,32 +273,6 @@ void LiquidView::requestCrop(int index)
     const quint64 id = ++m_nextCropId;
     m_pendingCrops.insert(id, index);
     m_cropRequested.insert(index, id);
-    // pdfium's offset render, off the GUI thread; one worker (pdfium is
-    // serialised by its mutex anyway), latest blocks win through the id.
-    static QThreadPool *pool = [] {
-        auto *p = new QThreadPool;
-        p->setMaxThreadCount(1);
-        return p;
-    }();
-    const std::shared_ptr<PdfiumDoc> doc = m_pdfiumDoc;
-    const QPointer<LiquidView> guard(const_cast<LiquidView *>(this));
-    const int page = block.page;
-    const QRectF box = block.box;
-    pool->start([doc, guard, id, page, box, scale] {
-        QImage image;
-        {
-            QMutexLocker lock(&Pdfium::mutex());
-            const Pdfium::Api *pdf = Pdfium::api();
-            if (!pdf || doc->closed) return;
-            if (!doc->document) {
-                doc->document = pdf->LoadDocument(QFile::encodeName(doc->path).constData(), nullptr);
-            }
-            if (!doc->document) return;
-            image = Pdfium::renderRegion(static_cast<FPDF_DOCUMENT>(doc->document), page, box, scale);
-        }
-        QMetaObject::invokeMethod(qApp, [guard, id, image] {
-            if (guard) guard->cropRendered(id, image);
-        }, Qt::QueuedConnection);
-    });
+    // Latest blocks win through the id.
+    renderRegion(block.page, block.box, scale, [this, id](const QImage &image) { cropRendered(id, image); });
 }
-

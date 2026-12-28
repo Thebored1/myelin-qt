@@ -5,6 +5,7 @@
 #include "formulastore.h"
 #include "liquidview.h"
 
+#include <QStackedWidget>
 #include <QTimer>
 #include <QFileInfo>
 #include <QMessageBox>
@@ -33,6 +34,28 @@ void SourcePane::startFormulas()
 {
     if (!m_formulaIndex || m_blockDocSha.isEmpty()) return;
     QHash<int, QVector<QRectF>> blocks;
+    // Pages with a text layer: those that show mathematics (a displayed
+    // formula, a Greek letter, an operator), not every page of a novel.
+    QHash<int, FormulaIndex::NativePage> nativePages;
+    if (m_blockPath.endsWith(QLatin1String(".pdf"), Qt::CaseInsensitive)) {
+        QSet<int> mathematical;
+        for (const SourceBlock &block : std::as_const(m_currentBlocks)) {
+            const bool formula = block.recipe == QLatin1String("visual") && block.kind == QLatin1String("formula");
+            const bool signs = block.recipe == QLatin1String("text") && block.kind != QLatin1String("code")
+                && std::any_of(block.text.cbegin(), block.text.cend(), [](QChar c) {
+                       const char16_t u = c.unicode();
+                       return (u >= 0x0391 && u <= 0x03F6) || (u >= 0x2200 && u <= 0x22FF);
+                   });
+            if (formula || signs) mathematical.insert(block.page);
+        }
+        for (const SourceBlock &block : std::as_const(m_currentBlocks)) {
+            if (block.recipe != QLatin1String("text") || !mathematical.contains(block.page)) continue;
+            blocks[block.page];
+            FormulaIndex::NativePage &page = nativePages[block.page];
+            if (block.kind == QLatin1String("code")) page.code.append(block.box);
+            else page.prose.append({block.textStart, block.textEnd});
+        }
+    }
     for (const SourceBlock &block : std::as_const(m_currentBlocks)) {
         // Scanned pages: also look for formulas the layout missed.
         if (block.recipe == QLatin1String("ocr")) blocks[block.page];
@@ -40,7 +63,7 @@ void SourcePane::startFormulas()
             blocks[block.page].append(block.box);
         }
     }
-    if (m_formulaSha == m_blockDocSha && blocks == m_formulaBlocks) {
+    if (m_formulaSha == m_blockDocSha && blocks == m_formulaBlocks && nativePages == m_formulaNative) {
         m_formulaIndex->setVisiblePages(m_formulaSha, m_liquidView->visiblePages());
         return;
     }
@@ -50,10 +73,11 @@ void SourcePane::startFormulas()
         m_hiddenDisplays.clear();
         m_relaidPages.clear();
         m_liquidView->clearFormulas();
-        if (m_formulaReview) m_formulaReview->close();
+        closeFormulaReview();
     }
     m_formulaSha = m_blockDocSha;
     m_formulaBlocks = blocks;
+    m_formulaNative = nativePages;
     if (blocks.isEmpty() || !FormulaIndex::modelsInstalled()) {
         m_formulaIndex->clearDocument();
         return;
@@ -73,24 +97,24 @@ void SourcePane::startFormulas()
     if (m_formulaFixes->docSha() != m_formulaSha) m_formulaFixes->load(m_formulaSha);
     const QString path = (m_index >= 0 && m_index < m_paths.size()) ? m_paths.at(m_index) : QString();
     // The worker serves stored pages at once and reads the rest lazily.
-    m_formulaIndex->setDocument(path, m_formulaSha, blocks);
+    m_formulaIndex->setDocument(path, m_formulaSha, blocks, nativePages);
     m_formulaIndex->setVisiblePages(m_formulaSha, m_liquidView->visiblePages());
 }
 
-void SourcePane::onFormulaPage(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records)
+void SourcePane::onFormulaPage(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records,
+                               const FormulaPlacement &placement)
 {
     if (docSha != m_formulaSha) return;
     m_formulaRecords.insert(page, records);
-    m_liquidView->setFormulaPage(page, records);
+    m_liquidView->setFormulaPage(page, records, placement);
     if (m_formulaReview) m_formulaReview->updatePage(page, records);
-    noteHiddenDisplays(page, records);
+    // An unfinished page is not stored yet, and the layout reads the store.
+    if (placement.complete) noteHiddenDisplays(page, records);
 }
 
 void SourcePane::noteHiddenDisplays(int page, const QVector<FormulaRecord> &records)
 {
     if (m_relaidPages.contains(page)) return;
-    // A partial page is not stored yet, and the layout reads the store.
-    if (std::any_of(records.cbegin(), records.cend(), [](const FormulaRecord &r) { return r.partial; })) return;
     bool hidden = false;
     for (const FormulaRecord &record : records) {
         if (record.kind != QLatin1String("display")) continue;
@@ -137,13 +161,29 @@ void SourcePane::openFormulaReview(int page, const QRectF &box)
 {
     if (!m_formulaFixes || m_formulaSha.isEmpty() || m_index < 0 || m_index >= m_paths.size()) return;
     if (!m_formulaReview) {
-        m_formulaReview = new FormulaReviewDialog(m_formulaFixes, m_paths.at(m_index), m_formulaRecords,
-                                                  window());
-        m_formulaReview->setAttribute(Qt::WA_DeleteOnClose);
-        connect(m_formulaReview, &QObject::destroyed, this, [this] { m_formulaReview = nullptr; });
+        // In the place of the reading view, not a window of its own.
+        m_formulaReview = new FormulaReviewPanel(m_formulaFixes, m_paths.at(m_index), m_formulaRecords, m_stack);
+        m_stack->addWidget(m_formulaReview);
+        connect(m_formulaReview, &FormulaReviewPanel::closed, this, [this] {
+            m_stack->setCurrentWidget(m_liquidView);
+            m_liquidView->setFocus();
+        });
+        // Whatever else the pane shows next (another source, the PDF, a
+        // search hit) ends the review; readings are saved one by one.
+        connect(m_stack, &QStackedWidget::currentChanged, m_formulaReview, [this] {
+            if (m_formulaReview && m_stack->currentWidget() != m_formulaReview) closeFormulaReview();
+        });
     }
     m_formulaReview->focusFormula(page, box);
-    m_formulaReview->show();
-    m_formulaReview->raise();
-    m_formulaReview->activateWindow();
+    m_stack->setCurrentWidget(m_formulaReview);
+    m_formulaReview->setFocus();
+}
+
+void SourcePane::closeFormulaReview()
+{
+    FormulaReviewPanel *review = std::exchange(m_formulaReview, nullptr);
+    if (!review) return;
+    if (m_stack->currentWidget() == review) m_stack->setCurrentWidget(m_liquidView);
+    m_stack->removeWidget(review);
+    review->deleteLater();
 }

@@ -22,7 +22,7 @@
 class NavItem : public QWidget
 {
 public:
-    NavItem(const QString &glyph, const QString &text, const QString &hint, QWidget *parent);
+    NavItem(const QString &icon, const QString &text, const QString &hint, QWidget *parent);
     void setSelected(bool selected);
     std::function<void()> clicked;
 
@@ -33,18 +33,18 @@ protected:
     void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
-    QString m_glyph;
+    QString m_icon;
     QString m_text;
     QString m_hint;
     bool m_selected = false;
 };
 
-// A large clickable choice: glyph tile, title, explanation and an arrow.
+// A large clickable choice: icon tile, title, explanation and an arrow.
 // Painted directly so the text can never overlap the button background.
 class ChoiceCard : public QPushButton
 {
 public:
-    ChoiceCard(const QString &glyph, const QString &title, const QString &description,
+    ChoiceCard(const QString &icon, const QString &title, const QString &description,
                bool primary, QWidget *parent = nullptr);
     QSize sizeHint() const override;
     QSize minimumSizeHint() const override;
@@ -56,7 +56,7 @@ protected:
     void keyPressEvent(QKeyEvent *event) override;
 
 private:
-    QString m_glyph;
+    QString m_icon;
     QString m_title;
     QString m_description;
     bool m_primary = false;

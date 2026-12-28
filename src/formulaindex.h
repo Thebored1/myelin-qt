@@ -1,6 +1,7 @@
 #pragma once
 
 #include "formulaengine.h"
+#include "formulaplace.h"
 
 #include <QByteArray>
 #include <QHash>
@@ -29,10 +30,21 @@ public:
     // Cheap check (sizes only, no hashing) that the pinned models are installed.
     static bool modelsInstalled(QString *error = nullptr);
 
+    // A page with a text layer of its own (no OCR): what Liquid shows of it as
+    // text, and where its program code is, which is never read.
+    struct NativePage
+    {
+        QVector<QPair<int, int>> prose; // page-text ranges
+        QVector<QRectF> code;
+        bool operator==(const NativePage &) const = default;
+    };
+
     // The source to work on and its formula blocks (page -> boxes in page
-    // units; an empty list asks for the page's displayed formulas only). Replaces the previous source; its unfinished page is dropped.
+    // units; an empty list asks for the page's other formulas only). Replaces
+    // the previous source; its unfinished page is dropped.
     void setDocument(const QString &path, const QByteArray &docSha,
-                     const QHash<int, QVector<QRectF>> &formulaBlocks);
+                     const QHash<int, QVector<QRectF>> &formulaBlocks,
+                     const QHash<int, NativePage> &nativePages = {});
     void clearDocument();
     // Pages currently in view, most important first.
     void setVisiblePages(const QByteArray &docSha, const QVector<int> &pages);
@@ -40,7 +52,9 @@ public:
 
 signals:
     // On the GUI thread. Also emitted for pages served from the store.
-    void pageReady(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records);
+    // `placement.complete` is false while the page is still being read.
+    void pageReady(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records,
+                   const FormulaPlacement &placement);
     void progress(const QString &path, int done, int total);
     void finished(const QString &path, const QByteArray &docSha);
     void unavailable(const QString &reason);

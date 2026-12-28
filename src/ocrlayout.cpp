@@ -159,9 +159,53 @@ bool labelLike(const Para &para)
 }
 
 // Tables and formulas: shown as crops, never absorbed or reclassified.
-bool structured(const Para &para)
+bool structured(const QString &kind)
 {
-    return para.kind == QLatin1String("table") || para.kind == QLatin1String("formula");
+    return kind == QLatin1String("table") || kind == QLatin1String("formula")
+        || kind == QLatin1String("listing");
+}
+bool structured(const Para &para) { return structured(para.kind); }
+
+QString lettersOf(const QString &word)
+{
+    QString letters;
+    for (const QChar c : word) {
+        if (c.isLetter()) letters += c.toLower();
+    }
+    return letters;
+}
+
+// "46", "xiv", "149-151,": how a line of a table of contents or index ends.
+bool endsInPageNumber(const QString &line)
+{
+    // Decided on the last characters first: this runs for every line read.
+    qsizetype last = line.size() - 1;
+    if (last > 0 && !line.at(last).isLetterOrNumber()) --last;
+    if (last < 0 || !(line.at(last).isDigit() || QStringLiteral("ivxl").contains(line.at(last)))) return false;
+    static const QRegularExpression number(
+        QStringLiteral("(^|[\\s,])([0-9]{1,4}([-\\x{2013}~][0-9]{1,4})?|[ivxl]{1,6})[,;.]?$"));
+    return number.match(line).hasMatch();
+}
+
+// Lines of a table of contents or an index: text, kept line by line.
+bool listing(const QVector<Line> &lines, int atLeast)
+{
+    if (lines.size() < atLeast) return false;
+    // Prose is told by its first lines, without looking at the rest.
+    int plain = 0;
+    for (const Line &line : lines) {
+        plain += endsInPageNumber(line.words.last().text) ? 0 : 1;
+        if (plain * 2 > lines.size()) return false;
+    }
+    int numbered = 0;
+    int letters = 0;
+    for (const Line &line : lines) {
+        const QString text = lineText(line);
+        if (text.size() > 90) return false;
+        if (endsInPageNumber(text) && hasLetter(text)) ++numbered;
+        for (const QChar c : text) letters += c.isLetter() ? 1 : 0;
+    }
+    return numbered * 2 >= lines.size() && letters >= 6 * lines.size();
 }
 
 bool endsSentence(const QString &text)
@@ -402,16 +446,18 @@ QVector<QPair<qreal, qreal>> gutters(const QVector<Para> &paras, qreal body)
     for (const auto &span : std::as_const(spans)) right = qMax(right, span.second);
     qreal reach = spans.first().second;
     QPair<qreal, qreal> widest{0, 0};
+    const qreal width = right - left;
     for (const auto &span : std::as_const(spans)) {
-        if (span.first - reach > widest.second - widest.first) widest = {reach, span.first};
+        // Only bands near the middle: a contents page has a wider one before
+        // its page numbers.
+        const qreal middle = (reach + span.first) / 2;
+        if (span.first - reach > widest.second - widest.first && middle >= left + width * 0.3
+            && middle <= right - width * 0.3) {
+            widest = {reach, span.first};
+        }
         reach = qMax(reach, span.second);
     }
-    const qreal middle = (widest.first + widest.second) / 2;
-    const qreal width = right - left;
-    if (widest.second - widest.first >= 6 * body && middle >= left + width * 0.3
-        && middle <= right - width * 0.3) {
-        out.append(widest);
-    }
+    if (widest.second - widest.first >= 6 * body) out.append(widest);
     return out;
 }
 
@@ -430,6 +476,15 @@ bool sameRows(const Para &a, const Para &b, qreal body)
 {
     if (overlap(a.box.left(), a.box.right(), b.box.left(), b.box.right()) > 0) return false;
     if (overlap(a.box.top(), a.box.bottom(), b.box.top(), b.box.bottom()) <= 0) return false;
+    // Two columns of words are two columns of text (an index), not a table.
+    auto wordy = [](const Para &para) {
+        int letters = 0;
+        for (const Line &line : para.lines) {
+            for (const QChar c : lineText(line)) letters += c.isLetter() ? 1 : 0;
+        }
+        return letters >= 6 * para.lines.size();
+    };
+    if (wordy(a) && wordy(b)) return false;
     int aligned = 0;
     for (const Line &la : a.lines) {
         const qreal y = lineCenterY(la);
@@ -480,7 +535,12 @@ Para tableOf(const QVector<Para> &columns, qreal body)
         });
     }
     Para table = makePara(rows);
-    table.kind = QStringLiteral("table");
+    // Titles with their page numbers are a table of contents: text.
+    // "466   INDEX" is a running head Tesseract read in two pieces.
+    if (rows.size() == 1 && numberedHead(lineText(rows.first())) && !listing(rows, 1)) return table;
+    static const QRegularExpression head(QStringLiteral("^[0-9]{1,4}\\s+[A-Z][A-Z -]+$"));
+    if (rows.size() == 1 && head.match(lineText(rows.first())).hasMatch()) return table;
+    table.kind = listing(rows, 1) ? QStringLiteral("listing") : QStringLiteral("table");
     return table;
 }
 
@@ -521,6 +581,35 @@ QString classify(const Para &para, const QString &text, qreal body)
     return QStringLiteral("paragraph");
 }
 
+// The printed book pages of a scan, as x ranges: two when a fold shows.
+QVector<QPair<qreal, qreal>> bookPages(const OcrPage &raw, qreal body)
+{
+    Para all;
+    Line everything;
+    everything.words = raw.words;
+    all.lines.append(everything);
+    const QVector<QPair<qreal, qreal>> spine = gutters({all}, body);
+    QVector<QPair<qreal, qreal>> sides;
+    const qreal right = raw.pageSize.width();
+    qreal wordsLeft = right, wordsRight = 0;
+    for (const OcrWord &word : raw.words) {
+        wordsLeft = qMin(wordsLeft, word.box.left());
+        wordsRight = qMax(wordsRight, word.box.right());
+    }
+    if (spine.isEmpty() && wordsRight <= 0.55 * right) {
+        sides.append({0, qMax(wordsRight, right / 2)}); // the facing page is a picture or blank
+    } else if (spine.isEmpty() && wordsLeft >= 0.45 * right) {
+        sides.append({qMin(wordsLeft, right / 2), right});
+    } else if (spine.isEmpty()) {
+        sides.append({0, right});
+    } else {
+        const qreal fold = (spine.first().first + spine.first().second) / 2;
+        sides.append({0, fold});
+        sides.append({fold, right});
+    }
+    return sides;
+}
+
 QVector<OcrWord> wordsOf(const OcrPage &page, const OcrParagraph &para)
 {
     QVector<OcrWord> words;
@@ -547,6 +636,60 @@ qreal bodyHeight(const OcrPage &page)
         }
     }
     return medianOf(confident.size() >= 5 ? confident : all);
+}
+
+QVector<QRectF> contentsRegions(const OcrPage &raw)
+{
+    QVector<QRectF> regions;
+    if (raw.status != OcrStatus::Recognized || raw.overlay || raw.words.size() < 12) return regions;
+    const qreal body = bodyHeight(raw);
+    if (body <= 0) return regions;
+    const QVector<QPair<qreal, qreal>> sides = bookPages(raw, body);
+    static const QRegularExpression number(QStringLiteral("^[0-9]{1,4}$"));
+    for (const auto &side : std::as_const(sides)) {
+        QVector<OcrWord> words;
+        QRectF box;
+        for (const OcrWord &word : raw.words) {
+            const qreal x = word.box.center().x();
+            if (x < side.first || x >= side.second || word.box.height() < 0.3 * body) continue;
+            words.append(word);
+            box |= word.box;
+        }
+        std::stable_sort(words.begin(), words.end(), [](const OcrWord &a, const OcrWord &b) {
+            return a.box.center().y() < b.box.center().y();
+        });
+        // Rows; long ones are prose, whatever else is on the page.
+        int rows = 0, inRow = 0, prose = 0, letters = 0, numbers = 0;
+        bool headed = false;
+        qreal y = -1e9;
+        for (const OcrWord &word : std::as_const(words)) {
+            if (word.box.center().y() - y > 0.6 * body) {
+                ++rows;
+                inRow = 0;
+            }
+            y = word.box.center().y();
+            if (++inRow == 10) ++prose;
+            for (const QChar c : word.text) letters += c.isLetter() ? 1 : 0;
+            headed = headed || (rows <= 3
+                && word.text.compare(QLatin1String("contents"), Qt::CaseInsensitive) == 0);
+            if (number.match(word.text).hasMatch() && box.right() - word.box.right() <= 2.5 * body) {
+                // A page number stands off its title.
+                const bool apart = std::none_of(words.cbegin(), words.cend(), [&](const OcrWord &other) {
+                    return other.box.right() < word.box.left()
+                        && word.box.left() - other.box.right() < 2 * body
+                        && qAbs(other.box.center().y() - word.box.center().y()) < 0.5 * body;
+                });
+                numbers += apart ? 1 : 0;
+            }
+        }
+        if (rows < 5 || prose * 5 > rows || letters < 4 * rows) continue;
+        if (!headed && (numbers < 5 || numbers * 5 < rows * 3)) continue;
+        const qreal margin = 1.5 * body;
+        // The whole side: a column of numbers may have been missed entirely.
+        regions.append(QRectF(QPointF(side.first, box.top() - margin), QPointF(side.second, box.bottom() + margin))
+                           .intersected(QRectF(QPointF(0, 0), raw.pageSize)));
+    }
+    return regions;
 }
 
 OcrPage refine(const OcrPage &raw)
@@ -653,7 +796,19 @@ OcrPage refine(const OcrPage &raw)
         }
     }
     QVector<QVector<Line>> pieces;
-    for (const QVector<Line> &lines : std::as_const(kept)) {
+    QSet<int> listings; // pieces read row by row (Ocr::recognize)
+    for (int k = 0; k < kept.size(); ++k) {
+        const QVector<Line> &lines = kept.at(k);
+        if (raw.paragraphs.at(k).kind == QLatin1String("listing")) {
+            QVector<Line> rows;
+            for (const Line &line : lines) {
+                if (!line.words.isEmpty()) rows.append(line);
+            }
+            if (rows.isEmpty()) continue;
+            listings.insert(int(pieces.size()));
+            pieces.append(rows);
+            continue;
+        }
         QVector<Line> piece;
         qreal lastBottom = 0;
         bool labelsOnly = true;
@@ -680,9 +835,10 @@ OcrPage refine(const OcrPage &raw)
     }
     QVector<Para> paras;
     paras.reserve(pieces.size());
-    for (const QVector<Line> &lines : std::as_const(pieces)) {
-        const Para para = makePara(lines);
-        if (!paras.isEmpty() && continues(paras.last(), para, body)) {
+    for (int k = 0; k < pieces.size(); ++k) {
+        Para para = makePara(pieces.at(k));
+        if (listings.contains(k)) para.kind = QStringLiteral("listing");
+        if (!paras.isEmpty() && para.kind.isEmpty() && paras.last().kind.isEmpty() && continues(paras.last(), para, body)) {
             paras.last() = makePara(paras.last().lines + para.lines);
             continue;
         }
@@ -699,7 +855,7 @@ OcrPage refine(const OcrPage &raw)
         QVector<char> cells(paras.size(), 0);
         int cellCount = 0;
         for (int i = 0; i < paras.size(); ++i) {
-            cells[i] = cellColumn(paras.at(i)) ? 1 : 0;
+            cells[i] = paras.at(i).kind.isEmpty() && cellColumn(paras.at(i)) ? 1 : 0;
             cellCount += cells.at(i);
         }
         const QVector<QPair<qreal, qreal>> spine =
@@ -728,6 +884,31 @@ OcrPage refine(const OcrPage &raw)
             }
         }
         paras = grouped;
+    }
+    // An index column: its entries keep their lines.
+    {
+        static const QRegularExpression entry(QStringLiteral(",\\s*[0-9]{1,4}([-\\x{2013}~][0-9]{1,4})?[,;.]?$"));
+        auto isEntry = [](const Line &line) {
+            const QString &word = line.words.last().text;
+            const bool figures = std::any_of(word.cbegin(), word.cend(), [](QChar c) { return c.isDigit(); });
+            return figures && entry.match(lineText(line)).hasMatch();
+        };
+        int lines = 0, entries = 0;
+        for (const Para &para : std::as_const(paras)) {
+            for (const Line &line : para.lines) {
+                ++lines;
+                entries += isEntry(line) ? 1 : 0;
+            }
+        }
+        // On an index page every entry is one, however short its paragraph.
+        const bool index = entries >= 15 && entries * 5 >= lines * 2;
+        for (Para &para : paras) {
+            if (!para.kind.isEmpty()) continue;
+            const bool some = index && std::any_of(para.lines.cbegin(), para.lines.cend(), [&](const Line &line) {
+                return isEntry(line);
+            });
+            if (some || listing(para.lines, 3)) para.kind = QStringLiteral("listing");
+        }
     }
     // Formulas: a paragraph is cut around its mathematical lines; each run
     // of them is one formula.
@@ -924,7 +1105,7 @@ QVector<EdgeLine> edgeLines(const OcrPage &page)
         const OcrParagraph &para = page.paragraphs.at(i);
         if (para.text.contains(QLatin1Char('\n')) || para.text.size() > 80) continue;
         if (para.kind == QLatin1String("caption") || para.kind == QLatin1String("table")
-            || para.kind == QLatin1String("formula")) {
+            || para.kind == QLatin1String("formula") || para.kind == QLatin1String("listing")) {
             continue;
         }
         const bool atTop = para.box.top() <= top + 1.5 * body;
@@ -938,8 +1119,15 @@ QVector<EdgeLine> edgeLines(const OcrPage &page)
             if (hasLetter(word.text)) heights.append(word.box.height());
         }
         if (medianOf(heights.isEmpty() ? all : heights) > body * 1.6) continue;
+        // "xii Contents" and "Contents xiii" are the same head.
+        QStringList tokens = para.text.simplified().split(QLatin1Char(' '));
+        auto pageNumber = [&](const QString &token) {
+            return token.size() <= 6 && roman.match(token).hasMatch();
+        };
+        if (tokens.size() > 1 && pageNumber(tokens.first())) tokens.removeFirst();
+        if (tokens.size() > 1 && pageNumber(tokens.last())) tokens.removeLast();
         QString key;
-        for (const QChar c : para.text) {
+        for (const QChar c : tokens.join(QString())) {
             if (c.isLetter()) key += c.toLower();
         }
         if (roman.match(key).hasMatch() && key.size() <= 6) key.clear();
@@ -961,6 +1149,122 @@ QVector<int> furniture(const OcrPage &page, const QHash<QString, int> &edgeKeyPa
         }
     }
     return result;
+}
+
+void learnWords(const OcrPage &page, QHash<QString, int> *counts)
+{
+    for (const OcrWord &word : page.words) {
+        if (word.confidence < 88) continue;
+        const QString letters = lettersOf(word.text);
+        if (letters.size() >= 3) ++(*counts)[letters];
+    }
+}
+
+QVector<QRectF> tangledPages(const OcrPage &page)
+{
+    QVector<QRectF> regions;
+    if (page.overlay || page.paragraphs.size() < 5) return regions;
+    const qreal body = bodyHeight(page);
+    if (body <= 0) return regions;
+    const QVector<QPair<qreal, qreal>> sides = bookPages(page, body);
+    for (const auto &side : sides) {
+        auto onSide = [&](const QRectF &box) {
+            return box.center().x() >= side.first && box.center().x() < side.second;
+        };
+        struct Piece { QRectF box; int words; bool tangled; };
+        QVector<Piece> pieces;
+        QRectF region;
+        int words = 0, entries = 0;
+        for (const OcrParagraph &para : page.paragraphs) {
+            if (!onSide(para.box) || para.kind == QLatin1String("margin")) continue;
+            region |= para.box;
+            if (para.kind == QLatin1String("formula") || para.kind == QLatin1String("table")) continue;
+            const int count = int(wordsOf(page, para).size());
+            if (count < 5) continue;
+            pieces.append({para.box, count, false});
+            words += count;
+            if (para.kind == QLatin1String("listing")) entries += count;
+        }
+        int crossings = 0;
+        for (int i = 0; i < pieces.size(); ++i) {
+            for (int j = i + 1; j < pieces.size(); ++j) {
+                const QRectF shared = pieces.at(i).box.intersected(pieces.at(j).box);
+                const qreal smaller = qMin(pieces.at(i).box.width() * pieces.at(i).box.height(),
+                                           pieces.at(j).box.width() * pieces.at(j).box.height());
+                if (shared.width() * shared.height() <= 0.25 * smaller) continue;
+                ++crossings;
+                pieces[i].tangled = pieces[j].tangled = true;
+            }
+        }
+        int tangled = 0;
+        for (const Piece &piece : std::as_const(pieces)) tangled += piece.tangled ? piece.words : 0;
+        if (crossings < 5 || tangled * 5 < words * 2) continue;
+        // An index: its columns touch, but each entry still reads on its own.
+        if (entries * 2 >= words) continue;
+        for (const QRectF &visual : page.visuals) {
+            if (onSide(visual)) region |= visual;
+        }
+        regions.append(region.adjusted(-0.5 * body, -0.5 * body, 0.5 * body, 0.5 * body)
+                           .intersected(QRectF(QPointF(0, 0), page.pageSize)));
+    }
+    return regions;
+}
+
+OcrPage withScans(const OcrPage &page, const QVector<QRectF> &tangled, const QSet<QString> &vocabulary)
+{
+    if (page.overlay) return page;
+    OcrPage out = page;
+    const qreal body = bodyHeight(page);
+    QVector<char> shown(tangled.size(), 0);
+    for (OcrParagraph &para : out.paragraphs) {
+        if (para.kind == QLatin1String("margin")) continue;
+        int region = -1;
+        for (int r = 0; r < tangled.size() && region < 0; ++r) {
+            if (tangled.at(r).contains(para.box.center())) region = r;
+        }
+        if (region >= 0) {
+            // The whole book page once, in the place of its first paragraph.
+            para.kind = shown.at(region) ? QStringLiteral("covered") : QStringLiteral("scan");
+            if (!shown.at(region)) para.box = tangled.at(region);
+            shown[region] = 1;
+            continue;
+        }
+        // Without enough text to know the source's own words, nothing is told
+        // apart from names and terms.
+        if (vocabulary.size() < 300 || structured(para.kind) || para.kind == QLatin1String("caption")) continue;
+        const QVector<OcrWord> words = wordsOf(page, para);
+        if (words.isEmpty()) continue;
+        int confidence = 0, real = 0, known = 0;
+        bool figures = false;
+        for (const OcrWord &word : words) {
+            confidence += word.confidence;
+            for (const QChar c : word.text) {
+                figures = figures || c.isDigit() || c == QLatin1Char('_') || markChar(c.unicode(), nullptr);
+            }
+            const QString letters = lettersOf(word.text);
+            if (letters.size() < 3) continue;
+            ++real;
+            known += vocabulary.contains(letters) ? 1 : 0;
+        }
+        confidence /= int(words.size());
+        const bool strange = confidence < 75 && known * 2 < qMax(1, real);
+        const bool unsure = confidence < 70 && words.size() >= 8;
+        if (!strange && !unsure) continue;
+        const qreal height = para.box.height();
+        if ((words.size() <= 2 && para.box.width() * height < 2.2 * body * body)
+            || height < (words.size() == 1 ? 0.8 : 0.62) * body) {
+            para.kind = QStringLiteral("margin"); // a speck, or a line cut off by the scan's edge
+        } else {
+            // Mathematics read as text is a formula crop, so its formulas are
+            // read and set as type; words are simply shown as printed.
+            para.kind = figures ? QStringLiteral("formula") : QStringLiteral("scan");
+        }
+    }
+    out.visuals.removeIf([&](const QRectF &visual) {
+        return std::any_of(tangled.cbegin(), tangled.cend(),
+                           [&](const QRectF &region) { return region.contains(visual.center()); });
+    });
+    return out;
 }
 
 OcrPage withDisplays(const OcrPage &page, const QVector<QRectF> &displays)
@@ -992,7 +1296,8 @@ OcrPage withDisplays(const OcrPage &page, const QVector<QRectF> &displays)
         const auto [first, last] = range.at(p);
         QVector<int> owner(last - first, -1);
         bool any = false;
-        const bool crop = para.kind == QLatin1String("formula") || para.kind == QLatin1String("table");
+        const bool crop = para.kind == QLatin1String("formula") || para.kind == QLatin1String("table")
+            || para.kind == QLatin1String("listing");
         for (int w = first; !crop && w < last; ++w) {
             const QPointF center = words.at(w).box.center();
             for (int d = 0; d < displays.size(); ++d) {

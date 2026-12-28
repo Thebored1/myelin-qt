@@ -899,6 +899,85 @@ int main(int argc, char **argv)
         }
     }
 
+    // 8a2. Formulas set as type: sentences with four formulas each and trusted
+    //      crops. A page's readings re-lay its paragraphs, a resize re-wraps
+    //      the lines around the formulas, and paint draws them from the cache.
+    {
+        const QString sentence = QStringLiteral("If S? is the product of R1 and R2 then (RT)? is a translation along the "
+                                                "first mirror, whose length is twice the distance between the mirrors. ");
+        const int at[4][2] = {{3, 5}, {24, 26}, {31, 33}, {39, 44}};
+        const QStringList latex{QStringLiteral("S ^ { 2 }"), QStringLiteral("R _ { 1 }"),
+                                QStringLiteral("R _ { 2 }"), QStringLiteral("( R T ) ^ { 2 }")};
+        QVector<SourceBlock> blocks;
+        for (int i = 0; i < 1000; ++i) {
+            SourceBlock block;
+            const bool crop = i % 5 == 2;
+            block.recipe = crop ? QStringLiteral("visual") : QStringLiteral("ocr");
+            block.kind = crop ? QStringLiteral("formula") : QStringLiteral("paragraph");
+            block.page = i / 20;
+            block.box = QRectF(72, 72 + (i % 20) * 30, 450, 28);
+            block.text = crop ? QString() : sentence;
+            block.textStart = crop ? -1 : (i % 20) * 1000;
+            block.textEnd = crop ? -1 : block.textStart + int(block.text.size());
+            block.docSha256 = QByteArray(32, 'g');
+            block.id = SourceBlockRules::makeTextId(block.docSha256, block.page, block.box,
+                                                    block.text + QString::number(i), 4);
+            blocks.append(block);
+        }
+        // `variant` changes the readings, so that nothing is reused.
+        auto page = [&](int number, int variant) {
+            QPair<QVector<FormulaRecord>, FormulaPlacement> out;
+            for (int k = 0; k < 20; ++k) {
+                for (int f = 0; f < (k % 5 == 2 ? 1 : 4); ++f) {
+                    FormulaRecord r;
+                    r.page = number;
+                    r.index = int(out.first.size());
+                    const bool crop = k % 5 == 2;
+                    r.kind = crop ? QStringLiteral("display") : QStringLiteral("inline");
+                    r.box = QRectF(140 + 60 * f, 72 + k * 30 + 4, crop ? 300 : 40, 20);
+                    r.latexA = r.latexB = crop ? QStringLiteral("\\Delta = \\frac { 1 } { 2 } ( a + b + c ) r = s r")
+                                               : latex.at((f + variant) % 4);
+                    r.matchA = r.matchB = 0.8;
+                    if (!crop) out.second.spans.append({r.index, k * 1000 + at[f][0], k * 1000 + at[f][1]});
+                    out.first.append(r);
+                }
+            }
+            return out;
+        };
+        LiquidView liquid;
+        liquid.resize(760, 760);
+        liquid.show();
+        liquid.setBlocks(blocks);
+        for (int number = 0; number < 50; ++number) {
+            const auto readings = page(number, 0);
+            liquid.setFormulaPage(number, readings.first, readings.second);
+        }
+        QApplication::processEvents();
+        liquid.viewport()->repaint();
+        if (!liquid.isTypeset(2) || liquid.inlineFormulaCount(0) != 4) {
+            std::fprintf(stderr, "perf-bench: formulas are not set as type\n");
+            return 2;
+        }
+        int variant = 0;
+        results.append({"liquid formulas re-set in view", medianMs(40, [&] {
+            const auto readings = page(0, ++variant);
+            liquid.setFormulaPage(0, readings.first, readings.second);
+            liquid.viewport()->repaint();
+        }), 16});
+        int width = 760;
+        results.append({"liquid resize (formulas in text)", medianMs(40, [&] {
+            width = width == 760 ? 560 : 760;
+            liquid.resize(width, 760);
+            liquid.viewport()->repaint();
+        }), 16});
+        int step = 0;
+        results.append({"liquid scroll + paint (formulas in text)", medianMs(40, [&] {
+            QScrollBar *bar = liquid.verticalScrollBar();
+            bar->setValue((++step * 700) % qMax(1, bar->maximum()));
+            liquid.viewport()->repaint();
+        }), 8});
+    }
+
     // 8b. Notes editor soft wrap: a resize reflows prose at the 70ch measure
     //     and rebuilds the scroll-block layouts; horizontal block scrolling
     //     paints on every wheel step. Both are new hot paths.

@@ -10,7 +10,6 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QFileInfo>
-#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QKeySequence>
 #include <QLabel>
@@ -18,6 +17,8 @@
 #include <QPainter>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QResizeEvent>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSplitter>
 #include <QTimer>
@@ -28,6 +29,55 @@ namespace {
 const QString kKind = QStringLiteral("formulas");
 
 } // namespace
+
+// A picture on white, shrunk to the width there is: the pane may be narrow.
+class ScanCard : public QWidget
+{
+public:
+    ScanCard(int height, QWidget *parent) : QWidget(parent)
+    {
+        setMinimumHeight(height);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    }
+    void setImage(const QImage &image, const QString &text = QString())
+    {
+        m_image = image;
+        m_text = text;
+        updateGeometry();
+        update();
+    }
+    void clear() { setImage(QImage()); }
+    QSize sizeHint() const override { return {200, heightForWidth(width())}; }
+    QSize minimumSizeHint() const override { return {80, minimumHeight()}; }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int w) const override
+    {
+        if (m_image.isNull()) return minimumHeight();
+        const qreal scale = qMin<qreal>(1, qMax(1, w - 16) / qreal(m_image.width()));
+        return qMax(minimumHeight(), int(m_image.height() * scale) + 16);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), Qt::white);
+        if (m_image.isNull()) {
+            painter.setPen(Qt::black);
+            painter.drawText(rect(), Qt::AlignCenter, m_text);
+            return;
+        }
+        QSizeF size = m_image.size();
+        const QSizeF room(width() - 16, height() - 16);
+        if (size.width() > room.width() || size.height() > room.height()) size.scale(room, Qt::KeepAspectRatio);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        painter.drawImage(QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size), m_image);
+    }
+
+private:
+    QImage m_image;
+    QString m_text;
+};
 
 // ---------------------------------------------------------------- model
 
@@ -153,38 +203,55 @@ bool FormulaCorrections::restoreHistoryRevision(qint64 revisionId)
     return applySnapshot(m_history->snapshot(m_history->revision(kKind, scope(), id)));
 }
 
-// ---------------------------------------------------------------- dialog
+// ---------------------------------------------------------------- review
 
-FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const QString &sourcePath,
+FormulaReviewPanel::FormulaReviewPanel(FormulaCorrections *corrections, const QString &sourcePath,
                                          const QHash<int, QVector<FormulaRecord>> &records,
                                          QWidget *parent)
-    : QDialog(parent), m_corrections(corrections), m_path(sourcePath), m_records(records)
+    : QWidget(parent), m_corrections(corrections), m_path(sourcePath), m_records(records)
 {
-    setWindowTitle(tr("Formulas — %1").arg(QFileInfo(sourcePath).fileName()));
-    resize(1100, 720);
-
+    setObjectName(QStringLiteral("FormulaReview"));
     auto *root = new QVBoxLayout(this);
     auto *bar = new QHBoxLayout;
+    auto *back = new QPushButton(tr("← Back"), this);
+    back->setObjectName(QStringLiteral("FormulaReviewBack"));
+    back->setToolTip(tr("Back to the page (Esc)"));
+    connect(back, &QPushButton::clicked, this, &FormulaReviewPanel::closed);
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), this);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, &FormulaReviewPanel::closed);
     m_filter = new QComboBox(this);
     m_filter->addItems({tr("Need a look"), tr("All formulas"), tr("Corrected by you")});
+    m_filter->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_filter->setMinimumContentsLength(9);
     m_counts = new QLabel(this);
+    m_counts->setWordWrap(true);
     m_undo = new QPushButton(tr("Undo"), this);
     m_redo = new QPushButton(tr("Redo"), this);
     m_historyButton = new QPushButton(tr("History…"), this);
+    bar->addWidget(back);
     bar->addWidget(m_filter);
-    bar->addWidget(m_counts, 1);
+    bar->addStretch(1);
     bar->addWidget(m_undo);
     bar->addWidget(m_redo);
     bar->addWidget(m_historyButton);
     root->addLayout(bar);
+    root->addWidget(m_counts); // its own line: the pane may be narrow
 
-    auto *split = new QSplitter(this);
+    m_split = new QSplitter(this);
+    QSplitter *split = m_split;
+    split->setChildrenCollapsible(false);
     m_list = new QListWidget(split);
-    m_list->setMinimumWidth(260);
+    m_list->setMinimumSize(160, 90);
     m_list->setWordWrap(true);
     m_list->setTextElideMode(Qt::ElideRight);
     m_list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    auto *right = new QWidget(split);
+    auto *scroll = new QScrollArea(split);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *right = new QWidget(scroll);
+    scroll->setWidget(right);
     auto *col = new QVBoxLayout(right);
     auto label = [&](const QString &text) {
         auto *l = new QLabel(text, right);
@@ -193,29 +260,17 @@ FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const 
         l->setFont(f);
         return l;
     };
-    auto card = [&](QLabel *l) {
-        l->setAlignment(Qt::AlignCenter);
-        l->setMinimumHeight(70);
-        l->setAutoFillBackground(true);
-        QPalette p = l->palette();
-        p.setColor(QPalette::Window, Qt::white);
-        p.setColor(QPalette::WindowText, Qt::black);
-        l->setPalette(p);
-        return l;
-    };
     col->addWidget(label(tr("Scan")));
-    m_scan = card(new QLabel(right));
-    m_scan->setMinimumHeight(110);
+    m_scan = new ScanCard(110, right);
     col->addWidget(m_scan);
     m_status = new QLabel(right);
     m_status->setWordWrap(true);
     col->addWidget(m_status);
     col->addWidget(label(tr("Your reading (LaTeX)")));
     m_editor = new QPlainTextEdit(right);
-    m_editor->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_editor->setFixedHeight(90);
     col->addWidget(m_editor);
-    m_preview = card(new QLabel(right));
+    m_preview = new ScanCard(70, right);
     col->addWidget(m_preview);
     m_previewError = new QLabel(right);
     QPalette ep = m_previewError->palette();
@@ -223,26 +278,30 @@ FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const 
     m_previewError->setPalette(ep);
     col->addWidget(m_previewError);
     auto *candidates = new QHBoxLayout;
-    auto candidate = [&](const QString &title, QLabel **image, QPushButton **use) {
-        auto *box = new QVBoxLayout;
+    auto candidate = [&](const QString &title, ScanCard **image, QPushButton **use) {
+        auto *holder = new QWidget(right);
+        auto *box = new QVBoxLayout(holder);
+        box->setContentsMargins(0, 0, 0, 0);
         box->addWidget(label(title));
-        *image = card(new QLabel(right));
+        *image = new ScanCard(70, holder);
         box->addWidget(*image);
         *use = new QPushButton(tr("Use this reading"), right);
         box->addWidget(*use);
-        candidates->addLayout(box, 1);
+        candidates->addWidget(holder, 1);
+        return holder;
     };
     candidate(tr("First reader"), &m_candidateA, &m_useA);
-    candidate(tr("Second reader"), &m_candidateB, &m_useB);
+    m_boxB = candidate(tr("Second reader"), &m_candidateB, &m_useB);
     col->addLayout(candidates);
     auto *actions = new QHBoxLayout;
-    m_revert = new QPushButton(tr("Back to machine reading"), right);
+    m_revert = new QPushButton(tr("Drop my reading"), right);
+    m_revert->setToolTip(tr("Go back to what the readers read"));
     m_confirm = new QPushButton(right); // unused: one Save button covers both
     m_confirm->hide();
     m_save = new QPushButton(tr("Save reading"), right);
     m_save->setToolTip(tr("Keep the reading in the editor (Ctrl+Enter). Unchanged = you confirm it."));
     m_save->setDefault(true);
-    m_next = new QPushButton(tr("Next to review ›"), right);
+    m_next = new QPushButton(tr("Next ›"), right);
     actions->addWidget(m_revert);
     actions->addStretch(1);
     actions->addWidget(m_confirm);
@@ -256,16 +315,16 @@ FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const 
     m_previewTimer = new QTimer(this);
     m_previewTimer->setSingleShot(true);
     m_previewTimer->setInterval(120);
-    connect(m_previewTimer, &QTimer::timeout, this, &FormulaReviewDialog::renderPreview);
+    connect(m_previewTimer, &QTimer::timeout, this, &FormulaReviewPanel::renderPreview);
     connect(m_editor, &QPlainTextEdit::textChanged, m_previewTimer, qOverload<>(&QTimer::start));
-    connect(m_filter, &QComboBox::currentIndexChanged, this, &FormulaReviewDialog::rebuildList);
+    connect(m_filter, &QComboBox::currentIndexChanged, this, &FormulaReviewPanel::rebuildList);
     connect(m_list, &QListWidget::currentRowChanged, this, [this](int row) {
         m_current = row;
         showCurrent();
     });
     connect(m_save, &QPushButton::clicked, this, [this] { saveCurrent(false); });
-    connect(m_revert, &QPushButton::clicked, this, &FormulaReviewDialog::revertCurrent);
-    connect(m_next, &QPushButton::clicked, this, &FormulaReviewDialog::nextNeedingReview);
+    connect(m_revert, &QPushButton::clicked, this, &FormulaReviewPanel::revertCurrent);
+    connect(m_next, &QPushButton::clicked, this, &FormulaReviewPanel::nextNeedingReview);
     connect(m_useA, &QPushButton::clicked, this, [this] {
         if (const FormulaRecord *r = current()) m_editor->setPlainText(FormulaLatex::tidy(r->latexA));
     });
@@ -284,6 +343,7 @@ FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const 
         updateButtons();
     });
     auto *saveKey = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), this);
+    saveKey->setContext(Qt::WidgetWithChildrenShortcut);
     connect(saveKey, &QShortcut::activated, this, [this] { saveCurrent(false); });
     connect(m_corrections, &FormulaCorrections::changed, this, [this] {
         const int keep = m_current;
@@ -294,7 +354,19 @@ FormulaReviewDialog::FormulaReviewDialog(FormulaCorrections *corrections, const 
     rebuildList();
 }
 
-const FormulaRecord *FormulaReviewDialog::current() const
+void FormulaReviewPanel::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    // Beside a note the pane is narrow: the list goes above the formula.
+    const Qt::Orientation wanted = width() < 760 ? Qt::Vertical : Qt::Horizontal;
+    if (m_split->orientation() != wanted || event->oldSize().width() <= 0) {
+        m_split->setOrientation(wanted);
+        if (wanted == Qt::Vertical) m_split->setSizes({150, qMax(200, height() - 200)});
+        else m_split->setSizes({260, qMax(300, width() - 280)});
+    }
+}
+
+const FormulaRecord *FormulaReviewPanel::current() const
 {
     if (m_current < 0 || m_current >= m_entries.size()) return nullptr;
     const Entry &e = m_entries.at(m_current);
@@ -303,7 +375,7 @@ const FormulaRecord *FormulaReviewDialog::current() const
     return &it->at(e.index);
 }
 
-void FormulaReviewDialog::rebuildList()
+void FormulaReviewPanel::rebuildList()
 {
     const int filter = m_filter->currentIndex();
     QList<int> pages = m_records.keys();
@@ -346,17 +418,14 @@ void FormulaReviewDialog::rebuildList()
     showCurrent();
 }
 
-QPixmap FormulaReviewDialog::renderLatex(const QString &latex, QString *error) const
+QImage FormulaReviewPanel::renderLatex(const QString &latex, QString *error) const
 {
     const LatexRender::Result r = LatexRender::render(latex, 26.0, Qt::black, Qt::white);
     if (error) *error = r.error;
-    if (r.image.isNull()) return {};
-    QImage image = r.image;
-    if (image.width() > 620) image = image.scaledToWidth(620, Qt::SmoothTransformation);
-    return QPixmap::fromImage(image);
+    return r.image;
 }
 
-void FormulaReviewDialog::showCurrent()
+void FormulaReviewPanel::showCurrent()
 {
     const FormulaRecord *r = current();
     const bool any = r != nullptr;
@@ -366,8 +435,7 @@ void FormulaReviewDialog::showCurrent()
         w->setEnabled(any);
     }
     if (!r) {
-        m_scan->setPixmap({});
-        m_scan->setText(m_records.isEmpty() ? tr("No formula has been read yet in this source.")
+        m_scan->setImage({}, m_records.isEmpty() ? tr("No formula has been read yet in this source.")
                                             : tr("Nothing here."));
         m_preview->clear();
         m_candidateA->clear();
@@ -388,8 +456,7 @@ void FormulaReviewDialog::showCurrent()
     } else {
         scan = Pdfium::renderRegion(m_path, r->page, box, 3.0);
     }
-    if (scan.width() > 620) scan = scan.scaledToWidth(620, Qt::SmoothTransformation);
-    m_scan->setPixmap(QPixmap::fromImage(scan));
+    m_scan->setImage(scan);
     const FormulaCorrection *c = m_corrections->find(r->page, r->box);
     const FormulaStatus::Status status = FormulaStatus::of(*r, c);
     if (status == FormulaStatus::Corrected) {
@@ -402,18 +469,14 @@ void FormulaReviewDialog::showCurrent()
     } else if (!r->agreed()) {
         m_status->setText(tr("The recognisers disagree: compare their readings with the scan."));
     } else if (FormulaLatex::misread(r->best())) {
-        m_status->setText(tr("Both read a †, ♯ or • here, which is often a misread ½ or bold letter: "
-                             "please check it."));
+        m_status->setText(tr("Both readings hold a sign that old print often makes them mistake "
+                             "(†, ♯, • or a small x): please check it."));
     } else {
         m_status->setText(tr("The reading does not render: please check it."));
     }
     QString error;
-    const QPixmap a = renderLatex(r->latexA, &error);
-    if (a.isNull()) m_candidateA->setText(tr("Does not render"));
-    else m_candidateA->setPixmap(a);
-    const QPixmap b = renderLatex(r->latexB, &error);
-    if (b.isNull()) m_candidateB->setText(tr("Does not render"));
-    else m_candidateB->setPixmap(b);
+    m_candidateA->setImage(renderLatex(r->latexA, &error), tr("Does not render"));
+    m_candidateB->setImage(renderLatex(r->latexB, &error), tr("Does not render"));
     {
         const QSignalBlocker blocker(m_editor);
         m_editor->setPlainText(FormulaStatus::text(*r, c));
@@ -422,20 +485,14 @@ void FormulaReviewDialog::showCurrent()
     updateButtons();
 }
 
-void FormulaReviewDialog::renderPreview()
+void FormulaReviewPanel::renderPreview()
 {
     QString error;
-    const QPixmap p = renderLatex(m_editor->toPlainText(), &error);
-    if (p.isNull()) {
-        m_preview->setPixmap({});
-        m_preview->setText(QString());
-    } else {
-        m_preview->setPixmap(p);
-    }
+    m_preview->setImage(renderLatex(m_editor->toPlainText(), &error));
     m_previewError->setText(error);
 }
 
-void FormulaReviewDialog::saveCurrent(bool)
+void FormulaReviewPanel::saveCurrent(bool)
 {
     const FormulaRecord *r = current();
     if (!r) return;
@@ -449,13 +506,13 @@ void FormulaReviewDialog::saveCurrent(bool)
     if (m_filter->currentIndex() == 0) nextNeedingReview();
 }
 
-void FormulaReviewDialog::revertCurrent()
+void FormulaReviewPanel::revertCurrent()
 {
     const FormulaRecord *r = current();
     if (r) m_corrections->remove(r->page, r->box);
 }
 
-void FormulaReviewDialog::nextNeedingReview()
+void FormulaReviewPanel::nextNeedingReview()
 {
     for (int k = 1; k <= m_entries.size(); ++k) {
         const int row = (qMax(0, m_current) + k) % qMax<qsizetype>(1, m_entries.size());
@@ -468,18 +525,17 @@ void FormulaReviewDialog::nextNeedingReview()
     }
 }
 
-void FormulaReviewDialog::updateButtons()
+void FormulaReviewPanel::updateButtons()
 {
     const FormulaRecord *r = current();
     m_revert->setEnabled(r && m_corrections->find(r->page, r->box));
     const bool showB = r && !r->partial && !r->agreed();
-    m_useB->setVisible(showB);
-    m_candidateB->setVisible(showB);
+    m_boxB->setVisible(showB);
     m_undo->setEnabled(m_corrections->canUndo());
     m_redo->setEnabled(m_corrections->canRedo());
 }
 
-void FormulaReviewDialog::focusFormula(int page, const QRectF &box)
+void FormulaReviewPanel::focusFormula(int page, const QRectF &box)
 {
     if (page < 0) {
         m_filter->setCurrentIndex(0);
@@ -500,7 +556,7 @@ void FormulaReviewDialog::focusFormula(int page, const QRectF &box)
     }
 }
 
-void FormulaReviewDialog::updatePage(int page, const QVector<FormulaRecord> &records)
+void FormulaReviewPanel::updatePage(int page, const QVector<FormulaRecord> &records)
 {
     m_records.insert(page, records);
     rebuildList();

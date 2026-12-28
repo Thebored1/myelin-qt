@@ -215,6 +215,10 @@ void LiquidView::mouseDoubleClickEvent(QMouseEvent *event)
     int end = start;
     while (start > 0 && wordChar(text.at(start - 1))) --start;
     while (end < text.size() && wordChar(text.at(end))) ++end;
+    if (const Inline *item = inlineAt(block, offset); item && item->end > item->start) {
+        start = item->start; // a formula is one word
+        end = item->end;
+    }
     m_lastDoubleClick = QDateTime::currentMSecsSinceEpoch();
     setSelection(block, start, block, end);
     // Keep the button held and drag: the selection grows word by word.

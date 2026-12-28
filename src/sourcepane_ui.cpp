@@ -20,6 +20,7 @@
 #include "sourceblock.h"
 #include "ocr.h"
 #include "theme.h"
+#include "toolbar.h"
 
 #include <QButtonGroup>
 #include <QColorDialog>
@@ -318,36 +319,10 @@ void SourcePane::buildUi()
     auto *toolRows = new QVBoxLayout(m_pdfTools);
     toolRows->setContentsMargins(8, 4, 8, 4);
     toolRows->setSpacing(2);
-    auto iconButton = [this](const QString &glyph, const QString &tip, bool checkable = false) {
-        auto *button = new QPushButton(glyph, this);
-        button->setObjectName(QStringLiteral("Ghost"));
-        button->setToolTip(tip);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setCheckable(checkable);
-        button->setFixedSize(22, 22);
-        button->setFocusPolicy(Qt::NoFocus);
-        return button;
+    auto iconButton = [this](const char *icon, const QString &tip, bool checkable = false) {
+        return ToolBar::button(QString::fromLatin1(icon), tip, this, checkable);
     };
-    auto separator = [this](QHBoxLayout *row) {
-        auto *holder = new QWidget(m_pdfTools);
-        holder->setFixedSize(9, 18);
-        holder->setProperty("_separator", true);
-        // Space only: groups read by the gap, no divider line.
-        row->addWidget(holder);
-    };
-    auto overflowButton = [this](const QString &tip) {
-        auto *button = new QPushButton(QStringLiteral("⋯"), m_pdfTools);
-        button->setObjectName(QStringLiteral("Ghost"));
-        button->setToolTip(tip);
-        button->setCheckable(true);
-        button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::NoFocus);
-        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-        button->setFixedHeight(22);
-        button->setMinimumWidth(24);
-        button->hide();
-        return button;
-    };
+    auto separator = [this](QHBoxLayout *row) { row->addWidget(ToolBar::gap(m_pdfTools)); };
 
     m_readToolRow = new QWidget(m_pdfTools);
     m_readToolOverflow = new QWidget(m_pdfTools);
@@ -360,27 +335,27 @@ void SourcePane::buildUi()
     m_readToolOverflow->hide();
     toolRows->addWidget(m_readToolRow);
     toolRows->addWidget(m_readToolOverflow);
-    m_pagePrev = iconButton(QStringLiteral("‹"), tr("Previous page"));
-    m_pageNext = iconButton(QStringLiteral("›"), tr("Next page"));
+    m_pagePrev = iconButton("previous", tr("Previous page"));
+    m_pageNext = iconButton("next", tr("Next page"));
     m_pageLabel = new QLabel(QStringLiteral("– / –"), this);
-    m_pageLabel->setObjectName(QStringLiteral("StatusMono"));
+    m_pageLabel->setObjectName(QStringLiteral("StatusText"));
     m_pageLabel->setAlignment(Qt::AlignCenter);
-    m_pageLabel->setFixedWidth(64);
-    m_zoomOut = iconButton(QStringLiteral("−"), tr("Zoom out"));
-    m_fitWidth = iconButton(QStringLiteral("Fit"), tr("Fit width"));
-    m_zoomIn = iconButton(QStringLiteral("+"), tr("Zoom in"));
-    auto *findButton = iconButton(QStringLiteral("⌕"), tr("Find in source (Ctrl+F)"));
-    m_markupButton = iconButton(QStringLiteral("◉"), tr("Show or hide marks"), true);
+    m_pageLabel->setFixedWidth(76);
+    m_zoomOut = iconButton("minus", tr("Zoom out"));
+    m_fitWidth = iconButton("fit-width", tr("Fit width"));
+    m_zoomIn = iconButton("plus", tr("Zoom in"));
+    auto *findButton = iconButton("find", tr("Find in source (Ctrl+F)"));
+    m_markupButton = iconButton("show-marks", tr("Show or hide marks"), true);
     m_markupButton->setChecked(true);
-    m_zoomRegionButton = iconButton(QStringLiteral("⤢"), tr("Zoom to the selected page region"));
+    m_zoomRegionButton = iconButton("zoom-region", tr("Zoom to the selected page region"));
     m_zoomRegionButton->setEnabled(false);
-    m_cropButton = iconButton(QStringLiteral("⧉"), tr("Copy the selected page region as an image"));
+    m_cropButton = iconButton("copy-region", tr("Copy the selected page region as an image"));
     m_cropButton->setEnabled(false);
-    m_saveRegionButton = iconButton(QStringLiteral("▣"), tr("Save the selected region as a visual mark"));
+    m_saveRegionButton = iconButton("save-region", tr("Save the selected region as a visual mark"));
     m_saveRegionButton->setEnabled(false);
-    m_navigatorButton = iconButton(QStringLiteral("▤"), tr("Pages and outline"), true);
-    auto *saveView = iconButton(QStringLiteral("⌖"), tr("Save this page and zoom as the opening view"));
-    auto *exportPdf = iconButton(QStringLiteral("⤓"), tr("Export a flattened PDF with marks"));
+    m_navigatorButton = iconButton("pages", tr("Pages and outline"), true);
+    auto *saveView = iconButton("opening-view", tr("Save this page and zoom as the opening view"));
+    auto *exportPdf = iconButton("export", tr("Export a flattened PDF with marks"));
     readRow->addWidget(m_pagePrev);
     readRow->addWidget(m_pageLabel);
     readRow->addWidget(m_pageNext);
@@ -403,7 +378,7 @@ void SourcePane::buildUi()
         if (QWidget *w = readRow->itemAt(i)->widget()) m_readToolItems.append(w);
     }
     readRow->addStretch(1);
-    m_readToolMore = overflowButton(tr("More page controls"));
+    m_readToolMore = ToolBar::moreButton(tr("More page controls"), m_pdfTools);
     connect(m_readToolMore, &QPushButton::toggled, this, [this](bool on) {
         m_readToolOverflow->setVisible(on && m_readToolOverflow->layout()->count() > 0);
     });
@@ -421,42 +396,39 @@ void SourcePane::buildUi()
     toolRows->addWidget(m_markToolOverflow);
     m_toolGroup = new QButtonGroup(this);
     m_toolGroup->setExclusive(true);
-    auto addTool = [&](PdfSelectionView::Tool tool, const QString &glyph, const QString &tip) {
-        QPushButton *button = iconButton(glyph, tip, true);
+    auto addTool = [&](PdfSelectionView::Tool tool, const char *icon, const QString &tip) {
+        QPushButton *button = iconButton(icon, tip, true);
         m_toolGroup->addButton(button, int(tool));
         markRow->addWidget(button);
         return button;
     };
-    auto *textTool = addTool(PdfSelectionView::Tool::Text, QStringLiteral("I"), tr("Select text"));
+    auto *textTool = addTool(PdfSelectionView::Tool::Text, "select-text", tr("Select text"));
     textTool->setChecked(true);
-    addTool(PdfSelectionView::Tool::Select, QStringLiteral("↖"), tr("Select and edit marks"));
-    addTool(PdfSelectionView::Tool::Pan, QStringLiteral("✋"), tr("Pan the page"));
-    addTool(PdfSelectionView::Tool::Highlight, QStringLiteral("▮"), tr("Highlight text"));
-    addTool(PdfSelectionView::Tool::Ink, QStringLiteral("✎"), tr("Pen"));
-    addTool(PdfSelectionView::Tool::Label, QStringLiteral("T"), tr("Text label"));
-    addTool(PdfSelectionView::Tool::Box, QStringLiteral("□"), tr("Box"));
-    addTool(PdfSelectionView::Tool::Ellipse, QStringLiteral("○"), tr("Circle / ellipse"));
-    addTool(PdfSelectionView::Tool::Line, QStringLiteral("╱"), tr("Line"));
-    addTool(PdfSelectionView::Tool::Arrow, QStringLiteral("→"), tr("Arrow"));
-    addTool(PdfSelectionView::Tool::Region, QStringLiteral("⬚"), tr("Select a page region"));
-    addTool(PdfSelectionView::Tool::Eraser, QStringLiteral("⌫"), tr("Erase a mark"));
+    addTool(PdfSelectionView::Tool::Select, "pointer", tr("Select and edit marks"));
+    addTool(PdfSelectionView::Tool::Pan, "pan", tr("Pan the page"));
+    addTool(PdfSelectionView::Tool::Highlight, "highlight", tr("Highlight text"));
+    addTool(PdfSelectionView::Tool::Ink, "pen", tr("Pen"));
+    addTool(PdfSelectionView::Tool::Label, "label", tr("Text label"));
+    addTool(PdfSelectionView::Tool::Box, "box", tr("Box"));
+    addTool(PdfSelectionView::Tool::Ellipse, "ellipse", tr("Circle / ellipse"));
+    addTool(PdfSelectionView::Tool::Line, "line", tr("Line"));
+    addTool(PdfSelectionView::Tool::Arrow, "arrow", tr("Arrow"));
+    addTool(PdfSelectionView::Tool::Region, "region", tr("Select a page region"));
+    addTool(PdfSelectionView::Tool::Eraser, "eraser", tr("Erase a mark"));
     separator(markRow);
-    m_colorButton = iconButton(QString(), tr("Mark colour"));
-    QPixmap swatch(12, 12);
-    swatch.fill(m_pdfView->markColor());
-    m_colorButton->setIcon(QIcon(swatch));
-    m_colorButton->setIconSize(QSize(12, 12));
+    m_colorButton = iconButton("", tr("Mark colour"));
+    m_colorButton->setIcon(ToolBar::swatch(m_pdfView->markColor()));
     markRow->addWidget(m_colorButton);
     m_widthSpin = new QSpinBox(this);
     m_widthSpin->setRange(1, 16);
     m_widthSpin->setValue(2);
-    m_widthSpin->setFixedWidth(40);
+    m_widthSpin->setFixedWidth(56);
     m_widthSpin->setToolTip(tr("Stroke width"));
     markRow->addWidget(m_widthSpin);
     separator(markRow);
-    m_undoButton = iconButton(QStringLiteral("↶"), tr("Undo mark edit"));
-    m_redoButton = iconButton(QStringLiteral("↷"), tr("Redo mark edit"));
-    m_deleteMarkButton = iconButton(QStringLiteral("✕"), tr("Delete selected mark"));
+    m_undoButton = iconButton("undo", tr("Undo mark edit"));
+    m_redoButton = iconButton("redo", tr("Redo mark edit"));
+    m_deleteMarkButton = iconButton("delete", tr("Delete selected mark"));
     markRow->addWidget(m_undoButton);
     markRow->addWidget(m_redoButton);
     markRow->addWidget(m_deleteMarkButton);
@@ -464,7 +436,7 @@ void SourcePane::buildUi()
         if (QWidget *w = markRow->itemAt(i)->widget()) m_markToolItems.append(w);
     }
     markRow->addStretch(1);
-    m_markToolMore = overflowButton(tr("More mark tools"));
+    m_markToolMore = ToolBar::moreButton(tr("More mark tools"), m_pdfTools);
     connect(m_markToolMore, &QPushButton::toggled, this, [this](bool on) {
         m_markToolOverflow->setVisible(on && m_markToolOverflow->layout()->count() > 0);
     });
@@ -506,6 +478,9 @@ void SourcePane::buildUi()
     connect(m_liquidButton, &QPushButton::toggled, this, &SourcePane::setLiquidMode);
     connect(m_historyButton, &QPushButton::clicked, this, &SourcePane::openHistory);
     connect(m_liquidView, &LiquidView::pinRequested, this, &SourcePane::pinQuote);
+    connect(Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] {
+        if (m_index >= 0) refreshMarks(); // their colours are tokens
+    });
     connect(m_liquidView, &LiquidView::transientCleared, this, [this] {
         m_paragraphHighlightActive = false;
         m_liquidTarget = {};
@@ -601,9 +576,7 @@ void SourcePane::buildUi()
                                                      tr("Mark colour"));
         if (!color.isValid()) return;
         m_pdfView->setMarkColor(color);
-        QPixmap swatch(12, 12);
-        swatch.fill(color);
-        m_colorButton->setIcon(QIcon(swatch));
+        m_colorButton->setIcon(ToolBar::swatch(color));
     });
     connect(m_widthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         m_pdfView->setMarkWidth(value);
@@ -721,9 +694,9 @@ void SourcePane::layoutSourceTools()
 {
     if (!m_pdfTools) return;
     const int available = m_pdfTools->width() - 16;
-    layoutToolGroup(m_pdfTools, m_readToolRow, m_readToolOverflow, m_readToolMore,
+    ToolBar::layoutRow(m_pdfTools, m_readToolRow, m_readToolOverflow, m_readToolMore,
                     m_readToolItems, m_readToolLayoutWidth, available);
-    layoutToolGroup(m_pdfTools, m_markToolRow, m_markToolOverflow, m_markToolMore,
+    ToolBar::layoutRow(m_pdfTools, m_markToolRow, m_markToolOverflow, m_markToolMore,
                     m_markToolItems, m_markToolLayoutWidth, available);
 }
 

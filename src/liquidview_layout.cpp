@@ -18,6 +18,7 @@
 #include <QPdfDocument>
 #include <QPdfDocumentRenderOptions>
 #include <QPdfPageRenderer>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QSettings>
@@ -59,9 +60,9 @@ qreal LiquidView::columnLeft() const
 QFont LiquidView::fontFor(const QString &kind) const
 {
     if (kind == QLatin1String("code")) {
-        QFont mono(Theme::CodeFamily);
-        mono.setPointSizeF(Theme::UiPointSize * m_zoom);
-        return mono;
+        QFont code(Theme::CodeFamily);
+        code.setPointSizeF(Theme::UiPointSize * m_zoom);
+        return code;
     }
     QFont font(Theme::UiFamily, Theme::UiPointSize);
     font.setPointSizeF((font.pointSizeF() + 1.0) * m_zoom); // reading text, a touch larger
@@ -91,6 +92,7 @@ qreal LiquidView::marginTop(int index) const
 // squeezed to a reading measure is unreadable.
 qreal LiquidView::visualWidth(int index) const
 {
+    if (const Typeset *set = typeset(index)) return set->size.width();
     const QRectF &box = m_blocks.at(index).box;
     const qreal room = qMax<qreal>(120, viewport()->width() - 24);
     return qMin(room, box.width() * 1.6 * m_zoom);
@@ -98,6 +100,7 @@ qreal LiquidView::visualWidth(int index) const
 
 qreal LiquidView::visualHeight(int index) const
 {
+    if (const Typeset *set = typeset(index)) return set->size.height();
     const QRectF &box = m_blocks.at(index).box;
     if (box.width() <= 0 || box.height() <= 0) return 120;
     return visualWidth(index) * box.height() / box.width();
@@ -124,7 +127,11 @@ void LiquidView::setZoom(qreal zoom)
 
 qreal LiquidView::estimateHeight(int index) const
 {
-    if (isVisual(index)) return visualHeight(index);
+    if (isVisual(index)) {
+        // Setting formulas takes a moment each: exact when it is measured.
+        if (m_typesetBlocks.contains(index)) return m_blocks.at(index).box.height() * 1.6 * m_zoom;
+        return visualHeight(index);
+    }
     const QString &kind = m_blocks.at(index).kind;
     auto metrics = m_metrics.constFind(kind);
     if (metrics == m_metrics.cend()) {
@@ -144,8 +151,51 @@ const QString &LiquidView::display(int index) const
     QString &shown = m_display[index];
     if (!shown.isNull()) return shown;
     const SourceBlock &block = m_blocks.at(index);
-    const QString base = displayText(block.text, block.kind == QLatin1String("code"),
-                                     block.recipe == QLatin1String("ocr"));
+    // Contents and index lines keep their breaks.
+    const bool lines = block.kind == QLatin1String("listing");
+    const QString base = displayText(block.text, lines || block.kind == QLatin1String("code"),
+                               block.recipe == QLatin1String("ocr"));
+    const auto formulas = m_inlines.find(index);
+    if (formulas != m_inlines.end()) {
+        // Each formula is one hidden letter the layout makes room for.
+        QVector<int> toDisplay(base.size() + 1);
+        QVector<int> toSource;
+        toSource.reserve(base.size() + 2);
+        QString out;
+        out.reserve(base.size() + 2);
+        auto put = [&](QChar c, int source) {
+            out.append(c);
+            toSource.append(source);
+        };
+        int at = 0;
+        // Spaces the page text lacks, outside formulas as without them.
+        const QVector<int> &spaces = block.displaySpaces;
+        int space = 0;
+        auto letter = [&] {
+            while (space < spaces.size() && spaces.at(space) < at) ++space;
+            if (space < spaces.size() && spaces.at(space) == at && !out.isEmpty() && !out.back().isSpace()) {
+                put(QLatin1Char(' '), at);
+            }
+            toDisplay[at] = int(out.size());
+            put(base.at(at), at);
+        };
+        for (Inline &item : formulas.value()) {
+            for (; at < item.start; ++at) letter();
+            const bool added = item.start == item.end; // OCR read nothing there
+            if (added && !out.isEmpty() && !out.back().isSpace()) put(QLatin1Char(' '), at);
+            item.shown = int(out.size());
+            for (; at < item.end; ++at) toDisplay[at] = int(out.size());
+            put(QLatin1Char('x'), item.start);
+            if (added && at < base.size() && base.at(at).isLetterOrNumber()) put(QLatin1Char(' '), at);
+        }
+        for (; at < base.size(); ++at) letter();
+        toDisplay[base.size()] = int(out.size());
+        toSource.append(int(base.size()));
+        m_toDisplay.insert(index, toDisplay);
+        m_toSource.insert(index, toSource);
+        shown = out;
+        return shown;
+    }
     if (block.displaySpaces.isEmpty()) {
         shown = base;
         return shown;
@@ -191,6 +241,50 @@ int LiquidView::toSource(int index, int offset) const
     return it.value().at(qBound(0, offset, int(it.value().size()) - 1));
 }
 
+// Lines of a table of contents: the space before the page number is stretched
+// so that the numbers stand in one column (a right tab would do it, but Qt
+// aligns it over line breaks), and chapter lines, set in capitals, stand out.
+QList<QTextLayout::FormatRange> LiquidView::listingFormats(int index, const QFont &font) const
+{
+    static const QRegularExpression leader(QStringLiteral(
+        "(?:[^\\s,;0-9-]|^[0-9]+\\.[0-9]+\\.?\\s.*[0-9])( )(?:[0-9]{1,4}|[ivxl]{1,6})$"));
+    QList<QTextLayout::FormatRange> formats;
+    const QString &text = display(index);
+    QFont bold = font;
+    bold.setWeight(QFont::DemiBold);
+    const QFontMetricsF plainMetrics(font), boldMetrics(bold);
+    const qreal edge = qMin(columnWidth(), 560 * m_zoom) - 1;
+    for (qsizetype start = 0; start < text.size();) {
+        qsizetype end = text.indexOf(QChar(QChar::LineSeparator), start);
+        if (end < 0) end = text.size();
+        const QString line = text.mid(start, end - start);
+        const QRegularExpressionMatch number = leader.match(line);
+        if (number.hasMatch()) {
+            int letters = 0, upper = 0;
+            for (const QChar c : line) {
+                letters += c.isLetter() ? 1 : 0;
+                upper += c.isUpper() ? 1 : 0;
+            }
+            const bool chapter = letters >= 4 && upper * 100 >= letters * 85;
+            QTextLayout::FormatRange range;
+            range.start = int(start);
+            range.length = int(end - start);
+            range.format.setFont(chapter ? bold : font);
+            if (chapter) formats.append(range);
+            const qreal gap = edge - (chapter ? boldMetrics : plainMetrics).horizontalAdvance(line);
+            if (gap > 0) {
+                range.start = int(start + number.capturedStart(1));
+                range.length = 1;
+                range.format.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+                range.format.setFontLetterSpacing(gap);
+                formats.append(range);
+            }
+        }
+        start = end + 1;
+    }
+    return formats;
+}
+
 QTextLayout *LiquidView::layout(int index) const
 {
     auto it = m_layouts.constFind(index);
@@ -199,7 +293,14 @@ QTextLayout *LiquidView::layout(int index) const
         qDeleteAll(m_layouts);
         m_layouts.clear();
     }
-    auto *layout = new QTextLayout(display(index), fontFor(m_blocks.at(index).kind));
+    const QFont font = fontFor(m_blocks.at(index).kind);
+    auto *layout = new QTextLayout(display(index), font);
+    const QList<QTextLayout::FormatRange> formats = inlineFormats(index, font);
+    const bool lines = m_blocks.at(index).kind == QLatin1String("listing");
+    const QList<QTextLayout::FormatRange> columns = lines ? listingFormats(index, font) : QList<QTextLayout::FormatRange>();
+    if (!formats.isEmpty() || !columns.isEmpty()) layout->setFormats(columns + formats);
+    const QVector<Inline> formulas = formats.isEmpty() ? QVector<Inline>() : m_inlines.value(index);
+    int next = 0; // formulas come in text order, as lines do
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     layout->setTextOption(option);
@@ -211,10 +312,19 @@ QTextLayout *LiquidView::layout(int index) const
         QTextLine line = layout->createLine();
         if (!line.isValid()) break;
         line.setLineWidth(width);
+        // Room above and below for formulas taller than the line.
+        qreal above = 0, below = 0;
+        for (; next < formulas.size() && formulas.at(next).shown < line.textStart() + line.textLength(); ++next) {
+            const Inline &item = formulas.at(next);
+            above = qMax(above, item.baseline - line.ascent());
+            below = qMax(below, item.size.height() - item.baseline - line.descent());
+        }
+        y += above;
         line.setPosition(QPointF(0, y));
-        y += line.height();
+        y += line.height() + below;
     }
     layout->endLayout();
+    if (!formulas.isEmpty()) m_textHeights.insert(index, y);
     m_layouts.insert(index, layout);
     return layout;
 }
@@ -227,7 +337,9 @@ void LiquidView::measure(int index)
     } else {
         QTextLayout *l = layout(index);
         const int count = l->lineCount();
-        m_heights[index] = count > 0 ? l->lineAt(count - 1).y() + l->lineAt(count - 1).height()
+        const auto withFormulas = m_inlines.contains(index) ? m_textHeights.constFind(index) : m_textHeights.cend();
+        m_heights[index] = withFormulas != m_textHeights.cend() ? withFormulas.value()
+                         : count > 0 ? l->lineAt(count - 1).y() + l->lineAt(count - 1).height()
                                      : QFontMetricsF(fontFor(m_blocks.at(index).kind)).lineSpacing();
     }
     m_exact[index] = 1;
@@ -303,7 +415,7 @@ void LiquidView::captureHold()
     for (int i = 0; i < l->lineCount(); ++i) {
         const QTextLine line = l->lineAt(i);
         if (localY < line.y() + line.height() || i == l->lineCount() - 1) {
-            m_hold.character = line.textStart();
+            m_hold.character = toSource(index, line.textStart());
             m_hold.fraction = line.height() > 0 ? (localY - line.y()) / line.height() : 0;
             return;
         }
@@ -318,9 +430,10 @@ qreal LiquidView::heldScroll()
     if (isVisual(index)) return textTop(index) + m_hold.fraction * m_heights.at(index);
     if (m_hold.character < 0) return textTop(index) + m_hold.above;
     QTextLayout *l = layout(index);
+    const int held = toDisplay(index, m_hold.character);
     for (int i = 0; i < l->lineCount(); ++i) {
         const QTextLine line = l->lineAt(i);
-        if (m_hold.character < line.textStart() + line.textLength() || i == l->lineCount() - 1) {
+        if (held < line.textStart() + line.textLength() || i == l->lineCount() - 1) {
             // Whole pixels that stay on this line: rounding a spot near
             // its bottom must not tip the view onto the next line.
             const qreal top = textTop(index) + line.y();
@@ -343,6 +456,9 @@ void LiquidView::relayout()
         qDeleteAll(m_layouts);
         m_layouts.clear();
         m_crops.clear();
+        clearTypeset();
+        if (m_mathSizes.size() > 20000) m_mathSizes.clear();
+        for (const int index : std::as_const(m_typesetBlocks)) m_cropChars.remove(index);
         m_cropRequested.clear();
         m_pendingCrops.clear();
         m_heights.resize(m_blocks.size());

@@ -125,6 +125,25 @@ headless modules that enforce it.
   route controls and an explicit **Incomplete publication** state when bundled
   evidence/assets are missing.
 
+## Reader text
+
+- Prose in the exported reader (text, labels, chart labels) is painted on the
+  stage **and** present as DOM text at the same place: selectable, copyable,
+  found by the browser's find and read by screen readers. The painted pixels
+  stay the only appearance; the DOM text is transparent.
+- Both use one line layout (`textLayout`/`labelLayout`). Wrapping copies as a
+  space; only breaks the author typed copy as newlines.
+- DOM order is reading order, not paint order: text above the route, then each
+  view in authored order as a named section, then the rest.
+- The layer is a scroll area synchronised with the camera, so a find match,
+  keyboard focus or an extended selection moves the camera. It leaves the route
+  as exploration; **Return to route** restores the place.
+- Every source window is also a labelled button that opens its excursion (a
+  link to the bundled file when the source has no page image).
+- The layer is built once. A frame only scrolls and scales it.
+- Not covered: text inside rendered PDF pages and source images, and prose in
+  Process previews of retained stages/alternatives, are still pixels.
+
 ## Routes
 
 - `CanvasRoute` (`canvasroute.cpp`) is pure domain logic:
@@ -153,7 +172,7 @@ headless modules that enforce it.
 migration/golden v1 and v2 fixtures, native drawing stroke validation/round-trip/
 curated/export preservation, actual-byte source verification, exact anchor
 resolution and export blocking, consistent source binding, frame/scene route
-policy, curated survival, reader incompleteness, and a publication-check test
+policy, curated survival, reader incompleteness, reader text, and a publication-check test
 that violates one independent condition per phase (structure, source,
 evidence, route, asset) and verifies `allErrors()` preserves all five concrete
 phase-labelled failures. UI interaction smoke tests stay separate in

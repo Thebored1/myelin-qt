@@ -41,8 +41,7 @@ using namespace CanvasDetail;
 namespace {
 QFont textFont(const CanvasObject &object)
 {
-    QFont font(Theme::NoteFamily);
-    font.setFamilies(Theme::noteFamilies());
+    QFont font(Theme::InterfaceFamily);
     font.setPixelSize(qMax(8, qRound(object.fontSize)));
     font.setBold(object.bold);
     font.setItalic(object.italic);
@@ -59,7 +58,12 @@ CanvasWidget::CanvasWidget(QWidget *parent)
     setMouseTracking(true);
     setAttribute(Qt::WA_OpaquePaintEvent, false);
     setAttribute(Qt::WA_TabletTracking, true);
-    m_brushColor = Theme::AccentInk;
+    m_brushColor = Theme::DefaultStroke;
+    connect(Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] {
+        m_textCaches.clear(); // laid out and painted with the old colours
+        m_visualCache.clear();
+        update();
+    });
     m_animTimer->setInterval(16);
     connect(m_animTimer, &QTimer::timeout, this, &CanvasWidget::tickCameraAnimation);
 }
@@ -281,7 +285,7 @@ void CanvasWidget::setTool(Tool tool)
 
 void CanvasWidget::setBrush(const QColor &color, qreal width, qreal opacity)
 {
-    m_brushColor = color.isValid() ? color : Theme::AccentInk;
+    m_brushColor = color.isValid() ? color : Theme::DefaultStroke;
     m_brushWidth = qBound<qreal>(0.5, width, 64.0);
     m_brushOpacity = qBound<qreal>(0.0, opacity, 1.0);
     update();

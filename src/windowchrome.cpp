@@ -65,7 +65,7 @@ void WindowButton::paintEvent(QPaintEvent *)
         p.setBrush(m_kind == Button::Close ? Theme::Danger : Theme::ChromeHover);
         p.drawRoundedRect(r.adjusted(4, 4, -4, -4), Theme::RadiusControl, Theme::RadiusControl);
     }
-    const QColor ink = (m_hover && m_kind == Button::Close) ? Theme::Text
+    const QColor ink = (m_hover && m_kind == Button::Close) ? Theme::OnBrand
                        : m_hover ? Theme::ChromeText : Theme::ChromeTextDim;
     p.setPen(QPen(ink, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     p.setBrush(Qt::NoBrush);

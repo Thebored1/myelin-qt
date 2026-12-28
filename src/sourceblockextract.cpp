@@ -38,6 +38,7 @@ struct PLine
     int visible = 0;
     int bold = 0;
     int mono = 0;             // characters in a monospace font
+    int math = 0;             // characters in a mathematics font
     qreal firstWordRight = 0; // where the line's first word ends
     bool firstWordDone = false;
 };
@@ -95,8 +96,9 @@ bool skippable(QChar c)
 
 // pdfium index -> QtPdf index. Identity when the two texts agree (almost
 // every page); otherwise a two-pointer walk that tolerates whitespace and
-// hyphen-marker differences. Empty result: the texts disagree on visible
-// characters, so geometry cannot be trusted for this page.
+// hyphen-marker differences. A few odd characters (a symbol one of the two
+// cannot name, a last character QtPdf cuts off) cost only themselves; empty
+// result: the texts really differ, so geometry cannot be trusted for this page.
 QVector<int> alignText(const QString &mine, const QString &qt, QVector<int> *gaps = nullptr)
 {
     QVector<int> map(mine.size() + 1);
@@ -104,10 +106,18 @@ QVector<int> alignText(const QString &mine, const QString &qt, QVector<int> *gap
         for (int i = 0; i <= mine.size(); ++i) map[i] = i;
         return map;
     }
+    if (qt.isEmpty()) return {};
     int j = 0;
+    int strays = 0;
+    const int allowed = 2 + int(mine.size()) / 400;
     for (int i = 0; i < mine.size(); ++i) {
         if (j < qt.size() && mine.at(i) == qt.at(j)) {
             map[i] = j++;
+            // One character of pdfium's, two code units of the text's.
+            if (mine.at(i).isHighSurrogate() && j < qt.size() && qt.at(j).isLowSurrogate()
+                && (i + 1 >= mine.size() || !mine.at(i + 1).isLowSurrogate())) {
+                ++j;
+            }
             continue;
         }
         if (skippable(mine.at(i))) {
@@ -128,7 +138,11 @@ QVector<int> alignText(const QString &mine, const QString &qt, QVector<int> *gap
                 break;
             }
         }
-        if (found < 0) return {};
+        if (found < 0) {
+            if (++strays > allowed) return {};
+            map[i] = qMin(j, int(qt.size()) - 1);
+            continue;
+        }
         map[i] = found;
         j = found + 1;
     }
@@ -251,7 +265,7 @@ QVector<SourceBlock> blocksFromPlainText(const QString &text, const QByteArray &
 // One PDF page. qtText is QPdfDocument::getAllText(page).text().
 QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, int page,
                                    const QString &qtText, const QSizeF &pageSize,
-                                   const QByteArray &docSha)
+                                   const QByteArray &docSha, const QVector<QRectF> &displays = {})
 {
     QVector<SourceBlock> out;
     auto makeVisual = [&](const QRectF &box, const QString &labels) {
@@ -417,16 +431,15 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
     const int count = textPage ? pdf->TextCountChars(textPage) : 0;
     QString mine;
     if (count > 0) {
-        QVector<unsigned short> buffer(count + 1, 0);
-        const int written = pdf->TextGetText(textPage, 0, count, buffer.data());
-        mine = QString::fromUtf16(reinterpret_cast<const char16_t *>(buffer.constData()),
-                                  qBound(0, written - 1, count));
+        mine = Pdfium::pageText(textPage);
     }
     QVector<int> gaps;
     const QVector<int> map = alignText(mine, qtText, &gaps);
 
     // Visual lines from character boxes, in reading (character) order.
     QVector<PLine> lines;
+    enum FontKind { MonoFont = 1, MathFont = 2 };
+    QHash<QByteArray, int> fontKinds; // a page has a handful of fonts and thousands of characters
     if (!map.isEmpty()) {
         QMap<int, int> sizes; // dominant size of the open line (ordered: ties resolve the same way every run)
         QRectF prev;
@@ -482,14 +495,26 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
                 char name[96] = {0};
                 int flags = 0;
                 pdf->TextGetFontInfo(textPage, i, name, sizeof(name) - 1, &flags);
-                const QByteArray font = QByteArray(name).toLower();
-                // Fixed pitch (flag bit 1) or a typewriter face by name.
-                if ((flags & 1) || font.contains("mono") || font.contains("courier")
-                    || font.contains("typewriter") || font.contains("consol") || font.contains("menlo")
-                    || font.contains("inconsolata") || font.contains("cmtt") || font.contains("lmtt")
-                    || font.contains("code")) {
-                    ++line.mono;
+                const QByteArray face(name);
+                auto known = fontKinds.constFind(face);
+                if (known == fontKinds.cend()) {
+                    const QByteArray font = face.toLower();
+                    int kind = 0;
+                    for (const char *mono : {"mono", "courier", "typewriter", "consol", "menlo",
+                                             "inconsolata", "cmtt", "lmtt", "code"}) {
+                        if (font.contains(mono)) kind |= MonoFont;
+                    }
+                    // TeX's mathematics faces, and those named for it.
+                    for (const char *math : {"cmmi", "cmsy", "cmex", "cmbsy", "msam", "msbm", "eufm", "eusm",
+                                             "euex", "rsfs", "math", "mtmi", "mtsy", "mtex", "dsrom", "bbm",
+                                             "stmary", "esint", "txsy", "txmi", "pxsy", "pxmi", "symbol"}) {
+                        if (font.contains(math)) kind |= MathFont;
+                    }
+                    known = fontKinds.insert(face, kind);
                 }
+                // Fixed pitch (flag bit 1) or a typewriter face by name.
+                if ((flags & 1) || (known.value() & MonoFont)) ++line.mono;
+                if (known.value() & MathFont) ++line.math;
             }
             ++sizes[qRound(box.height() * 4)];
             prev = box;
@@ -533,6 +558,13 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
         // Row labels sit on their own lines, so ~40% numeric lines is a full
         // table; prose almost never reaches 30%.
         if (inside >= 8 && rows * 10 >= inside * 3 && prose <= 3) regions.append(candidate);
+    }
+
+    // Displayed formulas the formula worker found on the page: their text is
+    // a scramble of symbols, so the lines go with the formula.
+    const QVector<QRectF> artwork = regions;
+    for (const QRectF &display : displays) {
+        regions.append(display.adjusted(-1, -1, 1, 1));
     }
 
     // Labels inside artwork belong to the artwork.
@@ -683,7 +715,20 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
                                           : room > firstWord + 0.4 * bodySize && room > bodySize;
             const bool prevMono = prev.mono * 10 >= prev.visible * 9;
             const bool curMono = cur.mono * 10 >= cur.visible * 9;
-            if (prevMono && curMono) {
+            // The lower half of something stacked in the line ("p+1" over "2"):
+            // it lies on the line before it, not under it.
+            const bool halves = cur.size < 0.9 * bodySize && prev.size < 0.9 * bodySize && prev.visible <= 12
+                && block.box.width() > 10 * bodySize; // both set small, inside a line of text
+            const bool stacked = !sideways && cur.visible <= 3 && cur.size <= 1.05 * bodySize
+                && cur.box.top() < prev.box.bottom() + (halves ? 0.3 : -0.3) * cur.box.height()
+                && cur.box.bottom() < prev.box.bottom() + 0.8 * bodySize
+                && cur.box.left() >= prev.box.left() && cur.box.left() < prev.box.right() + 0.5 * bodySize;
+            const bool resumes = prev.math > 0 && prev.visible > 12 && cur.visible > 12
+                && qAbs(cur.size - prev.size) < 0.1 * bodySize
+                && lineGoesOnAfterFraction(prev.box, cur.box, bodySize);
+            if (stacked || resumes) {
+                startNew = false;
+            } else if (prevMono && curMono) {
                 // Code keeps its lines together; short lines are normal, and
                 // a run continuing on the same baseline is the same line.
                 const bool sameBaseline = qAbs(cur.box.top() - prev.box.top()) < 0.3 * size
@@ -813,6 +858,56 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
             }
         }
     }
+    // Displayed formulas, told by their fonts: mathematics with hardly a word,
+    // set in from the column's edge or in pieces (a fraction, a sum's limits).
+    // The pieces lying together are one formula.
+    {
+        static const QRegularExpression wordLike(QStringLiteral("(?<![A-Za-z])[A-Za-z]?[a-z]{3,}(?![A-Za-z])"));
+        QVector<int> pieces;
+        for (int b = 0; b < placed.size(); ++b) {
+            const Placed &p = placed.at(b);
+            if (p.block.kind == QLatin1String("margin") || p.block.kind == QLatin1String("code")
+                || p.block.kind == QLatin1String("caption")) {
+                continue;
+            }
+            int math = 0, visible = 0;
+            qreal columnLeft = p.block.box.left();
+            for (int i = p.block.l0; i < p.block.l1; ++i) {
+                math += lines.at(i).math;
+                visible += lines.at(i).visible;
+            }
+            if (math == 0 || math * 5 < visible) continue;
+            for (const PLine &line : std::as_const(lines)) {
+                if (line.visible >= 40 && xOverlap(line.box, p.block.box, 0.5)) {
+                    columnLeft = qMin(columnLeft, line.box.left());
+                }
+            }
+            int words = 0;
+            for (auto it = wordLike.globalMatch(qtText.mid(p.start, p.end - p.start)); it.hasNext(); it.next()) ++words;
+            const bool setIn = p.block.box.left() - columnLeft > 1.2 * bodySize;
+            if ((setIn && words <= 3) || (math * 2 >= visible && words == 0)) pieces.append(b);
+        }
+        QVector<QRectF> formulas;
+        for (const int b : std::as_const(pieces)) formulas.append(placed.at(b).block.box);
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (int x = 0; x < formulas.size() && !changed; ++x) {
+                for (int y = x + 1; y < formulas.size() && !changed; ++y) {
+                    if (!formulas.at(x).adjusted(-2.5 * bodySize, -0.5 * bodySize, 2.5 * bodySize, 0.5 * bodySize)
+                             .intersects(formulas.at(y))) {
+                        continue;
+                    }
+                    formulas[x] = formulas.at(x).united(formulas.at(y));
+                    formulas.removeAt(y);
+                    changed = true;
+                }
+            }
+        }
+        for (const QRectF &formula : std::as_const(formulas)) {
+            regions.append(formula);
+            regionLabels.append(QString());
+        }
+    }
     // A shaded panel holding table cells (side by side, short) is a table;
     // one holding running text is a call-out and stays text.
     for (const QRectF &panel : std::as_const(panels)) {
@@ -883,6 +978,50 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
         if (changed) mergeRegions();
     }
 
+    // The number of an equation, on its row at the column's edge.
+    static const QRegularExpression equationNumber(QStringLiteral("^[(\\[][A-Z]?\\.?[0-9]{1,3}([.][0-9]{1,3})?[a-z]?[)\\]]$"));
+    // A region of mathematics (not a table or a picture that has some).
+    auto isFormula = [&](const QRectF &region) {
+        int math = 0, visible = 0;
+        for (const PLine &line : std::as_const(lines)) {
+            if (!region.contains(line.box.center())) continue;
+            math += line.math;
+            visible += line.visible;
+        }
+        const bool drawn = std::any_of(artwork.cbegin(), artwork.cend(), [&](const QRectF &art) {
+            return !art.isEmpty() && region.adjusted(1, 1, -1, -1).intersects(art);
+        });
+        const bool found = std::any_of(displays.cbegin(), displays.cend(),
+                                       [&](const QRectF &display) { return region.contains(display.center()); });
+        return !drawn && (found || (visible > 0 && math * 5 >= visible));
+    };
+    QVector<char> formulaRegion(regions.size(), 0);
+    for (int r = 0; r < regions.size(); ++r) {
+        if (regions.at(r).isEmpty() || !isFormula(regions.at(r))) continue;
+        formulaRegion[r] = 1;
+        for (int b = 0; b < placed.size(); ++b) {
+            const Placed &p = placed.at(b);
+            if (dropped.at(b) || p.block.box.center().y() < regions.at(r).top()
+                || p.block.box.center().y() > regions.at(r).bottom()
+                || !equationNumber.match(qtText.mid(p.start, p.end - p.start).trimmed()).hasMatch()) {
+                continue;
+            }
+            // Of this column: nothing of the page's text in between.
+            const qreal from = qMin(regions.at(r).right(), p.block.box.right());
+            const qreal to = qMax(regions.at(r).left(), p.block.box.left());
+            const bool apart = std::any_of(placed.cbegin(), placed.cend(), [&](const Placed &other) {
+                return &other != &p && other.block.box.left() < to && other.block.box.right() > from
+                    && other.block.box.top() < p.block.box.center().y()
+                    && other.block.box.bottom() > p.block.box.center().y()
+                    && !regions.at(r).contains(other.block.box.center());
+            });
+            if (apart) continue;
+            dropped[b] = 1;
+            regions[r] = regions.at(r).united(p.block.box);
+            regionLabels[r] += QLatin1Char('\n') + qtText.mid(p.start, p.end - p.start);
+        }
+    }
+
     // Emit in reading order; artwork goes before the first text block below
     // it in its column (usually its caption).
     QVector<int> regionBefore(regions.size(), -1); // placed index, -1 = end
@@ -902,6 +1041,7 @@ QVector<SourceBlock> pdfPageBlocks(const Pdfium::Api *pdf, FPDF_DOCUMENT doc, in
             if (regions.at(r).isEmpty() || regionBefore.at(r) != before) continue;
             SourceBlock visual = makeVisual(regions.at(r).adjusted(-2, -2, 2, 2), regionLabels.at(r));
             visual.order = int(out.size());
+            if (formulaRegion.at(r)) visual.kind = QStringLiteral("formula");
             visual.id = SourceBlockRules::makeVisualId(docSha, page, visual.box,
                                                        visual.visualFingerprint,
                                                        visual.recipeVersion);
@@ -957,8 +1097,9 @@ QVector<SourceBlock> blocksFromOcrPage(const OcrPage &page, const QByteArray &do
     text.reserve(page.paragraphs.size());
     for (int i = 0; i < page.paragraphs.size(); ++i) {
         const OcrParagraph &para = page.paragraphs.at(i);
-        if (para.text.trimmed().isEmpty()) continue;
-        if (para.kind == QLatin1String("table") || para.kind == QLatin1String("formula")) {
+        if (para.text.trimmed().isEmpty() || para.kind == QLatin1String("covered")) continue;
+        if (para.kind == QLatin1String("table") || para.kind == QLatin1String("formula")
+            || para.kind == QLatin1String("scan")) {
             // Shown as the scan itself, so rows and mathematics keep their
             // layout; the OCR text stays in the page for search and is the
             // crop's selectable text.
@@ -1194,6 +1335,13 @@ QVector<SourceBlock> mergeMixedPageBlocks(const QVector<SourceBlock> &native,
 
 } // namespace
 
+bool lineGoesOnAfterFraction(const QRectF &before, const QRectF &after, qreal bodySize)
+{
+    const qreal shared = qMin(before.bottom(), after.bottom()) - qMax(before.top(), after.top());
+    return shared > 0.7 * qMin(before.height(), after.height())
+        && after.left() > before.right() - 2 * bodySize && after.left() < before.right();
+}
+
 QVector<int> alignPdfText(const QString &pdfiumText, const QString &qtPdfText)
 {
     return alignText(pdfiumText, qtPdfText);
@@ -1228,22 +1376,28 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
         QVector<OcrPage> ocrPages(hasOcr ? pages : 0);
         QVector<char> haveOcr(hasOcr ? pages : 0, 0);
         QHash<QString, int> edgeKeyPages;
+        QHash<QString, int> wordCounts;
         for (int page = 0; hasOcr && page < pages; ++page) {
             if (QThread::currentThread()->isInterruptionRequested()) break;
             OcrPage &ocr = ocrPages[page];
             if (!OcrCache::instance().page(docSha, page, &ocr, recipe) || !ocr.valid()) continue;
             haveOcr[page] = 1;
+            OcrLayout::learnWords(ocr, &wordCounts);
             QSet<QString> keys;
             for (const OcrLayout::EdgeLine &edge : OcrLayout::edgeLines(ocr)) {
                 if (!edge.key.isEmpty()) keys.insert(edge.key);
             }
             for (const QString &key : std::as_const(keys)) ++edgeKeyPages[key];
         }
+        QSet<QString> vocabulary; // words the source uses more than twice
+        for (auto it = wordCounts.cbegin(); it != wordCounts.cend(); ++it) {
+            if (it.value() >= 3) vocabulary.insert(it.key());
+        }
         // Displayed formulas the formula worker has found so far: Tesseract
         // reads many of them as prose (about 220 of 1543 in Coxeter).
         std::unique_ptr<FormulaStore> formulas;
         QString formulaRecipe;
-        if (hasOcr && QFileInfo::exists(FormulaStore::defaultPath())) {
+        if (QFileInfo::exists(FormulaStore::defaultPath())) {
             formulas = std::make_unique<FormulaStore>(FormulaStore::defaultPath());
             if (formulas->open()) formulaRecipe = FormulaModels::recipe();
             else formulas.reset();
@@ -1270,14 +1424,12 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
                 const QVector<QRectF> displays = displaysOf(page);
                 OcrPage &ocr = ocrPages[page];
                 const QVector<int> furniture = OcrLayout::furniture(ocr, edgeKeyPages);
-                QVector<SourceBlock> ocrBlocks;
-                if (displays.isEmpty()) {
-                    ocrBlocks = blocksFromOcrPage(ocr, docSha, furniture);
-                } else {
-                    // Cutting renumbers the paragraphs: mark the furniture first.
-                    for (const int i : furniture) ocr.paragraphs[i].kind = QStringLiteral("margin");
-                    ocrBlocks = blocksFromOcrPage(OcrLayout::withDisplays(ocr, displays), docSha, {}, displays);
-                }
+                // Cutting renumbers the paragraphs: mark the furniture first.
+                for (const int i : furniture) ocr.paragraphs[i].kind = QStringLiteral("margin");
+                const QVector<QRectF> tangled = OcrLayout::tangledPages(ocr);
+                const QVector<SourceBlock> ocrBlocks = blocksFromOcrPage(
+                    OcrLayout::withScans(OcrLayout::withDisplays(ocr, displays), tangled, vocabulary),
+                    docSha, {}, displays);
                 if (!text.trimmed().isEmpty()) {
                     // Mixed page: preserve exact native text blocks and add
                     // OCR blocks for the scanned body only.
@@ -1297,7 +1449,7 @@ QVector<SourceBlock> SourceBlockExtractor::extract(const QString &path,
                     continue;
                 }
             } else {
-                blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha);
+                blocks = pdfPageBlocks(pdf, doc, page, text, pageSize, docSha, displaysOf(page));
             }
             all += blocks;
         }

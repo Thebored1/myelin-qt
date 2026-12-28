@@ -11,6 +11,9 @@
 #include "latexrender.h"
 #include "liquidview.h"
 #include "onnxlib.h"
+#include "pdfiumlib.h"
+#include "pdftextpage.h"
+#include "theme.h"
 
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -18,9 +21,14 @@
 #include <QImage>
 #include <QPageSize>
 #include <QPainter>
+#include <QPdfDocument>
+#include <QPdfSelection>
 #include <QPdfWriter>
+#include <QPushButton>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QScrollBar>
 #include <QTest>
 #include <QThread>
 #include <QTimer>
@@ -199,6 +207,401 @@ private slots:
     }
 
     // A lone O is a capital by its height on the line, not by its shape.
+    // A scanned line: "If S2 is (RT)?, then x-axis" with word boxes 10 units a letter.
+    static OcrPage scannedLine(const QStringList &words)
+    {
+        OcrPage page;
+        page.status = OcrStatus::Recognized;
+        page.pageSize = QSizeF(600, 800);
+        qreal x = 50;
+        for (const QString &text : words) {
+            if (!page.text.isEmpty()) page.text += QLatin1Char(' ');
+            OcrWord word;
+            word.text = text;
+            word.start = int(page.text.size());
+            word.end = word.start + int(text.size());
+            word.box = QRectF(x, 100, 10 * text.size(), 12);
+            word.confidence = 95;
+            page.text += text;
+            page.words.append(word);
+            x += 10 * text.size() + 10;
+        }
+        OcrParagraph p;
+        p.text = page.text;
+        p.end = int(page.text.size());
+        p.box = QRectF(50, 100, x - 60, 12);
+        page.paragraphs.append(p);
+        return page;
+    }
+
+    static FormulaRecord trusted(const QString &kind, const QRectF &box, const QString &latex)
+    {
+        FormulaRecord r;
+        r.kind = kind;
+        r.box = box;
+        r.latexA = r.latexB = latex;
+        r.matchA = r.matchB = 0.8;
+        return r;
+    }
+
+    void formulasFindTheirWords()
+    {
+        const OcrPage page = scannedLine({QStringLiteral("If"), QStringLiteral("S2"), QStringLiteral("is"),
+                                          QStringLiteral("(RT)?,"), QStringLiteral("the"), QStringLiteral("x-axis"),
+                                          QStringLiteral("nth")});
+        auto box = [&](int word, int from, int to) {
+            const QRectF b = page.words.at(word).box;
+            return QRectF(b.left() + 10 * from, 99, 10 * (to - from), 14);
+        };
+        auto textOf = [&](const FormulaPlacement &p, int k) {
+            return page.text.mid(p.spans.at(k).start, p.spans.at(k).end - p.spans.at(k).start);
+        };
+        const QString in = QStringLiteral("inline"), x = QStringLiteral("x");
+        FormulaPlacement p = FormulaPlace::place({trusted(in, box(1, 0, 2), x), trusted(in, box(3, 0, 5), x),
+                                                  trusted(in, box(5, 0, 1), x)}, page);
+        QCOMPARE(p.spans.size(), 3);
+        QCOMPARE(textOf(p, 0), QStringLiteral("S2"));
+        QCOMPARE(textOf(p, 1), QStringLiteral("(RT)?")); // the sentence keeps its comma
+        QCOMPARE(textOf(p, 2), QStringLiteral("x"));
+        // An edge inside a run of letters is not trusted: the OCR text stays.
+        QVERIFY(FormulaPlace::place({trusted(in, box(6, 0, 1), x)}, page).spans.isEmpty());
+        // Unless the reading itself says which letter it is.
+        p = FormulaPlace::place({trusted(in, box(6, 0, 1), QStringLiteral("n"))}, page);
+        QCOMPARE(p.spans.size(), 1);
+        QCOMPARE(textOf(p, 0), QStringLiteral("n"));
+        // Two claims on the same characters: neither.
+        QVERIFY(FormulaPlace::place({trusted(in, box(1, 0, 2), x), trusted(in, box(1, 0, 2).adjusted(0, 0, 1, 0), x)},
+                                    page).spans.isEmpty());
+        // Nothing read there: between its neighbours.
+        OcrPage gap = page;
+        gap.words.removeAt(1);
+        p = FormulaPlace::place({trusted(in, box(1, 0, 2), x)}, gap);
+        QCOMPARE(p.spans.size(), 1);
+        QCOMPARE(p.spans.at(0).start, p.spans.at(0).end);
+        QCOMPARE(p.spans.at(0).start, 2);
+        // Beside a displayed formula: loose words, plain or not.
+        QVERIFY(FormulaPlace::plainWord({{}, QStringLiteral("3.61"), 95}));
+        QVERIFY(FormulaPlace::plainWord({{}, QStringLiteral("whence"), 95}));
+        QVERIFY(!FormulaPlace::plainWord({{}, QStringLiteral("3.61"), 40}));
+        QVERIFY(!FormulaPlace::plainWord({{}, QStringLiteral("4B,,"), 95}));
+    }
+
+    void unreadInkIsNoticed()
+    {
+        QImage gray(1200, 800, QImage::Format_Grayscale8); // 4 pixels per point
+        gray.fill(255);
+        QPainter painter(&gray);
+        painter.fillRect(400, 200, 200, 40, Qt::black);  // the formula
+        painter.fillRect(100, 200, 80, 40, Qt::black);   // a word
+        painter.fillRect(608, 205, 20, 30, Qt::black);   // a letter the box clipped
+        painter.fillRect(900, 200, 4, 4, Qt::black);     // a speck
+        painter.end();
+        OcrPage text;
+        OcrWord word;
+        word.box = QRectF(25, 50, 20, 10);
+        text.words.append(word);
+        const QVector<FormulaRecord> records{trusted(QStringLiteral("display"), QRectF(100, 50, 50, 10), QStringLiteral("x"))};
+        QVERIFY(FormulaPlace::strayInk(gray, 4, 12, records, text).isEmpty());
+        painter.begin(&gray);
+        painter.fillRect(400, 400, 200, 4, Qt::black);   // a line of a drawing
+        painter.end();
+        const QVector<QRectF> strays = FormulaPlace::strayInk(gray, 4, 12, records, text);
+        QCOMPARE(strays.size(), 1);
+        QVERIFY(strays.at(0).contains(QPointF(125, 100.5)));
+    }
+
+    void trustedCropsAreSetAsType()
+    {
+        if (!LatexRender::available()) QSKIP("LaTeX renderer unavailable");
+        SourceBlock crop;
+        crop.recipe = QStringLiteral("visual");
+        crop.kind = QStringLiteral("formula");
+        crop.box = QRectF(72, 100, 400, 40);
+        crop.id = "f";
+        LiquidView view;
+        view.resize(700, 600);
+        view.setBlocks({crop});
+        const FormulaRecord good = trusted(QStringLiteral("display"), QRectF(200, 105, 200, 20),
+                                           QStringLiteral("A B = A ^ { \\prime } B ^ { \\prime }"));
+        FormulaPlacement placement;
+        placement.words = {{QRectF(75, 108, 20, 10), QStringLiteral("3.61"), 96}};
+        view.setFormulaPage(0, {good}, placement);
+        QVERIFY(view.isTypeset(0));
+        const QString copied = view.cropText(0);
+        QVERIFY2(copied.startsWith(QStringLiteral("3.61 $$")) && copied.endsWith(QStringLiteral("$$")), qPrintable(copied));
+        // Any doubt keeps the scan: ink nothing read, an odd word, readers
+        // that differ, or LaTeX that cannot be drawn.
+        FormulaPlacement stray = placement;
+        stray.strays = {QRectF(420, 110, 20, 10)};
+        view.setFormulaPage(0, {good}, stray);
+        QVERIFY(!view.isTypeset(0));
+        FormulaPlacement odd = placement;
+        odd.words[0].text = QStringLiteral("4B,,");
+        view.setFormulaPage(0, {good}, odd);
+        QVERIFY(!view.isTypeset(0));
+        FormulaRecord differ = good;
+        differ.latexB = QStringLiteral("A B = C");
+        view.setFormulaPage(0, {differ}, placement);
+        QVERIFY(!view.isTypeset(0));
+        QCOMPARE(view.formulaFlagCount(), 1);
+        // The user's correction settles it.
+        FormulaCorrection fix;
+        fix.box = good.box;
+        fix.latex = QStringLiteral("AB=A'B'");
+        view.setFormulaCorrections({fix});
+        QVERIFY(view.isTypeset(0));
+        QVERIFY(view.cropText(0).contains(QStringLiteral("$$AB=A'B'$$")));
+        // Too wide for any size worth reading: the scan.
+        view.setFormulaCorrections({});
+        FormulaRecord wide = good;
+        wide.latexA = wide.latexB = QStringLiteral("x + ").repeated(120) + QStringLiteral("x");
+        view.setFormulaPage(0, {wide}, placement);
+        QVERIFY(!view.isTypeset(0));
+    }
+
+    void reviewIsNotAWindow()
+    {
+        QTemporaryDir dir;
+        FormulaCorrectionStore store(dir.filePath(QStringLiteral("fixes.sqlite")));
+        QVERIFY(store.open());
+        FormulaCorrections fixes(&store, nullptr);
+        fixes.load(QByteArray(32, 'r'));
+        FormulaRecord differ = trusted(QStringLiteral("display"), QRectF(10, 10, 100, 12), QStringLiteral("a = b"));
+        differ.latexB = QStringLiteral("a = c");
+        Theme::apply(*qApp); // widths as in the app
+        QWidget host;
+        host.resize(420, 700);
+        FormulaReviewPanel panel(&fixes, dir.filePath(QStringLiteral("none.pdf")), {{0, {differ}}}, &host);
+        QVERIFY(!panel.isWindow());
+        host.show();
+        panel.resize(420, 700); // beside a note: nothing forces it wider
+        QVERIFY2(panel.minimumSizeHint().width() <= 460, qPrintable(QString::number(panel.minimumSizeHint().width())));
+        QSignalSpy closed(&panel, &FormulaReviewPanel::closed);
+        panel.findChild<QPushButton *>(QStringLiteral("FormulaReviewBack"))->click();
+        QCOMPARE(closed.count(), 1);
+    }
+
+    void lettersAreSetAsThePageHasThem()
+    {
+        using FormulaLatex::SetLetter;
+        const QVector<SetLetter> page{{QLatin1Char('Z'), SetLetter::BoldItalic}, {QChar(0x22A4)}, {},
+                                      {QLatin1Char('i')}, {QChar(0x039B), SetLetter::BoldItalic}};
+        bool confirmed = false;
+        QCOMPARE(FormulaLatex::tidy(FormulaLatex::withPageStyles(
+                     QStringLiteral("Z _ { i } ^ { \\mathrm { T } } \\Lambda"), page, &confirmed)),
+                 QStringLiteral("\\boldsymbol{Z}_{i}^{\\mathrm{\\top}}\\boldsymbol{\\Lambda}"));
+        QVERIFY(confirmed);
+        // Two readings that differ only in style agree once set right.
+        const QVector<SetLetter> script{{QLatin1Char('J')}};
+        QVERIFY(FormulaLatex::agree(FormulaLatex::withPageStyles(QStringLiteral("j"), script),
+                                    QStringLiteral("j")));
+        QCOMPARE(FormulaLatex::withPageStyles(QStringLiteral("\\mathcal { J }"), script), QStringLiteral("{ J }"));
+        // Environments keep their names in one piece, or they no longer render.
+        const QVector<SetLetter> matrix{{QLatin1Char('Z'), SetLetter::BoldItalic}};
+        QCOMPARE(FormulaLatex::withPageStyles(QStringLiteral("\\begin{matrix} Z \\end{matrix}"), matrix),
+                 QStringLiteral("\\begin{matrix} \\boldsymbol { Z } \\end{matrix}"));
+        // Other letters than the page's: not touched.
+        QCOMPARE(FormulaLatex::withPageStyles(QStringLiteral("Y _ { i }"), page, &confirmed), QStringLiteral("Y _ { i }"));
+        QVERIFY(!confirmed);
+    }
+
+    void transposeIsOneSign()
+    {
+        QVERIFY(FormulaLatex::agree(QStringLiteral("\\Lambda _ { i } ^ { \\top } ,"),
+                                    QStringLiteral("\\Lambda _ { i } ^ { \\mathrm { T } },")));
+        QVERIFY(!FormulaLatex::agree(QStringLiteral("a \\top b"), QStringLiteral("a T b")));
+    }
+
+    void oddCharactersCostOnlyThemselves()
+    {
+        // One tall bracket without a code used to discard the geometry of its
+        // whole page, which then came out as a single paragraph.
+        const QString qt = QStringLiteral("of length m = p+1 2 \uFFFE, consists of (x))");
+        QString pdfium = qt;
+        pdfium[qt.indexOf(QChar(0xFFFE))] = QChar(0x0001);
+        QVector<int> map = alignPdfText(pdfium, qt);
+        QCOMPARE(map.size(), pdfium.size() + 1);
+        QCOMPARE(map.at(int(pdfium.indexOf(QStringLiteral("consists")))), int(qt.indexOf(QStringLiteral("consists"))));
+        // A last character the page text cuts off.
+        map = alignPdfText(qt, qt.chopped(1));
+        QVERIFY(!map.isEmpty());
+        QCOMPARE(map.at(3), 3);
+        QVERIFY(map.at(qt.size() - 1) < qt.size() - 1);
+        // Texts that really differ are still refused.
+        QVERIFY(alignPdfText(QStringLiteral("entirely different words here"), QStringLiteral("0123456789")).isEmpty());
+    }
+
+    void linesGoOnAfterAFraction()
+    {
+        // Measured on a paper: "of length m = (p+1" and "2), consists of".
+        const QRectF before(81, 526, 201, 14), after(271, 528, 251, 14);
+        QVERIFY(lineGoesOnAfterFraction(before, after, 10));
+        QVERIFY(!lineGoesOnAfterFraction(before, QRectF(81, 542, 441, 11), 10));   // the next line
+        QVERIFY(!lineGoesOnAfterFraction(before, QRectF(300, 526, 222, 14), 10));  // another column
+        QVERIFY(!lineGoesOnAfterFraction(QRectF(81, 516, 201, 11), after, 10));    // the line above
+    }
+
+    void nativePagesHoldFormulas()
+    {
+        // A PDF with a text layer: its letters place the readings.
+        QTemporaryDir dir;
+        const QString path = dir.filePath(QStringLiteral("native.pdf"));
+        {
+            QPdfWriter writer(path);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            writer.setResolution(72);
+            QPainter painter(&writer);
+            painter.setFont(QFont(QStringLiteral("DejaVu Serif"), 11));
+            painter.drawText(QPointF(60, 100), QStringLiteral("The matrix Zk holds one column for each level."));
+            painter.drawText(QPointF(200, 140), QStringLiteral("Zk = AB"));
+            painter.drawText(QPointF(60, 180), QStringLiteral("Here every row belongs to one observation only."));
+        }
+        QPdfDocument document;
+        QCOMPARE(document.load(path), QPdfDocument::Error::None);
+        const QString text = document.getAllText(0).text();
+        const int at = int(text.indexOf(QStringLiteral("Zk")));
+        QVERIFY(at > 0);
+        PdfTextPage page;
+        {
+            QMutexLocker lock(&Pdfium::mutex());
+            const Pdfium::Api *pdf = Pdfium::api();
+            QVERIFY(pdf);
+            FPDF_DOCUMENT raw = pdf->LoadDocument(QFile::encodeName(path).constData(), nullptr);
+            page = readPdfTextPage(raw, 0, text, {{0, int(text.indexOf(QStringLiteral("level.")) + 6)}});
+            // A page text cut short by its last character still reads.
+            QVERIFY(readPdfTextPage(raw, 0, text.chopped(1), {}).valid);
+            pdf->CloseDocument(raw);
+        }
+        QVERIFY(page.valid);
+        QRectF box;
+        for (const OcrWord &letter : page.letters.words) {
+            if (letter.start == at || letter.start == at + 1) box |= letter.box;
+        }
+        const FormulaPlacement placement = FormulaPlace::place(
+            {trusted(QStringLiteral("inline"), box, QStringLiteral("Z _ { k }"))}, page.letters, &page.words);
+        QCOMPARE(placement.spans.size(), 1);
+        QCOMPARE(placement.spans.at(0).start, at);
+        QCOMPARE(placement.spans.at(0).end, at + 2);
+        QVERIFY(std::any_of(placement.words.cbegin(), placement.words.cend(),
+                            [](const FormulaPlacement::Word &word) { return word.text == QLatin1String("matrix"); }));
+
+        // The displayed one, once found on the page, is a formula block.
+        const QByteArray sha(32, 'n');
+        QRectF display;
+        for (const OcrWord &letter : page.letters.words) {
+            if (letter.start > text.lastIndexOf(QStringLiteral("Zk")) - 1
+                && letter.start < text.indexOf(QStringLiteral("Here"))) {
+                display |= letter.box;
+            }
+        }
+        {
+            FormulaStore store(FormulaStore::defaultPath());
+            QVERIFY(store.open());
+            QVERIFY(store.storePage(sha, 0, FormulaModels::recipe(),
+                                    {trusted(QStringLiteral("display"), display, QStringLiteral("Z _ { k } = A B"))}));
+        }
+        QString error;
+        QStringList kinds;
+        for (const SourceBlock &block : SourceBlockExtractor::extract(path, sha, {}, &error)) kinds << block.kind;
+        QCOMPARE(kinds, QStringList({QStringLiteral("paragraph"), QStringLiteral("formula"), QStringLiteral("paragraph")}));
+    }
+
+    void nativeSentencesHoldFormulas()
+    {
+        if (!LatexRender::available()) QSKIP("LaTeX renderer unavailable");
+        SourceBlock text;
+        text.recipe = QStringLiteral("text");
+        text.kind = QStringLiteral("paragraph");
+        text.text = QStringLiteral("where Z>Z isblock diagonal");
+        text.textEnd = int(text.text.size());
+        text.displaySpaces = {12}; // "is|block": a space the page text lacks
+        text.box = QRectF(72, 72, 300, 20);
+        text.id = "n";
+        LiquidView view;
+        view.resize(700, 400);
+        view.setBlocks({text});
+        FormulaPlacement placement;
+        placement.spans = {{0, 6, 9}};
+        view.setFormulaPage(0, {trusted(QStringLiteral("inline"), QRectF(90, 72, 20, 12),
+                                        QStringLiteral("Z ^ { \\top } Z"))}, placement);
+        QCOMPARE(view.inlineFormulaCount(0), 1);
+        view.selectSpan("n", 0, int(text.text.size()));
+        QCOMPARE(view.selectedText(), QStringLiteral("where $Z^{\\top}Z$ is block diagonal"));
+        QCOMPARE(view.selectionSpans().at(0).text, text.text);
+    }
+
+    void contentsKeepTheirLines()
+    {
+        SourceBlock toc;
+        toc.recipe = QStringLiteral("ocr");
+        toc.kind = QStringLiteral("listing");
+        toc.text = QStringLiteral("4 CRYSTALLOGRAPHY 50\n4.1 Lattices 50\n9.5 The formula x = 0 143");
+        toc.textEnd = int(toc.text.size());
+        toc.box = QRectF(72, 72, 300, 30);
+        toc.id = "c";
+        LiquidView view;
+        view.resize(700, 400);
+        view.setBlocks({toc});
+        // Three printed lines are three lines, and copy as three.
+        QVERIFY(view.contentHeight() > 3 * QFontMetricsF(view.font()).height());
+        view.selectSpan("c", 0, int(toc.text.size()));
+        QCOMPARE(view.selectedText(), toc.text);
+        const QVector<LiquidView::SelectionSpan> spans = view.selectionSpans();
+        QCOMPARE(spans.size(), 1);
+        QCOMPARE(spans.at(0).text, toc.text);
+    }
+
+    void sentencesHoldFormulas()
+    {
+        if (!LatexRender::available()) QSKIP("LaTeX renderer unavailable");
+        SourceBlock text;
+        text.recipe = QStringLiteral("ocr");
+        text.kind = QStringLiteral("paragraph");
+        text.text = QStringLiteral("If S? is a translation, so is TT.");
+        text.textStart = 40;
+        text.textEnd = 40 + int(text.text.size());
+        text.box = QRectF(72, 72, 400, 20);
+        text.id = "t";
+        QVector<SourceBlock> blocks{text};
+        for (int i = 1; i < 60; ++i) {
+            SourceBlock more = text;
+            more.page = i;
+            more.id = QByteArray::number(i);
+            blocks.append(more);
+        }
+        LiquidView view;
+        view.resize(700, 400);
+        view.setBlocks(blocks);
+        const QVector<FormulaRecord> records{
+            trusted(QStringLiteral("inline"), QRectF(90, 72, 20, 12), QStringLiteral("S ^ { 2 }"))};
+        FormulaPlacement placement;
+        placement.spans = {{0, 43, 45}};
+        view.setFormulaPage(0, records, placement);
+        QCOMPARE(view.inlineFormulaCount(0), 1);
+        // Copy gives LaTeX; the quote's offsets and text stay the source's.
+        view.selectSpan("t", 0, 23);
+        QCOMPARE(view.selectedText(), QStringLiteral("If $S^{2}$ is a translation,"));
+        const QVector<LiquidView::SelectionSpan> spans = view.selectionSpans();
+        QCOMPARE(spans.size(), 1);
+        QCOMPARE(spans.at(0).pageStart, 40);
+        QCOMPARE(spans.at(0).pageEnd, 63);
+        QCOMPARE(spans.at(0).text, text.text.left(23));
+        // A tall formula makes room for itself; the place being read holds.
+        view.verticalScrollBar()->setValue(view.verticalScrollBar()->maximum() / 2);
+        const QPair<int, int> before = view.topTextPosition();
+        const qreal height = view.contentHeight();
+        const QVector<FormulaRecord> tall{trusted(QStringLiteral("inline"), QRectF(90, 72, 20, 12),
+                                                  QStringLiteral("\\frac { \\frac { a } { b } } { \\frac { c } { d } }"))};
+        view.setFormulaPage(0, tall, placement);
+        QTRY_VERIFY(view.contentHeight() > height + 4);
+        QCOMPARE(view.topTextPosition(), before);
+        // Not settled yet: the OCR text stays.
+        FormulaRecord pending = records.at(0);
+        pending.partial = true;
+        view.setFormulaPage(0, {pending}, placement);
+        QCOMPARE(view.inlineFormulaCount(0), 0);
+    }
+
     void loneLetterCase()
     {
         QImage page(900, 80, QImage::Format_Grayscale8);
@@ -552,7 +955,7 @@ private slots:
         sqlite3_close(db);
         FormulaStore store(path);
         QVERIFY(store.open());
-        QCOMPARE(store.schemaVersion(), 2);
+        QCOMPARE(store.schemaVersion(), 3);
         const QVector<FormulaRecord> back = store.page(QByteArray(32, 'a'), 4, QStringLiteral("r1"));
         QCOMPARE(back.size(), 1);
         QCOMPARE(back.at(0).latexA, QStringLiteral("x = 1"));

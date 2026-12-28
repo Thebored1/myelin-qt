@@ -24,7 +24,7 @@
 namespace {
 
 // Bump when detection post-processing, cropping or decoding changes.
-constexpr int kPipelineVersion = 8; // 3: two-up scans searched page by page, disagreements settled by vote
+constexpr int kPipelineVersion = 9; // 3: two-up scans searched page by page, disagreements settled by vote
                                  // 4: wider letter gap when cutting, lone scripts undone
                                  // 5: spreads on upright sheets are recognised as two pages
                                  // 6: displayed formulas outside formula blocks are read too
@@ -317,6 +317,13 @@ QString normalize(const QString &latex)
         }
         out << tok;
     }
+    // A transpose is written \top or T; both print as a raised T.
+    for (int i = 0; i < out.size(); ++i) {
+        if (out.at(i) != QLatin1String("\\top")) continue;
+        int k = i - 1;
+        while (k >= 0 && out.at(k) == QLatin1String("{")) --k;
+        if (k >= 0 && out.at(k) == QLatin1String("^")) out[i] = QStringLiteral("T");
+    }
     // `{\mathbf x}` (from {\bf x}) is the same as \mathbf{x}.
     for (int i = 0; i + 1 < out.size(); ++i) {
         if (out.at(i) == QLatin1String("{") && out.at(i + 1) == QLatin1String("\\mathbf")) {
@@ -339,6 +346,129 @@ QString normalize(const QString &latex)
         }
     }
     return s.trimmed();
+}
+
+namespace {
+
+// Greek commands and the letters they print.
+QChar greek(const QString &command)
+{
+    static const QHash<QString, QChar> letters = [] {
+        QHash<QString, QChar> map;
+        const char *const small[] = {"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota",
+                                     "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi", "rho", "", "sigma", "tau",
+                                     "upsilon", "phi", "chi", "psi", "omega"};
+        for (int i = 0; i < 25; ++i) {
+            const QString name = QString::fromLatin1(small[i]);
+            if (name.isEmpty()) continue;
+            map.insert(QLatin1Char('\\') + name, QChar(0x03B1 + i));
+            map.insert(QLatin1Char('\\') + name.at(0).toUpper() + name.mid(1), QChar(0x0391 + i));
+        }
+        map.insert(QStringLiteral("\\varepsilon"), QChar(0x03B5));
+        map.insert(QStringLiteral("\\varphi"), QChar(0x03C6));
+        map.insert(QStringLiteral("\\vartheta"), QChar(0x03B8));
+        return map;
+    }();
+    return letters.value(command);
+}
+
+// One letter per shape: fonts and texts name the variants differently.
+QChar plainLetter(QChar c)
+{
+    switch (c.unicode()) {
+    case 0x03F5: return QChar(0x03B5);
+    case 0x03D5: return QChar(0x03C6);
+    case 0x03D1: return QChar(0x03B8);
+    case 0x03C2: return QChar(0x03C3);
+    case 0x2206: return QChar(0x0394);
+    case 0x2126: return QChar(0x03A9);
+    case 0x00B5: return QChar(0x03BC);
+    default: return c;
+    }
+}
+
+bool styleCommand(const QString &tok)
+{
+    static const QSet<QString> commands{
+        QStringLiteral("\\mathbf"), QStringLiteral("\\boldsymbol"), QStringLiteral("\\bm"), QStringLiteral("\\pmb"),
+        QStringLiteral("\\textbf"), QStringLiteral("\\mathcal"), QStringLiteral("\\mathscr")};
+    return commands.contains(tok);
+}
+
+} // namespace
+
+QString withPageStyles(const QString &latex, const QVector<SetLetter> &page, bool *confirmed)
+{
+    if (confirmed) *confirmed = false;
+    // Styles off: "\\mathbf { Z }" becomes "{ Z }", which prints the same.
+    QStringList tokens;
+    for (const QString &tok : tokenize(latex)) {
+        if (!styleCommand(tok)) tokens << tok;
+    }
+    int transposes = 0;
+    QHash<QChar, int> wanted;
+    QHash<QChar, SetLetter::Style> styles;
+    for (const SetLetter &set : page) {
+        if (set.letter.isNull()) continue;
+        if (set.letter == QChar(0x22A4)) {
+            ++transposes;
+            continue;
+        }
+        const QChar c = plainLetter(set.letter);
+        const auto known = styles.constFind(c);
+        if (known != styles.cend() && known.value() != set.style) return latex; // both kinds: cannot tell which is which
+        styles.insert(c, set.style);
+        ++wanted[c];
+    }
+    // A raised T the page prints as the transpose sign.
+    if (transposes > 0 && !wanted.contains(QLatin1Char('T'))) {
+        for (int i = 1; i < tokens.size(); ++i) {
+            if (tokens.at(i) != QLatin1String("T")) continue;
+            int k = i - 1;
+            while (k >= 0 && (tokens.at(k) == QLatin1String("{") || tokens.at(k) == QLatin1String("\\mathrm"))) --k;
+            if (k >= 0 && tokens.at(k) == QLatin1String("^")) tokens[i] = QStringLiteral("\\top");
+        }
+    }
+    QHash<QChar, int> found;
+    auto letterOf = [](const QString &tok) {
+        if (tok.size() == 1 && tok.at(0).isLetter()) return plainLetter(tok.at(0));
+        return greek(tok);
+    };
+    for (int i = 0; i < tokens.size(); ++i) {
+        const QString &tok = tokens.at(i);
+        if (tok == QLatin1String("\\begin") || tok == QLatin1String("\\end")) {
+            if (i + 1 < tokens.size() && tokens.at(i + 1) == QLatin1String("{")) i = groupEnd(tokens, i + 1) - 1;
+            continue;
+        }
+        if (functionName(tok)) {
+            for (const QChar c : tok.mid(1)) ++found[c];
+        } else if (const QChar c = letterOf(tok); !c.isNull()) {
+            ++found[c];
+        }
+    }
+    if (found != wanted) return latex;
+    if (confirmed) *confirmed = true;
+    QStringList out;
+    for (int i = 0; i < tokens.size(); ++i) {
+        const QString &tok = tokens.at(i);
+        if (tok == QLatin1String("\\begin") || tok == QLatin1String("\\end")) {
+            const int end = i + 1 < tokens.size() && tokens.at(i + 1) == QLatin1String("{") ? groupEnd(tokens, i + 1) : i + 1;
+            // In one piece: "\begin { matrix }" names no environment.
+            out << QStringList(tokens.mid(i, end - i)).join(QString());
+            i = end - 1;
+            continue;
+        }
+        const QChar c = functionName(tok) ? QChar() : letterOf(tok);
+        const SetLetter::Style style = c.isNull() ? SetLetter::Plain : styles.value(c, SetLetter::Plain);
+        if (style == SetLetter::Plain) {
+            out << tok;
+            continue;
+        }
+        out << (style == SetLetter::Script ? QStringLiteral("\\mathcal")
+                : style == SetLetter::Bold ? QStringLiteral("\\mathbf") : QStringLiteral("\\boldsymbol"))
+            << QStringLiteral("{") << tok << QStringLiteral("}");
+    }
+    return out.join(QLatin1Char(' '));
 }
 
 QString tidy(const QString &latex)
@@ -375,7 +505,10 @@ QString unscripted(const QString &latex)
 
 bool misread(const QString &latex)
 {
-    // Cheap test first: this runs for every formula on screen.
+    // Cheap tests first: this runs for every formula on screen.
+    // The infinite groups C and D: worn, their small infinity sign reads as x.
+    static const QRegularExpression group(QStringLiteral("(?<![A-Za-z])[CD]\\s*_\\s*(\\{\\s*x\\s*\\}|x)"));
+    if (latex.contains(QLatin1Char('x')) && latex.contains(group)) return true;
     static const QStringList signs = {QStringLiteral("\\dagger"), QStringLiteral("\\ddagger"),
                                       QStringLiteral("\\sharp"), QStringLiteral("\\bullet")};
     if (std::none_of(signs.cbegin(), signs.cend(), [&](const QString &s) { return latex.contains(s); })) {
@@ -991,6 +1124,7 @@ QString FormulaTokenizer::decode(const QVector<qint64> &ids) const
 
 struct FormulaEngine::Private
 {
+    QVector<QRectF> excluded;
     bool ready = false;
     QString error;
     Onnx::Session layout;
@@ -1007,6 +1141,8 @@ struct FormulaEngine::Private
 
 FormulaEngine::FormulaEngine() : d(std::make_unique<Private>()) {}
 FormulaEngine::~FormulaEngine() = default;
+
+void FormulaEngine::setExcluded(const QVector<QRectF> &boxes) { d->excluded = boxes; }
 
 bool FormulaEngine::ready() const { return d->ready; }
 
@@ -1309,7 +1445,7 @@ void FormulaEngine::settle(FormulaRecord *record, const QVector<QPair<int, Formu
 
 QVector<FormulaRecord> FormulaEngine::assign(const QVector<FormulaDetection> &detections,
                                              const QVector<QRectF> &formulaBlocks, int page,
-                                             bool everyDisplay)
+                                             bool everyDisplay, bool everyInline)
 {
     auto area = [](const QRectF &r) { return std::max<qreal>(0, r.width()) * std::max<qreal>(0, r.height()); };
     auto inter = [&](const QRectF &a, const QRectF &b) { return area(a.intersected(b)); };
@@ -1374,16 +1510,16 @@ QVector<FormulaRecord> FormulaEngine::assign(const QVector<FormulaDetection> &de
             out.append(r);
         }
     }
-    if (everyDisplay) {
+    if (everyDisplay || everyInline) {
         for (const Cand &c : cands) {
-            if (!c.keep || !c.display) continue;
+            if (!c.keep || !(c.display ? everyDisplay : everyInline)) continue;
             const bool known = std::any_of(out.cbegin(), out.cend(), [&](const FormulaRecord &r) {
                 return inter(r.box, c.box) >= 0.5 * area(c.box);
             });
             if (known) continue;
             FormulaRecord r;
             r.page = page;
-            r.kind = QStringLiteral("display");
+            r.kind = c.display ? QStringLiteral("display") : QStringLiteral("inline");
             r.box = c.box;
             out.append(r);
         }
@@ -1399,55 +1535,54 @@ QVector<FormulaRecord> FormulaEngine::assign(const QVector<FormulaDetection> &de
 bool FormulaEngine::processPage(const QImage &gray, qreal scale, qreal lineCap, int page,
                                 const QVector<QRectF> &formulaBlocks, QVector<FormulaRecord> *out,
                                 const std::atomic<bool> *cancel, QString *error,
-                                const std::function<void(const QVector<FormulaRecord> &)> &partial)
+                                const std::function<void(const QVector<FormulaRecord> &, bool)> &partial)
 {
     out->clear();
     if (!d->ready) return false;
     QString why;
-    const QVector<FormulaDetection> detections = detect(gray, scale, cancel, &why);
+    QVector<FormulaDetection> detections = detect(gray, scale, cancel, &why);
+    detections.removeIf([&](const FormulaDetection &found) {
+        return std::any_of(d->excluded.cbegin(), d->excluded.cend(),
+                           [&](const QRectF &box) { return box.contains(found.box.center()); });
+    });
     if (!why.isEmpty() || (cancel && cancel->load())) {
         if (error) *error = why;
         return false;
     }
-    QVector<FormulaRecord> records = assign(detections, formulaBlocks, page, true);
-    QVector<QImage> crops;
-    // Pass 1: the first reader reads every formula of the page.
-    for (FormulaRecord &r : records) {
-        if (cancel && cancel->load()) return false;
-        crops.append(FormulaImage::cutFormula(gray, scale, r.box, lineCap));
-        if (crops.last().isNull()) continue;
-        const FormulaReading a = read(0, crops.last(), cancel, &why);
-        if (cancel && cancel->load()) return false;
-        if (!why.isEmpty()) {
-            if (error) *error = why;
-            return false;
-        }
+    QVector<FormulaRecord> records = assign(detections, formulaBlocks, page, true, true);
+    // Crops and displays first: they are what a page shows largest. The many
+    // short formulas inside its sentences follow.
+    QVector<int> crops, prose;
+    for (int i = 0; i < records.size(); ++i) {
+        const QPointF center = records.at(i).box.center();
+        const bool inSentence = records.at(i).kind == QLatin1String("inline")
+            && std::none_of(formulaBlocks.cbegin(), formulaBlocks.cend(), [&](const QRectF &block) {
+                   return block.adjusted(-2, -2, 2, 2).contains(center);
+               });
+        (inSentence ? prose : crops).append(i);
+        records[i].partial = true;
+    }
+    QHash<int, QImage> images;
+    // Pass 1: the first reader. Pass 2: the second reads independently.
+    auto first = [&](int i) {
+        FormulaRecord &r = records[i];
+        const QImage image = FormulaImage::cutFormula(gray, scale, r.box, lineCap);
+        if (image.isNull()) return true;
+        images.insert(i, image);
+        const FormulaReading a = read(0, image, cancel, &why);
+        if ((cancel && cancel->load()) || !why.isEmpty()) return false;
         r.latexA = FormulaImage::withLetterCase(gray, scale, r.box, a.latex);
         r.probA = a.meanProb;
         r.minA = a.minProb;
-        r.partial = true;
-        if (partial) {
-            // Each first reading shows as soon as it exists.
-            QVector<FormulaRecord> shown;
-            for (int i = 0; i < crops.size(); ++i) {
-                if (!crops.at(i).isNull() && !records.at(i).latexA.isEmpty()) shown.append(records.at(i));
-            }
-            for (int i = 0; i < shown.size(); ++i) shown[i].index = i;
-            partial(shown);
-        }
-    }
-    // Pass 2: the second reader reads them independently; render-and-compare.
-    for (int i = 0; i < records.size(); ++i) {
+        return true;
+    };
+    auto second = [&](int i) {
+        const auto image = images.constFind(i);
+        if (image == images.cend()) return true;
         FormulaRecord &r = records[i];
-        const QImage &crop = crops.at(i);
-        if (crop.isNull()) continue;
-        if (cancel && cancel->load()) return false;
+        const QImage crop = image.value();
         const FormulaReading b = read(1, crop, cancel, &why);
-        if (cancel && cancel->load()) return false;
-        if (!why.isEmpty()) {
-            if (error) *error = why;
-            return false;
-        }
+        if ((cancel && cancel->load()) || !why.isEmpty()) return false;
         r.latexB = FormulaImage::withLetterCase(gray, scale, r.box, b.latex);
         r.probB = b.meanProb;
         r.minB = b.minProb;
@@ -1458,11 +1593,7 @@ bool FormulaEngine::processPage(const QImage &gray, qreal scale, qreal lineCap, 
             for (const QImage &view : FormulaImage::alternativeViews(crop)) {
                 for (int model = 0; model < 2; ++model) {
                     readings.append({model, read(model, view, cancel, &why)});
-                    if (cancel && cancel->load()) return false;
-                    if (!why.isEmpty()) {
-                        if (error) *error = why;
-                        return false;
-                    }
+                    if ((cancel && cancel->load()) || !why.isEmpty()) return false;
                 }
             }
             settle(&r, readings);
@@ -1471,7 +1602,25 @@ bool FormulaEngine::processPage(const QImage &gray, qreal scale, qreal lineCap, 
         r.matchA = renderMatch(r.latexA, crop, display);
         r.matchB = FormulaLatex::agree(r.latexA, r.latexB) ? r.matchA
                                                             : renderMatch(r.latexB, crop, display);
-        out->append(r);
+        return true;
+    };
+    auto fail = [&] {
+        if (error) *error = why;
+        return false;
+    };
+    for (const int i : std::as_const(crops)) {
+        if ((cancel && cancel->load()) || !first(i)) return fail();
+        if (partial) partial(records, false); // each first reading shows as soon as it exists
+    }
+    for (const int i : std::as_const(crops)) {
+        if ((cancel && cancel->load()) || !second(i)) return fail();
+    }
+    if (partial && !prose.isEmpty()) partial(records, true);
+    for (const int i : std::as_const(prose)) {
+        if ((cancel && cancel->load()) || !first(i) || !second(i)) return fail();
+    }
+    for (int i = 0; i < records.size(); ++i) {
+        if (images.contains(i)) out->append(records.at(i));
     }
     for (int i = 0; i < out->size(); ++i) (*out)[i].index = i;
     return true;

@@ -189,10 +189,7 @@ const PdfSelectionView::PageChars *PdfSelectionView::pageChars(int page) const
     const int count = textPage ? pdf->TextCountChars(textPage) : 0;
     QString mine;
     if (count > 0) {
-        QVector<unsigned short> buffer(count + 1, 0);
-        const int written = pdf->TextGetText(textPage, 0, count, buffer.data());
-        mine = QString::fromUtf16(reinterpret_cast<const char16_t *>(buffer.constData()),
-                                  qBound(0, written - 1, count));
+        mine = Pdfium::pageText(textPage);
     }
     const QVector<int> map = alignPdfText(mine, qtText);
     if (!map.isEmpty()) {

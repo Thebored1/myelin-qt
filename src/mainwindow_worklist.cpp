@@ -224,10 +224,17 @@ void MainWindow::updateHomeSidebarLayout(int width)
         // Without the sidebar the panel keeps an 8 px frame gap on the left.
         m_homeScreen->layout()->setContentsMargins(wide ? 0 : 8, 0, 8, 8);
     }
+    // A width of its own, a little less in a narrower window: left to the
+    // layout, the panel's status line squeezed it to a strip.
+    const int sidebar = qBound(200, width - 700, 248);
+    if (wide && m_homeSidebar->width() != sidebar) m_homeSidebar->setFixedWidth(sidebar);
     if (m_compactWorksButton) m_compactWorksButton->setVisible(!wide);
-    // The footer counts need the whole pane; hide the secondary OCR/index
-    // text on narrow widths instead of clipping "works" under it.
-    if (m_homeStatsRight) m_homeStatsRight->setVisible(wide);
+    // The counts come first; the OCR/index text shows where both fit.
+    if (m_homeStatsRight && m_homeStatsLeft) {
+        const int room = width - (wide ? sidebar : 8) - 8 - 44;
+        m_homeStatsRight->setVisible(m_homeStatsLeft->sizeHint().width()
+                                         + m_homeStatsRight->sizeHint().width() <= room);
+    }
 }
 
 void MainWindow::showCompactWorksMenu()
@@ -718,6 +725,7 @@ void MainWindow::updateHomeStatsBar()
         ? tr("Indexing %1").arg(m_ftsPendingPaths.size())
         : tr("Index ready");
     m_homeStatsRight->setText(QStringLiteral("%1  ·  %2").arg(ocrText, indexText));
+    updateHomeSidebarLayout(width());
 }
 
 void MainWindow::loadPendingSources()

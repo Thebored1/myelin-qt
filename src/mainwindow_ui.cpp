@@ -20,6 +20,7 @@
 #include "notestore.h"
 #include "sourcepane.h"
 #include "theme.h"
+#include "toolbar.h"
 #include "windowchrome.h"
 
 #include <QAction>
@@ -246,21 +247,21 @@ void MainWindow::buildUi()
     // arrow are painted together, so they cannot overlap or drift apart when
     // the layout is squeezed.
     auto *noteChoice = new ChoiceCard(
-        QStringLiteral("✎"), tr("Create note"), tr("Start from a blank page."), true,
+        QStringLiteral("pen"), tr("Create note"), tr("Start from a blank page."), true,
         newWorkCard);
     m_newWorkNoteButton = noteChoice;
     cardLayout->addWidget(noteChoice);
     cardLayout->addSpacing(12);
 
     auto *documentChoice = new ChoiceCard(
-        QStringLiteral("▤"), tr("Open document"),
+        QStringLiteral("document"), tr("Open document"),
         tr("Bring in a PDF, EPUB, HTML, Markdown, text or image file to read on its own."), false,
         newWorkCard);
     cardLayout->addWidget(documentChoice);
     cardLayout->addSpacing(12);
 
     auto *canvasChoice = new ChoiceCard(
-        QStringLiteral("▦"), tr("Create canvas"),
+        QStringLiteral("canvas"), tr("Create canvas"),
         tr("Compose text and live source windows on a 1080-wide canvas, "
            "then direct the view path."), false,
         newWorkCard);
@@ -323,8 +324,8 @@ void MainWindow::buildUi()
     auto *addSourceButton = canvasButton(
         tr("+ Source"), tr("Add a PDF, image, survey, measurement or model source"));
     auto *composeButton = canvasButton(tr("Compose"), tr("Group, align, order, distribute or mask"));
-    auto *undoButton = canvasButton(QStringLiteral("↶"), tr("Undo canvas edit (Ctrl+Z)"));
-    auto *redoButton = canvasButton(QStringLiteral("↷"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"));
+    auto *undoButton = ToolBar::button(QStringLiteral("undo"), tr("Undo canvas edit (Ctrl+Z)"), canvasPane);
+    auto *redoButton = ToolBar::button(QStringLiteral("redo"), tr("Redo canvas edit (Ctrl+Y / Ctrl+Shift+Z)"), canvasPane);
     auto *canvasHistoryButton = canvasButton(tr("History"),
                                              tr("View, restore or delete this canvas's history"));
     m_canvasProcessButton = canvasButton(
@@ -493,7 +494,7 @@ void MainWindow::buildUi()
     m_canvasBrushStyle->addItem(tr("Highlighter · translucent"), 2);
     drawLayout->addWidget(m_canvasBrushStyle);
     auto *colorButton = canvasButton(
-        tr("Colour · %1").arg(Theme::AccentInk.name()), tr("Choose the brush colour"));
+        tr("Colour · %1").arg(Theme::DefaultStroke.name()), tr("Choose the brush colour"));
     colorButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     drawLayout->addWidget(colorButton);
     auto *widthRow = new QHBoxLayout;
@@ -582,7 +583,7 @@ void MainWindow::buildUi()
     canvasBody->addWidget(m_canvas, 1);
     canvasPaneLayout->addLayout(canvasBody, 1);
     m_canvasStatus = new QLabel(canvasPane);
-    m_canvasStatus->setObjectName(QStringLiteral("StatusMono"));
+    m_canvasStatus->setObjectName(QStringLiteral("StatusText"));
     m_canvasStatus->setContentsMargins(14, 4, 14, 8);
     canvasPaneLayout->addWidget(m_canvasStatus);
     m_screens->addWidget(canvasScreen);
@@ -860,23 +861,23 @@ void MainWindow::buildUi()
     // Home sidebar: part of the frame. Workspace card, navigation, notes.
     auto *sidebar = new QWidget(home);
     sidebar->setObjectName(QStringLiteral("HomeSidebar"));
-    // 248 px wide, but no width floor: it hides under 900 px (see resizeEvent),
-    // and a floor would stop the window snapping narrow.
-    sidebar->setMinimumWidth(1);
-    sidebar->setMaximumWidth(248);
-    sidebar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    // Its width follows the window; under 900 px it hides
+    // (updateHomeSidebarLayout). The window's own minimum size lets it snap
+    // narrow all the same.
+    sidebar->setFixedWidth(248);
+    sidebar->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
     auto *sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(12, 4, 12, 12);
     sidebarLayout->setSpacing(2);
     sidebarLayout->addSpacing(8);
-    m_navHome = new NavItem(QStringLiteral("⌂"), tr("Home"), QString(), sidebar);
+    m_navHome = new NavItem(QStringLiteral("home"), tr("Home"), QString(), sidebar);
     m_navHome->setSelected(true);
     m_navHome->clicked = [this] { setSourceFilter({}); };
-    auto *navSearch = new NavItem(QStringLiteral("⌕"), tr("Search"), tr("Ctrl+K"), sidebar);
-    auto *navImport = new NavItem(QStringLiteral("↓"), tr("Import media"), QString(), sidebar);
+    auto *navSearch = new NavItem(QStringLiteral("find"), tr("Search"), tr("Ctrl+K"), sidebar);
+    auto *navImport = new NavItem(QStringLiteral("export"), tr("Import media"), QString(), sidebar);
     navImport->setObjectName(QStringLiteral("SidebarImportMedia"));
     navImport->setToolTip(tr("Copy media files into this workspace; originals stay untouched"));
-    auto *navNew = new NavItem(QStringLiteral("+"), tr("New work"), tr("Ctrl+N"), sidebar);
+    auto *navNew = new NavItem(QStringLiteral("plus"), tr("New work"), tr("Ctrl+N"), sidebar);
     navSearch->clicked = [this] { m_palette->open(); };
     navImport->clicked = [this] { importMedia(); };
     navNew->clicked = [this] { openNewWork(); };
@@ -985,7 +986,7 @@ void MainWindow::buildUi()
     m_search = new QLineEdit(homeMain);
     m_search->setPlaceholderText(tr("Search all media…"));
     m_search->setClearButtonEnabled(true);
-    m_search->setMinimumWidth(150);
+    m_search->setMinimumWidth(120);
     m_search->setMaximumWidth(320);
     m_search->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_search->setFixedHeight(32);
@@ -1032,10 +1033,13 @@ void MainWindow::buildUi()
     statsLayout->setContentsMargins(16, 4, 16, 0);
     statsLayout->setSpacing(12);
     m_homeStatsLeft = new QLabel(statsBar);
-    m_homeStatsLeft->setObjectName(QStringLiteral("StatusMono"));
+    m_homeStatsLeft->setObjectName(QStringLiteral("StatusText"));
     m_homeStatsRight = new QLabel(statsBar);
-    m_homeStatsRight->setObjectName(QStringLiteral("StatusMono"));
+    m_homeStatsRight->setObjectName(QStringLiteral("StatusText"));
     m_homeStatsRight->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    // A long status line is cut, it never pushes anything else aside.
+    m_homeStatsLeft->setMinimumWidth(1);
+    m_homeStatsRight->setMinimumWidth(1);
     statsLayout->addWidget(m_homeStatsLeft, 1);
     statsLayout->addWidget(m_homeStatsRight);
     homeMainLayout->addWidget(statsBar);
@@ -1157,7 +1161,7 @@ void MainWindow::buildUi()
     auto *footer = new QHBoxLayout;
     footer->setContentsMargins(14, 6, 14, 10);
     m_status = new QLabel(editor);
-    m_status->setObjectName(QStringLiteral("StatusMono"));
+    m_status->setObjectName(QStringLiteral("StatusText"));
     footer->addWidget(m_status);
     footer->addStretch(1);
     auto *autosave = new QLabel(tr("AUTOSAVE"), editor);
@@ -1237,34 +1241,16 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
     });
     row->addWidget(m_styleBox);
 
-    auto separator = [bar, row] {
-        // A widget (not layout spacing) so it can move between rows.
-        auto *holder = new QWidget(bar);
-        holder->setFixedSize(9, 18);
-        holder->setProperty("_separator", true);
-        // Space only: groups read by the gap, no divider line.
-        row->addWidget(holder);
-    };
+    auto separator = [bar, row] { row->addWidget(ToolBar::gap(bar)); };
 
-    // key, label, tooltip, shortcut, checkable, font tweak, action
-    auto add = [&](const QString &key, const QString &label, const QString &tip,
-                   const QKeySequence &shortcut, bool checkable, std::function<void(QFont &)> style,
-                   std::function<void()> action) {
-        auto *button = new QPushButton(label, bar);
-        button->setObjectName(QStringLiteral("Ghost"));
-        button->setCheckable(checkable);
-        button->setFocusPolicy(Qt::NoFocus); // keep the caret in the note
-        button->setCursor(Qt::PointingHandCursor);
-        button->setToolTip(shortcut.isEmpty() ? tip
-                           : QStringLiteral("%1 (%2)").arg(tip, shortcut.toString(QKeySequence::NativeText)));
-        button->setMinimumWidth(30);
-        button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed); // never squash labels
-        if (style) {
-            QFont f = button->font();
-            style(f);
-            button->setFont(f);
-            button->setProperty("_keepFont", true);
-        }
+    // key, icon, tooltip, shortcut, checkable, action
+    auto add = [&](const QString &key, const char *icon, const QString &tip,
+                   const QKeySequence &shortcut, bool checkable, std::function<void()> action) {
+        QPushButton *button = ToolBar::button(
+            QString::fromLatin1(icon),
+            shortcut.isEmpty() ? tip
+                               : QStringLiteral("%1 (%2)").arg(tip, shortcut.toString(QKeySequence::NativeText)),
+            bar, checkable);
         connect(button, &QPushButton::clicked, this, [this, action] {
             action();
             m_body->setFocus();
@@ -1283,48 +1269,41 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
     using I = MarkdownEditor::Inline;
     using B = MarkdownEditor::BlockStyle;
     separator();
-    add("bold", QStringLiteral("B"), tr("Bold"), QKeySequence(QStringLiteral("Ctrl+B")), true,
-        [](QFont &f) { Q_UNUSED(f); }, [this] { m_body->toggleInline(I::Bold); });
-    add("italic", QStringLiteral("I"), tr("Italic"), QKeySequence(QStringLiteral("Ctrl+I")), true,
-        [](QFont &f) { f.setItalic(true); },
+    add("bold", "bold", tr("Bold"), QKeySequence(QStringLiteral("Ctrl+B")), true,
+        [this] { m_body->toggleInline(I::Bold); });
+    add("italic", "italic", tr("Italic"), QKeySequence(QStringLiteral("Ctrl+I")), true,
         [this] { m_body->toggleInline(I::Italic); });
-    add("strike", QStringLiteral("S"), tr("Strikethrough"), QKeySequence(QStringLiteral("Alt+Shift+5")), true,
-        [](QFont &f) { f.setStrikeOut(true); }, [this] { m_body->toggleInline(I::Strike); });
-    add("code", QStringLiteral("</>"), tr("Inline code"), QKeySequence(QStringLiteral("Ctrl+E")), true,
-        [](QFont &f) { f.setFamily(Theme::CodeFamily); },
+    add("strike", "strike", tr("Strikethrough"), QKeySequence(QStringLiteral("Alt+Shift+5")), true,
+        [this] { m_body->toggleInline(I::Strike); });
+    add("code", "code", tr("Inline code"), QKeySequence(QStringLiteral("Ctrl+E")), true,
         [this] { m_body->toggleInline(I::Code); });
-    add("link", tr("Link"), tr("Insert link"), QKeySequence(QStringLiteral("Ctrl+Shift+K")), false, nullptr, [this] {
+    add("link", "link", tr("Insert link"), QKeySequence(QStringLiteral("Ctrl+Shift+K")), false, [this] {
         bool ok = false;
         const QString url = QInputDialog::getText(this, tr("Insert link"), tr("URL:"),
                                                   QLineEdit::Normal, QStringLiteral("https://"), &ok).trimmed();
         if (ok && !url.isEmpty()) m_body->insertLink(url);
     });
     separator();
-    add("bullet", QStringLiteral("•  List"), tr("Bulleted list"), QKeySequence(QStringLiteral("Ctrl+Shift+8")), true,
-        nullptr, [this] { m_body->setBlockStyle(B::Bullet); });
-    add("numbered", QStringLiteral("1.  List"), tr("Numbered list"), QKeySequence(QStringLiteral("Ctrl+Shift+7")), true,
-        nullptr, [this] { m_body->setBlockStyle(B::Numbered); });
-    add("task", QStringLiteral("☐  Tasks"), tr("Checklist"), QKeySequence(QStringLiteral("Ctrl+Shift+9")), true,
-        nullptr, [this] { m_body->setBlockStyle(B::Task); });
-    add("quote", QStringLiteral("❝  Quote"), tr("Quote"), QKeySequence(QStringLiteral("Ctrl+Shift+.")), true,
-        nullptr, [this] { m_body->setBlockStyle(B::Quote); });
+    add("bullet", "bullet-list", tr("Bulleted list"), QKeySequence(QStringLiteral("Ctrl+Shift+8")), true,
+        [this] { m_body->setBlockStyle(B::Bullet); });
+    add("numbered", "numbered-list", tr("Numbered list"), QKeySequence(QStringLiteral("Ctrl+Shift+7")), true,
+        [this] { m_body->setBlockStyle(B::Numbered); });
+    add("task", "task-list", tr("Checklist"), QKeySequence(QStringLiteral("Ctrl+Shift+9")), true,
+        [this] { m_body->setBlockStyle(B::Task); });
+    add("quote", "quote", tr("Quote"), QKeySequence(QStringLiteral("Ctrl+Shift+.")), true,
+        [this] { m_body->setBlockStyle(B::Quote); });
     separator();
-    add("codeblock", tr("Code block"), tr("Code block"), QKeySequence(QStringLiteral("Ctrl+Alt+C")), false,
-        nullptr, [this] { m_body->insertCodeBlock(); });
-    add("table", tr("Table"), tr("Insert table (3 columns)"), QKeySequence(), false,
-        nullptr, [this] { m_body->insertTable(); });
-    add("rule", tr("Divider"), tr("Horizontal line"), QKeySequence(), false,
-        nullptr, [this] { m_body->insertHorizontalRule(); });
+    add("codeblock", "code-block", tr("Code block"), QKeySequence(QStringLiteral("Ctrl+Alt+C")), false,
+        [this] { m_body->insertCodeBlock(); });
+    add("table", "table", tr("Insert table (3 columns)"), QKeySequence(), false,
+        [this] { m_body->insertTable(); });
+    add("rule", "divider", tr("Horizontal line"), QKeySequence(), false,
+        [this] { m_body->insertHorizontalRule(); });
     // Collect items in order; layoutFormatBar() distributes them.
     for (int i = 0; i < row->count(); ++i) {
         if (QWidget *w = row->itemAt(i)->widget()) m_formatItems.append(w);
     }
-    m_formatMore = new QPushButton(QStringLiteral("⋯"), bar);
-    m_formatMore->setObjectName(QStringLiteral("Ghost"));
-    m_formatMore->setCheckable(true);
-    m_formatMore->setFocusPolicy(Qt::NoFocus);
-    m_formatMore->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    m_formatMore->setToolTip(tr("More formatting"));
+    m_formatMore = ToolBar::moreButton(tr("More formatting"), bar);
     connect(m_formatMore, &QPushButton::toggled, this, [this](bool on) {
         m_formatRow2->setVisible(on && m_formatRow2->layout()->count() > 0);
     });
@@ -1348,65 +1327,9 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
 
 void MainWindow::layoutFormatBar()
 {
-    // Runs on resize only. Fill the main row in order; the rest goes behind
-    // the "⋯" toggle, wrapped over as many lines as the width needs.
-    const int available = m_formatBar->width() - 16;
-    if (available == m_formatLaidOutWidth || available <= 0) return;
-    m_formatLaidOutWidth = available;
-
-    auto *row1 = static_cast<QHBoxLayout *>(m_formatRow1->layout());
-    auto *overflow = static_cast<QVBoxLayout *>(m_formatRow2->layout());
-    while (QLayoutItem *item = row1->takeAt(0)) delete item;
-    // Old overflow lines: move their items out first, then drop the lines.
-    for (QWidget *w : std::as_const(m_formatItems)) w->setParent(m_formatBar);
-    m_formatMore->setParent(m_formatBar);
-    while (QLayoutItem *item = overflow->takeAt(0)) {
-        delete item->widget();
-        delete item;
-    }
-
-    const int spacing = row1->spacing();
-    auto width = [spacing](QWidget *w) { return w->sizeHint().width() + spacing; };
-    int total = 0;
-    for (QWidget *w : std::as_const(m_formatItems)) total += width(w);
-    const bool overflowing = total > available;
-    const int budget = overflowing ? available - width(m_formatMore) : available;
-
-    // Split into lines: first line limited by `budget`, the rest by `available`.
-    QVector<QVector<QWidget *>> lines(1);
-    int used = 0;
-    for (QWidget *w : std::as_const(m_formatItems)) {
-        const int limit = lines.size() == 1 ? budget : available;
-        if (used + width(w) > limit && !lines.last().isEmpty()) {
-            lines.append(QVector<QWidget *>());
-            used = 0;
-        }
-        lines.last().append(w);
-        used += width(w);
-    }
-    for (int l = 0; l < lines.size(); ++l) {
-        QHBoxLayout *row = row1;
-        if (l > 0) {
-            auto *line = new QWidget(m_formatRow2);
-            row = new QHBoxLayout(line);
-            row->setContentsMargins(0, 0, 0, 0);
-            row->setSpacing(spacing);
-            overflow->addWidget(line);
-        }
-        for (int i = 0; i < lines[l].size(); ++i) {
-            QWidget *w = lines[l][i];
-            row->addWidget(w);
-            // Separators only between items, never at a line's edge.
-            const bool separator = w->property("_separator").toBool();
-            w->setVisible(!(separator && (i == 0 || i == lines[l].size() - 1)));
-        }
-        row->addStretch(1);
-    }
-    if (overflowing) row1->addWidget(m_formatMore);
-    m_formatMore->setVisible(overflowing);
-    m_formatRow2->setVisible(overflowing && m_formatMore->isChecked());
+    ToolBar::layoutRow(m_formatBar, m_formatRow1, m_formatRow2, m_formatMore, m_formatItems,
+                       m_formatLaidOutWidth, m_formatBar->width() - 16);
 }
-
 
 void MainWindow::refreshFormatBar()
 {

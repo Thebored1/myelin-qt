@@ -99,7 +99,10 @@ Liquid text is real text, not an image:
   that runs on into the next column stays one block.
 - **Offsets:** QtPdf's page text stays the authority (every anchor uses it);
   pdfium's text is aligned to it character by character. A page where the two
-  disagree on visible characters falls back to text-only paragraphs.
+  disagree on more than a few visible characters falls back to text-only
+  paragraphs. Characters without a code (a tall bracket built from pieces) are
+  read as U+FFFE by `Pdfium::pageText`, one entry per character index: left out,
+  they shifted every later character off its box and cost the page its layout.
 - **Figures and tables:** image objects, included graphics (form XObjects),
   clusters of vector paths, ruled tables (3+ stacked rules), shaded panels
   holding table cells, and spatial clusters of short side-by-side text become
@@ -221,12 +224,62 @@ recogniser adds the LaTeX beneath it, as derived data like OCR text.
   - *A lone letter* gives the readers no scale: all 67 lone capital O's were read
     as o. `FormulaImage::withLetterCase` tells the case by the letter's height
     on its line (67 of 67, no other lone letter of the book changed wrongly).
+- **Contents and index pages** of a scan are text, one printed line per line
+  (block kind `listing`), never a crop. A contents page is told by its rows
+  ending in a column of page numbers, or by its head (`OcrLayout::contentsRegions`,
+  one region per book page), and read a second time as one block of rows at twice
+  the size: the automatic page mode loses many of its numbers. Older caches drop
+  only those pages (ocr.sqlite schema 2). Liquid lines the page numbers up and
+  sets chapter lines bold; the text and its offsets keep a plain space. Two
+  columns of words side by side are an index, not a table. The fold of a two-up
+  scan is the widest empty band *near the middle*: a contents page has a wider
+  one before its page numbers.
+- **Formulas of pages with a text layer.** The text layer spells a displayed
+  formula as a scramble ("Pk i=1 pi"), so it is a formula block: told at once by
+  its fonts (TeX's mathematics faces, hardly a word, set in or in pieces), and
+  by the detector once the page has been read (`pdfPageBlocks`, `displays`). Its
+  equation number goes with it. Pages that show mathematics are read like scans;
+  `readPdfTextPage` gives the page's letters with QtPdf offsets, so a formula in
+  a sentence takes the place of exactly its characters. The page's own fonts
+  decide bold, script and transpose signs, which the recognisers often drop
+  (`FormulaLatex::withPageStyles`); they do so only when a reading has exactly
+  the page's letters, otherwise it is left as read. Program code is never
+  read (`FormulaEngine::setExcluded`).
+- **Garbled text is shown as the scan.** A book page whose lines Tesseract tore
+  apart (it lies askew: many paragraphs lie across each other,
+  `OcrLayout::tangledPages`) becomes one picture. So does a paragraph read with
+  little confidence whose words the source does not otherwise use
+  (`OcrLayout::withScans`; the vocabulary is the source's own surely read words,
+  so no dictionary or language is assumed); garbled mathematics becomes a formula
+  crop instead, to be read and set as type. In Coxeter that is one book page
+  (scan 151, left) and about 150 small pieces. The text stays searchable.
+- **Set as type:** Liquid shows a trusted formula as mathematics in the reading
+  font size, not as the scan (`src/liquidview_typeset.cpp`, MicroTeX). A crop is
+  set as type only when all of its readings are trusted or corrected, the other
+  words in it are plain (an equation number, "and"; `FormulaPlace::plainWord`),
+  and no ink on it is left unexplained (`FormulaPlace::strayInk`, measured by the
+  worker on its page render and stored with the page, schema 3). So drawings,
+  tables and doubtful readings stay the scan. A formula inside a sentence takes
+  the place of its OCR characters (`FormulaPlace::place`): the shown text has one
+  hidden letter per formula, spaced out to its width, and lines grow for tall
+  ones. A doubtful one is shown as that piece of the scan. Where a formula's edge
+  falls inside an OCR word, or the "formula" is a quoted word, the OCR text
+  stays. Display only: block text, offsets, marks, anchors and search are the
+  OCR's as before; copying gives LaTeX.
+- **Order of work:** a page's crops and displays are read by both readers first,
+  then the formulas inside its sentences, which appear together so the text
+  moves once, with the reading position held.
+- **Known misreading:** a worn D∞ reads as D_x with both readers sure of it
+  (2 places in Coxeter, scans 32 and 156, found when the text was first set as
+  type; the checked list had them wrong). `FormulaLatex::misread` never trusts
+  C_x or D_x, so the scan is shown there.
 - **In Liquid:** a formula crop's text (selection, copy) is its OCR words
   around the formulas plus each formula's LaTeX (`$…$` inline, `$$…$$`
   display); "Copy formula as LaTeX" on the context menu. A crop with a
   reading that needs a look carries an amber badge; the badge or "Review
   formula…" opens the review.
-- **Review and corrections:** the review dialog shows the scan, both
+- **Review and corrections:** the review (in the source pane, in place of the
+  reading view; never a window of its own) shows the scan, both
   readings rendered, and a LaTeX editor with live preview. "Save correction"
   or "Looks right" stores the user's reading in `formulacorrections.sqlite`
   (user data, matched to fresh readings by overlap so it survives model

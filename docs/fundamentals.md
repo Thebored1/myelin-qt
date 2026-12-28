@@ -254,7 +254,7 @@ canonical-id checks.
   dynamically.
 - External libraries keep their notices in `LICENSE-THIRD-PARTY`
   (md4c MIT, zlib, SQLite public domain, pdfium BSD-3/Apache-2.0, Harrier
-  model/llama.cpp MIT, bundled font OFL).
+  model/llama.cpp MIT, bundled fonts OFL).
 - PDFium is loaded at runtime, not linked (it carries its own FreeType).
 - ONNX Runtime (MIT) is loaded at runtime, not linked. MicroTeX (MIT) is built
   from vendored source with the XITS Math font (OFL 1.1). Formula models are
@@ -268,13 +268,25 @@ version/docs check + LICENSE-THIRD-PARTY presence.
 
 ## 11. Theme and visual discipline
 
-- One dark design-token palette in `src/theme.h`; approachable controls and
-  readable typography.
+- One set of design tokens in `src/theme.h` with a dark and a light value each;
+  approachable controls and readable typography. Paint with tokens, never with
+  colours of your own, and look at every new surface in both schemes. What keeps
+  a token (text formats, cached pictures) refreshes on `Theme::Notifier`.
+- **The scheme is only how the app looks.** Stored canvas colours
+  (`Theme::DefaultStroke/DefaultFill`, `Theme::shown`) and exports
+  (`Theme::ExportColors`) are the same in both.
 - Use `QPalette` + the custom `QProxyStyle` (`src/theme.cpp`) for widget
   styling and `Theme::tint/framePane/roundCorners` for pane surfaces.
+- **One icon set, one tool button.** Tool rows use `ToolBar::button/gap/layoutRow`
+  and the drawn icons of `src/toolbar.cpp`; painted widgets use
+  `ToolBar::paintIcon`. Never a character as an icon: its look depends on the
+  system's fonts.
 - **No Qt stylesheets** anywhere in `src/` and no `.qss` files.
-- Notes and Liquid share the reading-column measure/faces; code uses the
-  bundled JetBrains Mono; system Inter is the single UI/reading face.
+- **Three faces, one job each.** Inter (from the system) is the interface,
+  labels, canvas and Liquid reading text; bundled Noto Mono is note text;
+  bundled JetBrains Mono is code, in notes and Liquid. No other font is named
+  or bundled (typeset mathematics keeps XITS Math), and faces are named only
+  through `src/theme.h`. Notes and Liquid share the reading-column measure.
 - Performance-sensitive surfaces paint custom widgets with cached layouts and
   no per-paint Markdown/source parsing.
 

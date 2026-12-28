@@ -1238,6 +1238,19 @@ int main(int argc, char **argv)
                       && process.exitCode() == 0,
                   "web reader shows Incomplete publication for missing source asset");
         }
+        // 8. Reader prose is real text: same lines as painted, reading order,
+        // find/focus moves the camera, previews paint their own canvas.
+        if (!node.isEmpty()) {
+            const QString root = QStringLiteral(MYELIN_SOURCE_DIR);
+            QProcess process;
+            process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+            process.start(node, {root + QStringLiteral("/tests/canvas_reader_text_test.js"),
+                                 root + QStringLiteral("/resources/canvas_reader.js"),
+                                 root + QStringLiteral("/resources/canvas_reader.html")});
+            check(process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit
+                      && process.exitCode() == 0,
+                  "web reader exposes its prose as real selectable text");
+        }
     }
 
     std::printf("%s (%d failures)\n",

@@ -33,7 +33,7 @@ QFont numberFont(const QWidget *w)
 {
     QFont f = w->font();
     f.setPixelSize(10);
-    f.setFamilies({Theme::InterfaceMonoFamily});
+    f.setFamilies({Theme::InterfaceFamily});
     return f;
 }
 } // namespace

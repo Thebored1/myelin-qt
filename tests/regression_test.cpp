@@ -223,9 +223,9 @@ int main(int argc, char **argv)
         const QByteArray visualId = SourceBlockRules::makeVisualId(
             sha, 2, QRectF(5.0, 6.5, 200.0, 100.0), visualFp,
             SourceBlockRules::kVisualRecipeVersion);
-        check(SourceBlockRules::kVisualRecipeVersion == 7, "visual recipe version stays 7");
+        check(SourceBlockRules::kVisualRecipeVersion == 10, "visual recipe version stays 10");
         check(visualId.toHex()
-                  == QByteArrayLiteral("0109876d925f7fa66b55c7fb1722adb2060b7ca48ba98be60778cd3cc83c31dd"),
+                  == QByteArrayLiteral("5b59703f829a25071a69eb1c44168ed39555f147ed2f92f3707f7c787e8c12eb"),
               "visual block ID matches the persisted golden value");
     }
 
@@ -665,6 +665,19 @@ int main(int argc, char **argv)
                 check(homeSidebar && compactWorks && !homeSidebar->isVisible()
                           && compactWorks->isVisible(),
                       "narrow Home steps the sidebar aside for a compact Works menu");
+                // Wide enough to show, it is wide enough to read: a long
+                // status line used to squeeze it to a strip.
+                for (QLabel *label : window.findChild<QWidget *>(QStringLiteral("HomeStatsBar"))->findChildren<QLabel *>()) {
+                    label->setText(QStringLiteral("647 workspace files (627 img, 17 pdf, 3 doc), 20 works"));
+                }
+                bool readable = true;
+                for (const int width : {901, 936, 1000, 1200, 1500, 936}) {
+                    window.resize(width, 700);
+                    settle(20);
+                    readable = readable && homeSidebar->isVisible() && homeSidebar->width() >= 200
+                        && window.width() == width && workTable->width() >= 600;
+                }
+                check(readable, "the sidebar keeps a readable width at every window width");
                 window.resize(restore);
                 settle(30);
                 check(homeSidebar && compactWorks && homeSidebar->isVisible()

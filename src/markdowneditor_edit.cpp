@@ -641,7 +641,7 @@ void MarkdownEditor::paintEvent(QPaintEvent *event)
                 painter.setBrush(decor.task ? Theme::Violet : Qt::transparent);
                 painter.drawRoundedRect(box, 3, 3);
                 if (decor.task) {
-                    painter.setPen(QPen(Theme::Text, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                    painter.setPen(QPen(Theme::OnBrand, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
                     const QPointF p1(box.left() + box.width() * 0.22, box.top() + box.height() * 0.52);
                     const QPointF p2(box.left() + box.width() * 0.42, box.top() + box.height() * 0.72);
                     const QPointF p3(box.left() + box.width() * 0.78, box.top() + box.height() * 0.30);

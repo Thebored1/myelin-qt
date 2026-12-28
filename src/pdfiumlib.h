@@ -56,6 +56,12 @@ const Api *api();
 QString loadError();
 QMutex &mutex();
 
+// The page's text with exactly one entry per character index, so that entry i
+// belongs to box i. FPDFText_GetText leaves out characters without a code (a
+// tall bracket built from pieces), which shifts everything after them; here
+// they are U+FFFE, as in QtPdf's text. The caller holds mutex().
+QString pageText(FPDF_TEXTPAGE page);
+
 // `box` (page points, top-left origin) of `page`, rendered at `scale` pixels
 // per point by pdfium's own offset render. QtPdf's clipped render
 // (QPdfDocumentRenderOptions::setScaledClipRect) shows the wrong region of

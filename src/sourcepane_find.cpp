@@ -411,7 +411,7 @@ void SourcePane::showFindHit()
         }
         return;
     }
-    QColor color = Theme::Warning;
+    QColor color = Theme::Mark;
     color.setAlpha(150);
     if (m_imageShown || hit.ocr) {
         if (applyOcrHighlights(hit.page, hit.start, hit.length, color, true)) {

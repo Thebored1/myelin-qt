@@ -1,3 +1,4 @@
+#include <QRawFont>
 #include "markdowneditor.h"
 #include "theme.h"
 #include "windowchrome.h"
@@ -90,12 +91,19 @@ int main(int c,char**v){qputenv("QT_QPA_PLATFORM","offscreen");QApplication a(c,
    if(!same) fails++;
    printf("%s every block keeps its height while edited%s%s\n", same?"ok  ":"FAIL", same?"":": ", same?"":qPrintable(detail)); }
  { // The prose measure is a fixed pixel width shared with the liquid view,
-   // independent of the desktop font, and notes use the app's text face.
+   // independent of the desktop font. Notes are Noto Mono, with a bold of its
+   // own (Qt never thickens a fixed-width face), and code is JetBrains Mono.
    setup("intro"); e.resize(900,500); a.processEvents();
    bool measureOk=qAbs(e.readingColumnWidth()-Theme::ReadingColumnPx)<0.5
-       && !QFontInfo(e.font()).fixedPitch();
+       && QFontInfo(e.font()).family()==QLatin1String("Noto Mono");
+   QFont bold=e.font(); bold.setBold(true);
+   const bool facesOk=QRawFont::fromFont(bold).weight()>=QFont::Bold
+       && QRawFont::fromFont(bold).familyName()==QLatin1String("Noto Mono")
+       && QFontInfo(QFont(Theme::CodeFamily)).family()==QLatin1String("JetBrains Mono");
+   if(!facesOk) fails++;
+   printf("%s notes have a real bold and code its own face\n", facesOk?"ok  ":"FAIL");
    if(!measureOk) fails++;
-   printf("%s prose measure is %.0f px in a proportional face (%.1f)\n",
+   printf("%s prose measure is %.0f px in Noto Mono (%.1f)\n",
           measureOk?"ok  ":"FAIL", Theme::ReadingColumnPx, e.readingColumnWidth()); }
  { // Prose wraps inside the measure; on a narrow pane it wraps to the pane.
    setup("intro\n\n"+QString("word ").repeated(400)); e.resize(900,500); a.processEvents();

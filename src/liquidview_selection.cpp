@@ -232,9 +232,9 @@ QPair<int, int> LiquidView::findStep(const QString &query, int direction)
         viewport()->update();
         return {-1, 0};
     }
-    QColor all = Theme::Warning; // amber, as in browsers; the current one stronger
+    QColor all = Theme::Mark; // amber, as in browsers; the current one stronger
     all.setAlpha(60);
-    QColor current = Theme::Warning;
+    QColor current = Theme::Mark;
     current.setAlpha(150);
     QVector<Mark> marks = m_findMatches;
     for (Mark &mark : marks) mark.color = all;
@@ -274,7 +274,7 @@ QString LiquidView::selectedText() const
         const int index = m_indexById.value(span.blockId);
         const int from = toDisplay(index, span.blockStart);
         const int to = toDisplay(index, span.blockEnd);
-        parts.append(display(index).mid(from, to - from).remove(QChar(0x200B)).remove(QChar(0x00AD))
+        parts.append(shownText(index, from, to).remove(QChar(0x200B)).remove(QChar(0x00AD))
                          .replace(QChar(QChar::LineSeparator), QLatin1Char('\n')));
     }
     return parts.join(QStringLiteral("\n\n"));

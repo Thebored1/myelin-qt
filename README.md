@@ -356,7 +356,9 @@ contracts are documented in [`docs/canvas-contract.md`](docs/canvas-contract.md)
   proportions and colours do not drift between platforms.
 - The exported Canvas reader supports desktop and touch interaction: previous/next view controls,
   source-window taps/double-clicks opening a full-screen Source with pan/zoom/crop highlight and
-  exact camera return, support-link reveal framing, Process, and Construction inspection. On the
+  exact camera return, support-link reveal framing, Process, and Construction inspection. Its prose is
+  real text: readers can select and copy it, find it with the browser's own search (the camera moves
+  to the match) and hear it in reading order with a screen reader. On the
   desktop, a Canvas Source window opens the real Source surface (selection, search, marks, Liquid,
   history) at the same path, page and region rather than a separate image-only viewer.
 
@@ -505,7 +507,9 @@ coordinates as anchors) in semantic.sqlite next to search.sqlite, and are
 re-embedded only when a source's size, mtime or the model hash changes.
 
 Setup, model/runtime locations and the licence chain are in
-docs/semantic-search.md. **Settings → Paragraph model device** switches the
+docs/semantic-search.md. **Settings → Appearance** chooses dark, light or the
+system's scheme, at once; canvases and exports keep their stored colours.
+**Settings → Paragraph model device** switches the
 local model between GPU (fastest) and CPU (no CUDA required); it applies
 immediately. If the model or runtime is missing, Ctrl+K explains what is
 missing and falls back to the text index below.

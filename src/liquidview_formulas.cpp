@@ -41,13 +41,32 @@ void LiquidView::indexFormulaBlocks()
     m_formulaBlocksByPage.clear();
     m_blockFormulas.clear();
     m_formulaFlags.clear();
+    m_proseByPage.clear();
+    m_typesetBlocks.clear();
+    m_inlines.clear();
+    m_textHeights.clear();
+    clearTypeset();
     for (int i = 0; i < m_blocks.size(); ++i) {
         if (isFormulaBlock(m_blocks.at(i))) m_formulaBlocksByPage[m_blocks.at(i).page].append(i);
+        else if (SourceBlockRules::isTextRecipe(m_blocks.at(i).recipe)) m_proseByPage[m_blocks.at(i).page].append(i);
     }
-    for (auto it = m_formulaPages.cbegin(); it != m_formulaPages.cend(); ++it) updateFormulaPage(it.key());
+    // The caller lays everything out afterwards.
+    for (auto it = m_formulaPages.cbegin(); it != m_formulaPages.cend(); ++it) updateFormulaPage(it.key(), false);
 }
 
-void LiquidView::updateFormulaPage(int page)
+FormulaStatus::Status LiquidView::formulaStatus(const FormulaRecord &record) const
+{
+    const int c = FormulaCorrectionStore::match(m_formulaCorrections, record.page, record.box);
+    return FormulaStatus::of(record, c >= 0 ? &m_formulaCorrections.at(c) : nullptr);
+}
+
+QString LiquidView::formulaText(const FormulaRecord &record) const
+{
+    const int c = FormulaCorrectionStore::match(m_formulaCorrections, record.page, record.box);
+    return FormulaStatus::text(record, c >= 0 ? &m_formulaCorrections.at(c) : nullptr);
+}
+
+void LiquidView::updateFormulaPage(int page, bool reflow)
 {
     const QVector<FormulaRecord> records = m_formulaPages.value(page);
     for (const int index : m_formulaBlocksByPage.value(page)) {
@@ -57,11 +76,7 @@ void LiquidView::updateFormulaPage(int page)
         for (int r = 0; r < records.size(); ++r) {
             if (!box.contains(records.at(r).box.center())) continue;
             mine.append(r);
-            const int c = FormulaCorrectionStore::match(m_formulaCorrections, page, records.at(r).box);
-            if (FormulaStatus::of(records.at(r), c >= 0 ? &m_formulaCorrections.at(c) : nullptr)
-                == FormulaStatus::NeedsReview) {
-                ++flags;
-            }
+            if (formulaStatus(records.at(r)) == FormulaStatus::NeedsReview) ++flags;
         }
         if (mine.isEmpty()) m_blockFormulas.remove(index);
         else m_blockFormulas.insert(index, mine);
@@ -70,27 +85,37 @@ void LiquidView::updateFormulaPage(int page)
         m_cropChars.remove(index); // text layer changes with the readings
         if (m_cropBlock == index) clearCropSelection();
     }
+    updateTypesetPage(page, reflow);
 }
 
-void LiquidView::setFormulaPage(int page, const QVector<FormulaRecord> &records)
+void LiquidView::setFormulaPage(int page, const QVector<FormulaRecord> &records,
+                                const FormulaPlacement &placement)
 {
     m_formulaPages.insert(page, records);
-    updateFormulaPage(page);
+    m_placements.insert(page, placement);
+    updateFormulaPage(page, true);
     viewport()->update();
 }
 
 void LiquidView::setFormulaCorrections(const QVector<FormulaCorrection> &corrections)
 {
     m_formulaCorrections = corrections;
-    for (auto it = m_formulaPages.cbegin(); it != m_formulaPages.cend(); ++it) updateFormulaPage(it.key());
+    for (auto it = m_formulaPages.cbegin(); it != m_formulaPages.cend(); ++it) updateFormulaPage(it.key(), true);
     viewport()->update();
 }
 
 void LiquidView::clearFormulas()
 {
+    if (m_formulaPages.isEmpty() && m_formulaCorrections.isEmpty()) return;
     m_formulaPages.clear();
     m_formulaCorrections.clear();
+    m_placements.clear();
+    m_display.fill(QString());
+    m_toDisplay.clear();
+    m_toSource.clear();
     indexFormulaBlocks();
+    m_width = -1; // text without its formulas: lay out again
+    relayout();
     viewport()->update();
 }
 
@@ -139,6 +164,10 @@ bool LiquidView::formulaCropChars(int index, CropChars &out) const
     const auto formulas = m_blockFormulas.constFind(index);
     if (formulas == m_blockFormulas.cend()) return false;
     const SourceBlock &block = m_blocks.at(index);
+    if (const Typeset *set = typeset(index)) {
+        typesetChars(*set, block.box.topLeft(), out);
+        return !out.boxes.isEmpty();
+    }
     const QVector<FormulaRecord> &records = m_formulaPages[block.page];
     struct Item
     {
@@ -245,7 +274,7 @@ void LiquidView::paintFormulaBadge(QPainter *painter, int index, qreal top) cons
     if (!m_formulaFlags.contains(index)) return;
     const QRectF badge = formulaBadge(index, top);
     painter->setPen(QPen(Theme::Surface, 1.5));
-    painter->setBrush(Theme::Warning);
+    painter->setBrush(Theme::Mark);
     painter->drawEllipse(badge);
     painter->setPen(QPen(QColor(0x2a, 0x22, 0x10), 1.6, Qt::SolidLine, Qt::RoundCap));
     // An exclamation mark: needs a look.
@@ -264,6 +293,19 @@ int LiquidView::formulaAt(int index, const QPointF &viewPoint) const
     if (!area.contains(viewPoint)) return -1;
     const qreal scale = cropScale(index);
     const QPointF page = block.box.topLeft() + (viewPoint - area.topLeft()) / scale;
+    if (const Typeset *set = typeset(index)) {
+        int nearest = -1;
+        qreal distance = 1e9;
+        for (const Typeset::Item &item : set->items) {
+            const qreal d = item.rect.contains(viewPoint - area.topLeft())
+                ? -1 : QLineF(item.rect.center(), viewPoint - area.topLeft()).length();
+            if (item.record >= 0 && d < distance) {
+                distance = d;
+                nearest = item.record;
+            }
+        }
+        return nearest;
+    }
     const QVector<FormulaRecord> &records = m_formulaPages[block.page];
     int best = -1;
     qreal bestDistance = 1e9;
@@ -286,7 +328,9 @@ void LiquidView::addFormulaActions(QMenu *menu, const QPoint &viewPoint, QAction
     *review = *copyLatex = *reviewAll = nullptr;
     int block = -1, offset = 0;
     if (positionAt(viewPoint, &block, &offset) && block >= 0) {
-        const int r = formulaAt(block, viewPoint);
+        int r = -1;
+        if (isVisual(block)) r = formulaAt(block, viewPoint);
+        else if (const Inline *item = inlineAt(block, offset)) r = item->record;
         if (r >= 0) {
             const FormulaRecord &record = m_formulaPages[m_blocks.at(block).page].at(r);
             const int c = FormulaCorrectionStore::match(m_formulaCorrections, record.page, record.box);

@@ -200,6 +200,20 @@ COMMIT;
             exec(m_db, "ROLLBACK", nullptr);
             return false;
         }
+        version = 2;
+    }
+    if (version == 2) {
+        // 2 -> 3: ink nothing read, as "x y w h;..." in page units.
+        static const char *const kV3 = R"(
+BEGIN;
+ALTER TABLE pages ADD COLUMN strays TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 3;
+COMMIT;
+)";
+        if (!exec(m_db, kV3, error)) {
+            exec(m_db, "ROLLBACK", nullptr);
+            return false;
+        }
     }
     return true;
 }
@@ -274,7 +288,8 @@ QVector<FormulaRecord> FormulaStore::page(const QByteArray &docSha, int page,
 }
 
 bool FormulaStore::storePage(const QByteArray &docSha, int page, const QString &recipe,
-                             const QVector<FormulaRecord> &records, QString *error)
+                             const QVector<FormulaRecord> &records, const QVector<QRectF> &strays,
+                             QString *error)
 {
     if (!m_db) return false;
     if (!exec(m_db, "BEGIN IMMEDIATE", error)) return false;
@@ -322,12 +337,18 @@ bool FormulaStore::storePage(const QByteArray &docSha, int page, const QString &
         ok = false;
     }
     sqlite3_finalize(stmt);
-    if (ok && sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO pages VALUES (?1, ?2, ?3, ?4)", -1,
+    if (ok && sqlite3_prepare_v2(m_db, "INSERT OR REPLACE INTO pages VALUES (?1, ?2, ?3, ?4, ?5)", -1,
                                  &stmt, nullptr) == SQLITE_OK) {
         bindBlob(stmt, 1, docSha);
         sqlite3_bind_int(stmt, 2, page);
         bindText(stmt, 3, recipe);
         sqlite3_bind_int(stmt, 4, int(records.size()));
+        QStringList boxes;
+        for (const QRectF &b : strays) {
+            boxes << QStringLiteral("%1 %2 %3 %4").arg(b.x(), 0, 'f', 1).arg(b.y(), 0, 'f', 1)
+                         .arg(b.width(), 0, 'f', 1).arg(b.height(), 0, 'f', 1);
+        }
+        bindText(stmt, 5, boxes.join(QLatin1Char(';')));
         ok = sqlite3_step(stmt) == SQLITE_DONE;
         sqlite3_finalize(stmt);
     }
@@ -337,6 +358,30 @@ bool FormulaStore::storePage(const QByteArray &docSha, int page, const QString &
         return false;
     }
     return exec(m_db, "COMMIT", error);
+}
+
+QVector<QRectF> FormulaStore::strays(const QByteArray &docSha, int page, const QString &recipe) const
+{
+    QVector<QRectF> out;
+    if (!m_db) return out;
+    sqlite3_stmt *stmt = nullptr;
+    if (sqlite3_prepare_v2(m_db, "SELECT strays FROM pages WHERE doc_sha=?1 AND page=?2 AND recipe=?3",
+                           -1, &stmt, nullptr) == SQLITE_OK) {
+        bindBlob(stmt, 1, docSha);
+        sqlite3_bind_int(stmt, 2, page);
+        bindText(stmt, 3, recipe);
+        if (sqlite3_step(stmt) == SQLITE_ROW) {
+            const QString text = columnText(stmt, 0);
+            for (const QStringView box : QStringView(text).split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+                const QList<QStringView> v = box.split(QLatin1Char(' '));
+                if (v.size() != 4) continue;
+                out.append(QRectF(v.at(0).toDouble(), v.at(1).toDouble(), v.at(2).toDouble(),
+                                  v.at(3).toDouble()));
+            }
+        }
+    }
+    sqlite3_finalize(stmt);
+    return out;
 }
 
 bool FormulaStore::pruneRecipes(const QByteArray &docSha, const QString &keepRecipe)

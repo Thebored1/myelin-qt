@@ -281,15 +281,92 @@ int main(int argc, char **argv)
                 columns += {numbers, titles, pages};
             }
             const OcrPage toc = OcrLayout::refine(rawPage(5, columns));
-            int tables = 0;
+            int listings = 0;
             bool rows = false;
             for (const OcrParagraph &para : toc.paragraphs) {
-                if (para.kind != QLatin1String("table")) continue;
-                ++tables;
+                if (para.kind != QLatin1String("listing")) continue;
+                ++listings;
                 rows = rows || para.text.startsWith(QStringLiteral("19.1 The use of two parameters on a surface 342\n19.2"));
             }
-            check(tables == 2 && rows,
-                  "a contents page keeps its rows, one table per book page");
+            check(listings == 2 && rows,
+                  "a contents page is text, row by row, one listing per book page");
+            // Its page numbers stand further off than the book pages do.
+            const QVector<QRectF> regions = OcrLayout::contentsRegions(rawPage(5, columns));
+            check(regions.isEmpty(), "three rows are not enough to call a page contents");
+            QVector<QVector<RawLine>> full;
+            for (qreal x : {20.0, 320.0}) {
+                QVector<RawLine> titles, pages;
+                for (int r = 0; r < 8; ++r) {
+                    titles.append(words(QStringLiteral("Regular tessellations"), x + 25, 300 + r * 9));
+                    pages.append(words(QString::number(342 + r * 3), x + 240, 300 + r * 9));
+                }
+                full += {titles, pages};
+            }
+            const QVector<QRectF> both = OcrLayout::contentsRegions(rawPage(5, full));
+            check(both.size() == 2 && both.at(0).right() < 330 && both.at(1).left() > 280,
+                  "each book page of a contents scan is found, split at the fold");
+            const OcrPage split = OcrLayout::refine(rawPage(5, full));
+            bool crossed = false;
+            for (const OcrParagraph &para : split.paragraphs) crossed = crossed || para.box.width() > 300;
+            check(!crossed, "nothing joins across the fold of a contents scan");
+            // Two index columns side by side are text, not a table.
+            QVector<RawLine> left, second;
+            for (int r = 0; r < 6; ++r) {
+                left.append(words(QStringLiteral("Abscissa, 109"), 20, 300 + r * 9));
+                second.append(words(QStringLiteral("Areal coordinates, 218-221"), 150, 300 + r * 9));
+            }
+            const OcrPage index = OcrLayout::refine(rawPage(6, {left, second}));
+            check(index.paragraphs.size() == 2 && index.paragraphs.at(0).kind == QLatin1String("listing")
+                      && index.paragraphs.at(1).kind == QLatin1String("listing")
+                      && index.paragraphs.at(0).text.startsWith(QStringLiteral("Abscissa, 109\nAbscissa, 109")),
+                  "index columns stay separate and keep one entry a line");
+        }
+        // A page lying askew: its lines come out torn into paragraphs lying
+        // across each other, and the scan is shown instead.
+        {
+            QVector<QVector<RawLine>> torn, even;
+            for (int r = 0; r < 8; ++r) {
+                const QString line = QStringLiteral("find expressions for the radius of the circle");
+                torn.append({words(line, 20, 300 + r * 9), words(line, 20, 318 + r * 9)});
+                even.append({words(line, 20, 300 + r * 40)});
+            }
+            OcrPage askew = rawPage(3, torn);
+            check(OcrLayout::tangledPages(askew).size() == 1, "a page of torn lines is recognised");
+            check(OcrLayout::tangledPages(rawPage(3, even)).isEmpty(), "an ordinary page is not");
+            const OcrPage shown = OcrLayout::withScans(askew, OcrLayout::tangledPages(askew), {});
+            int scans = 0, covered = 0;
+            for (const OcrParagraph &para : shown.paragraphs) {
+                scans += para.kind == QLatin1String("scan") ? 1 : 0;
+                covered += para.kind == QLatin1String("covered") ? 1 : 0;
+            }
+            check(scans == 1 && covered == 7 && shown.text == askew.text && shown.words.size() == askew.words.size(),
+                  "it is shown as one scan, with its text kept for search");
+            for (OcrParagraph &para : askew.paragraphs) para.kind = QStringLiteral("listing");
+            check(OcrLayout::tangledPages(askew).isEmpty(), "an index stays text");
+        }
+        // Words the source never uses, read with little confidence, are shown
+        // as printed; sure ones, and anything in a short source, stay text.
+        {
+            QSet<QString> vocabulary{QStringLiteral("gather"), QStringLiteral("round")};
+            for (int i = 0; i < 400; ++i) {
+                vocabulary.insert(QStringLiteral("word") + QChar(u'a' + i % 26) + QChar(u'a' + i / 26));
+            }
+            OcrPage page = rawPage(4, {{words(QStringLiteral("dn ationns fel Aneel"), 20, 300)},
+                                       {words(QStringLiteral("dn ationns fel Aneel"), 20, 340)},
+                                       {words(QStringLiteral("gather round gather round"), 20, 380)},
+                                       {words(QStringLiteral("OP _ek/k = OQ"), 20, 420)}});
+            for (OcrWord &word : page.words) {
+                word.confidence = word.box.top() > 330 && word.box.top() < 370 ? 95 : 40;
+            }
+            const OcrPage shown = OcrLayout::withScans(page, {}, vocabulary);
+            QStringList kinds;
+            for (const OcrParagraph &para : shown.paragraphs) kinds << para.kind;
+            check(kinds.size() == 4 && kinds.at(0) == QLatin1String("scan") && kinds.at(1) == QLatin1String("paragraph")
+                      && kinds.at(2) == QLatin1String("paragraph") && kinds.at(3) == QLatin1String("formula"),
+                  "garbled words are shown as the scan, garbled mathematics as a formula");
+            const OcrPage untouched = OcrLayout::withScans(page, {}, {QStringLiteral("gather")});
+            check(untouched.paragraphs.at(0).kind == QLatin1String("paragraph"),
+                  "a source too short to know its words keeps its text");
         }
         // Mathematics: formula lines are cut out of their paragraph (shown
         // as the scan); prose, headings, citations and captions are not.
@@ -1224,6 +1301,22 @@ int main(int argc, char **argv)
         insert(book, 0, before, "");
         insert(book, 1, before, words);
         insert(other, 0, QStringLiteral("another engine"), words);
+        // 1 -> 2: a contents page is dropped, to be read again row by row;
+        // a page that only mentions contents stays.
+        const QByteArray toc(32, 'e');
+        {
+            QVector<RawLine> titles, pages;
+            for (int r = 0; r < 8; ++r) {
+                titles.append(::words(r == 0 ? QStringLiteral("Contents") : QStringLiteral("Regular tessellations"),
+                                     45, 300 + r * 9));
+                pages.append(::words(QString::number(342 + r * 3), 260, 300 + r * 9));
+            }
+            const OcrPage contents = rawPage(0, {titles, pages});
+            insert(toc, 0, before, QJsonDocument(contents.toJson()).toJson(QJsonDocument::Compact));
+            const OcrPage prose = rawPage(1, {{::words(QStringLiteral(
+                "The contents of this chapter are used again in the second part of the book"), 20, 300)}});
+            insert(toc, 1, before, QJsonDocument(prose.toJson()).toJson(QJsonDocument::Compact));
+        }
         sqlite3_close(db);
         OcrCache &cache = OcrCache::instance();
         const QString restore = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
@@ -1233,6 +1326,8 @@ int main(int argc, char **argv)
         check(!cache.checked(noText, 0, recipe), "migration re-reads an image without text");
         check(cache.checkedPages(book, recipe) == 2, "migration keeps every page of a document");
         check(!cache.checked(other, 0, recipe), "migration leaves other engines' pages stale");
+        check(!cache.checked(toc, 0, recipe), "migration re-reads a contents page");
+        check(cache.checked(toc, 1, recipe), "migration keeps a page that only mentions contents");
         cache.setDatabasePath(restore);
     }
 

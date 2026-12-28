@@ -12,6 +12,8 @@
 #include <QPainterPath>
 #include <QPalette>
 #include <QProxyStyle>
+#include <QSettings>
+#include <QStyleHints>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QStyleFactory>
@@ -25,9 +27,149 @@
 
 namespace Theme {
 
-QString monoStack()
+QColor Canvas(0x12, 0x12, 0x12);
+QColor Surface(0x1a, 0x1a, 0x1a);
+QColor Raised(0x14, 0x14, 0x14);
+QColor Hover(0x1f, 0x1f, 0x1f);
+QColor Selected(0x24, 0x24, 0x24);
+QColor Border(0x21, 0x21, 0x21);
+QColor BorderHi(0x33, 0x33, 0x33);
+QColor ChromeBg(0x12, 0x12, 0x12);
+QColor SidebarBg(0x12, 0x12, 0x12);
+QColor SourceBg(0x1a, 0x1a, 0x1a);
+QColor EditorBg(0x1a, 0x1a, 0x1a);
+QColor Text(0xf5, 0xf5, 0xf5);
+QColor TextDim(0xa3, 0xa3, 0xa3);
+QColor TextMuted(0x73, 0x73, 0x73);
+QColor Sand(0xad, 0xad, 0xa3);
+QColor Ink(0x12, 0x12, 0x12);
+QColor ChromeText(0xf5, 0xf5, 0xf5);
+QColor ChromeTextDim(0xa3, 0xa3, 0xa3);
+QColor ChromeHover(0x1f, 0x1f, 0x1f);
+QColor Brand(0x51, 0x64, 0x8a);
+QColor BrandHi(0x5e, 0x73, 0x9c);
+QColor BrandDeep(0x46, 0x57, 0x7a);
+QColor OnBrand(0xf6, 0xf6, 0xf6);
+QColor OnBrandDim(0xb4, 0xc2, 0xdd);
+QColor Violet(0x51, 0x64, 0x8a);
+QColor VioletBg(0x2a, 0x32, 0x44);
+QColor VioletHi(0x34, 0x40, 0x5a);
+QColor AccentInk(0xb4, 0xc2, 0xdc);
+QColor Success(0x7f, 0xb6, 0x8e);
+QColor Warning(0xd9, 0xb5, 0x62);
+QColor Mark(0xd9, 0xb5, 0x62);
+QColor Danger(0xe0, 0x73, 0x6a);
+QColor Code(0xc9, 0xc7, 0xba);
+QColor Link(0x93, 0xa9, 0xd2);
+QColor HeaderShade(0, 0, 0, 40);
+
+namespace {
+
+struct Token { QColor *color; QRgb dark; QRgb light; };
+const Token kTokens[] = {
+    {&Canvas, 0x121212, 0xececef},
+    {&Surface, 0x1a1a1a, 0xfcfcfd},
+    {&Raised, 0x141414, 0xf2f2f5},
+    {&Hover, 0x1f1f1f, 0xe2e3e8},
+    {&Selected, 0x242424, 0xd6d9e2},
+    {&Border, 0x212121, 0xdfe0e5},
+    {&BorderHi, 0x333333, 0xc2c4cd},
+    {&ChromeBg, 0x121212, 0xececef},
+    {&SidebarBg, 0x121212, 0xececef},
+    {&SourceBg, 0x1a1a1a, 0xfcfcfd},
+    {&EditorBg, 0x1a1a1a, 0xfcfcfd},
+    {&Text, 0xf5f5f5, 0x1b1c1f},
+    {&TextDim, 0xa3a3a3, 0x53555d},
+    {&TextMuted, 0x737373, 0x6f727b},
+    {&Sand, 0xadada3, 0x6b6a62},
+    {&Ink, 0x121212, 0xfefefe},
+    {&ChromeText, 0xf5f5f5, 0x1b1c1f},
+    {&ChromeTextDim, 0xa3a3a3, 0x53555d},
+    {&ChromeHover, 0x1f1f1f, 0xe2e3e8},
+    {&Brand, 0x51648a, 0x4b6296},
+    {&BrandHi, 0x5e739c, 0x5a72a8},
+    {&BrandDeep, 0x46577a, 0x3e5384},
+    {&OnBrand, 0xf6f6f6, 0xffffff},
+    {&OnBrandDim, 0xb4c2dd, 0xd5def0},
+    {&Violet, 0x51648a, 0x4b6296},
+    {&VioletBg, 0x2a3244, 0xdde4f2},
+    {&VioletHi, 0x34405a, 0xcdd8ec},
+    {&AccentInk, 0xb4c2dc, 0x34497a},
+    {&Success, 0x7fb68e, 0x2f7d4a},
+    {&Warning, 0xd9b562, 0x8f640a},
+    {&Mark, 0xd9b562, 0xf0b83c},
+    {&Danger, 0xe0736a, 0xc0392f},
+    {&Code, 0xc9c7ba, 0x5a5747},
+    {&Link, 0x93a9d2, 0x3559a8},
+};
+
+Scheme g_scheme = Scheme::Dark;
+
+void loadTokens(Scheme scheme)
 {
-    return MonoFamily; // small interface chrome, not code
+    g_scheme = scheme;
+    for (const Token &token : kTokens) {
+        *token.color = QColor::fromRgb(scheme == Scheme::Dark ? token.dark : token.light);
+    }
+    HeaderShade = QColor(0, 0, 0, scheme == Scheme::Dark ? 40 : 9);
+}
+
+// The colour that has the role `color` had in the other scheme; any colour
+// that is not a token stays. Tokens equal in one scheme must be equal in the
+// other, or a change there and back would not end where it began; Ink and Mark
+// share a dark value with others and are never put in a palette.
+QColor translated(const QColor &color, Scheme from)
+{
+    const QRgb rgb = color.rgb() & 0xffffff;
+    for (const Token &token : kTokens) {
+        if ((from == Scheme::Dark ? token.dark : token.light) != rgb) continue;
+        QColor out = QColor::fromRgb(from == Scheme::Dark ? token.light : token.dark);
+        out.setAlpha(color.alpha());
+        return out;
+    }
+    return color;
+}
+
+} // namespace
+
+QColor chip(int alpha)
+{
+    QColor color = g_scheme == Scheme::Dark ? QColor(20, 20, 20) : QColor(255, 255, 255);
+    color.setAlpha(alpha);
+    return color;
+}
+
+QColor shown(const QColor &stored)
+{
+    if (g_scheme == Scheme::Dark) return stored;
+    for (const auto &[canonical, token] : {std::pair(DefaultStroke, AccentInk), std::pair(DefaultFill, VioletBg)}) {
+        if (stored.rgb() != canonical.rgb()) continue;
+        QColor color = token;
+        color.setAlpha(stored.alpha());
+        return color;
+    }
+    return stored;
+}
+
+Scheme scheme()
+{
+    return g_scheme;
+}
+
+ExportColors::ExportColors() : m_before(g_scheme)
+{
+    if (m_before != Scheme::Dark) loadTokens(Scheme::Dark);
+}
+
+ExportColors::~ExportColors()
+{
+    if (m_before != Scheme::Dark) loadTokens(m_before);
+}
+
+Notifier *Notifier::instance()
+{
+    static Notifier *notifier = new Notifier; // lives as long as the process
+    return notifier;
 }
 
 void framePane(QWidget *)
@@ -46,6 +188,11 @@ public:
         setAttribute(Qt::WA_NoSystemBackground);
         setAttribute(Qt::WA_TranslucentBackground);
         resize(radius, radius);
+    }
+    void translate(Scheme from)
+    {
+        m_outside = translated(m_outside, from);
+        update();
     }
     void place()
     {
@@ -108,7 +255,7 @@ void roundCorners(QWidget *panel, const QColor &outside, int radius)
 
 QStringList noteFamilies()
 {
-    return {NoteFamily};
+    return {NoteFamily, InterfaceFamily};
 }
 
 void tint(QWidget *pane, const QColor &surface)
@@ -126,7 +273,7 @@ enum Role : int {
     Ghost, Primary, Accent, SourceTab, SourceTabActive, // buttons
     Title,                                              // line edit
     TopBar, PaneHeader, Pane, CanvasRole,               // containers
-    TabChip, TabChipIdle, Section, Card, StatusMono, Pill, AppMark, AppName // labels
+    TabChip, TabChipIdle, Section, Card, StatusText, Pill, AppMark, AppName // labels
 };
 
 const char *kRole = "_themeRole";
@@ -142,7 +289,7 @@ Role roleFor(const QString &name)
         {QStringLiteral("Pane"), Pane}, {QStringLiteral("Canvas"), CanvasRole},
         {QStringLiteral("TabChip"), TabChip}, {QStringLiteral("TabChipIdle"), TabChipIdle},
         {QStringLiteral("Section"), Section}, {QStringLiteral("Card"), Card},
-        {QStringLiteral("StatusMono"), StatusMono}, {QStringLiteral("Mono"), StatusMono},
+        {QStringLiteral("StatusText"), StatusText},
         {QStringLiteral("Pill"), Pill}, {QStringLiteral("AppMark"), AppMark},
         {QStringLiteral("AppName"), AppName},
     };
@@ -170,7 +317,7 @@ public:
         switch (roleOf(w)) {
         case PaneHeader:
             // A shade under its pane; no rule: tone differences separate areas.
-            p.fillRect(w->rect(), QColor(0, 0, 0, 40));
+            p.fillRect(w->rect(), HeaderShade);
             break;
         case TopBar:
             break;
@@ -217,7 +364,7 @@ public:
             QColor text = chrome ? ChromeText : Text;
             if (role == Ghost) text = chrome ? ChromeTextDim : TextDim;
             if (role == SourceTab) text = TextMuted;
-            if (role == Primary) { text = Text; }
+            if (role == Primary) text = OnBrand;
             if (role == Accent) text = AccentInk;
             pal.setColor(QPalette::ButtonText, text);
             pal.setColor(QPalette::Disabled, QPalette::ButtonText, TextMuted);
@@ -242,18 +389,18 @@ public:
             QFont font = label->font();
             QColor text = chrome ? ChromeText : Text;
             switch (role) {
-            case TabChip: font.setFamily(monoStack()); label->setContentsMargins(4, 3, 4, 3); break;
-            case TabChipIdle: text = TextMuted; font.setFamily(monoStack());
+            case TabChip: label->setContentsMargins(4, 3, 4, 3); break;
+            case TabChipIdle: text = TextMuted;
                               label->setContentsMargins(6, 3, 6, 3); break;
-            case Section: text = TextMuted; font.setFamily(monoStack()); font.setPixelSize(11);
-                          font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6); break; // mono caps label
+            case Section: text = TextMuted; font.setPixelSize(11);
+                          font.setLetterSpacing(QFont::AbsoluteSpacing, 0.6); break; // small caps label
             case Card: text = TextDim; label->setContentsMargins(6, 4, 6, 4); break;
-            case StatusMono: text = TextDim; font.setFamily(monoStack()); font.setPixelSize(11); break;
-            case Pill: text = AccentInk; font.setFamily(monoStack()); font.setPixelSize(10);
+            case StatusText: text = TextDim; font.setPixelSize(11); break;
+            case Pill: text = AccentInk; font.setPixelSize(10);
                        label->setContentsMargins(5, 1, 5, 1);
                        label->installEventFilter(decorator()); break;
             case AppMark: text = Brand; break;
-            case AppName: font.setFamily(monoStack()); break;
+            case AppName: break;
             default:
                 if (!chrome) return; // plain label: inherit app palette/font
                 break;
@@ -473,7 +620,7 @@ private:
             fill = down ? BrandDeep : (enabled && hover) ? BrandHi : Brand;
             break;
         case Accent:
-            fill = (enabled && hover) ? QColor(0x34, 0x40, 0x5a) : VioletBg;
+            fill = (enabled && hover) ? VioletHi : VioletBg;
             radius = RadiusControl;
             break;
         default:
@@ -494,24 +641,10 @@ private:
 
 } // namespace
 
-void apply(QApplication &app)
+namespace {
+
+QPalette appPalette()
 {
-    app.setStyle(new Style); // the app takes ownership
-
-    // The code face is bundled so literal values look the same everywhere.
-    // Inter is the one interface/reading face; it is expected from the system.
-    static const bool loaded = [] {
-        for (const char *file : {"NotoMono-Regular", "JetBrainsMono-Regular", "JetBrainsMono-Italic",
-                                 "JetBrainsMono-Bold"}) {
-            QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(QLatin1String(file)));
-        }
-        return true;
-    }();
-    Q_UNUSED(loaded);
-    QFont interfaceFont(InterfaceFamily);
-    interfaceFont.setPointSizeF(InterfacePointSize);
-    app.setFont(interfaceFont);
-
     QPalette p;
     p.setColor(QPalette::Window, Surface);
     p.setColor(QPalette::WindowText, Text);
@@ -523,7 +656,7 @@ void apply(QApplication &app)
     p.setColor(QPalette::ButtonText, Text);
     p.setColor(QPalette::BrightText, Text);
     p.setColor(QPalette::Highlight, Violet);
-    p.setColor(QPalette::HighlightedText, Text); // near white on slate blue
+    p.setColor(QPalette::HighlightedText, OnBrand);
     p.setColor(QPalette::Link, Link);
     p.setColor(QPalette::ToolTipBase, Raised);
     p.setColor(QPalette::ToolTipText, Text);
@@ -535,7 +668,90 @@ void apply(QApplication &app)
     for (auto role : {QPalette::Text, QPalette::WindowText, QPalette::ButtonText}) {
         p.setColor(QPalette::Disabled, role, TextMuted);
     }
-    app.setPalette(p);
+    return p;
+}
+
+Scheme wantedScheme()
+{
+    const QString wanted = preference();
+    if (wanted == QLatin1String("light")) return Scheme::Light;
+    if (wanted == QLatin1String("system")) {
+        return QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light ? Scheme::Light
+                                                                                     : Scheme::Dark;
+    }
+    return Scheme::Dark;
+}
+
+} // namespace
+
+QString preference()
+{
+    return QSettings().value(QStringLiteral("ui/theme"), QStringLiteral("dark")).toString();
+}
+
+void setPreference(const QString &value)
+{
+    QSettings().setValue(QStringLiteral("ui/theme"), value);
+    setScheme(wantedScheme());
+}
+
+void setScheme(Scheme scheme)
+{
+    if (scheme == g_scheme) return;
+    const Scheme before = g_scheme;
+    loadTokens(scheme);
+    QApplication::setPalette(appPalette());
+    // Widgets with colours of their own (pane tones, dim labels, buttons):
+    // each token becomes the same token of the new scheme.
+    const QWidgetList widgets = QApplication::allWidgets();
+    for (QWidget *w : widgets) {
+        if (auto *cap = dynamic_cast<CornerCap *>(w)) cap->translate(before);
+        if (w->testAttribute(Qt::WA_SetPalette)) {
+            QPalette palette = w->palette();
+            bool changed = false;
+            for (int g = 0; g < QPalette::NColorGroups; ++g) {
+                for (int c = 0; c < QPalette::NColorRoles; ++c) {
+                    const auto group = QPalette::ColorGroup(g);
+                    const auto role = QPalette::ColorRole(c);
+                    if (!palette.isBrushSet(group, role)) continue;
+                    const QColor old = palette.color(group, role);
+                    const QColor now = translated(old, before);
+                    if (now == old) continue;
+                    palette.setColor(group, role, now);
+                    changed = true;
+                }
+            }
+            if (changed) w->setPalette(palette);
+        }
+        w->update();
+    }
+    emit Notifier::instance()->changed();
+}
+
+void apply(QApplication &app)
+{
+    app.setStyle(new Style); // the app takes ownership
+
+    // Note text and code are bundled so they look the same everywhere. Inter,
+    // the interface face, is expected from the system.
+    static const bool loaded = [] {
+        for (const char *file : {"NotoMono-Regular", "NotoMono-Bold", "JetBrainsMono-Regular", "JetBrainsMono-Italic",
+                                 "JetBrainsMono-Bold"}) {
+            QFontDatabase::addApplicationFont(QStringLiteral(":/fonts/%1.ttf").arg(QLatin1String(file)));
+        }
+        return true;
+    }();
+    Q_UNUSED(loaded);
+    QFont interfaceFont(InterfaceFamily);
+    interfaceFont.setPointSizeF(InterfacePointSize);
+    app.setFont(interfaceFont);
+
+    loadTokens(wantedScheme());
+    app.setPalette(appPalette());
+    // "Match system" follows the desktop while the app runs.
+    QObject::connect(QGuiApplication::styleHints(), &QStyleHints::colorSchemeChanged, Notifier::instance(), [] {
+        setScheme(wantedScheme());
+    });
 }
 
 } // namespace Theme

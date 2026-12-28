@@ -1,4 +1,5 @@
 #include "markdownrenderer.h"
+#include "theme.h"
 
 #include <md4c-html.h>
 #include <md4c.h>
@@ -61,8 +62,8 @@ QString MarkdownRenderer::toQtHtml(const QString &markdown)
     }
     if (html.contains(QLatin1String("<code>"))) {
         // Inline code in the bundled code face, a little smaller than the body.
-        html.replace(QLatin1String("<code>"),
-                     QLatin1String("<code style=\"font-family:'JetBrains Mono';font-size:small\">"));
+        static const QString code = QStringLiteral("<code style=\"font-family:'%1';font-size:small\">").arg(Theme::CodeFamily);
+        html.replace(QLatin1String("<code>"), code);
     }
     if (html.contains(QLatin1String("<img"))) {
         static const QRegularExpression image(QStringLiteral("<img[^>]*\\balt=\"([^\"]*)\"[^>]*>"));

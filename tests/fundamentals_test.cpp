@@ -22,6 +22,7 @@
 #include <QTemporaryDir>
 
 #include <cstdio>
+#include <algorithm>
 
 static int failures = 0;
 
@@ -92,6 +93,7 @@ int main(int argc, char **argv)
 
     // ---- Static source audits ----
     bool hasStylesheet = false;
+    bool hasOtherFont = false;
     bool hasQss = false;
     bool hasThreadTerminate = false;
     bool hasClipRender = false;
@@ -108,6 +110,10 @@ int main(int argc, char **argv)
         const QString text = QString::fromUtf8(readFile(path));
         if (info.suffix() == QLatin1String("cpp")) sourceCpp.append(info.fileName());
         if (text.contains(QStringLiteral("setStyleSheet"))) hasStylesheet = true;
+        // Faces are named in theme.{h,cpp} only; everything else asks the theme.
+        for (const char *font : {"addApplicationFont", "FixedFont", "JetBrains", "Noto Mono", "monospace\"", "Monospace"}) {
+            if (info.baseName() != QLatin1String("theme") && text.contains(QLatin1String(font))) hasOtherFont = true;
+        }
         if (text.contains(QStringLiteral("setScaledClipRect("))) hasClipRender = true;
         if (info.fileName().startsWith(QLatin1String("mainwindow"))
             && text.contains(QStringLiteral("OcrCache::instance().stats("))) {
@@ -124,6 +130,18 @@ int main(int argc, char **argv)
         }
     }
     check(!hasStylesheet, "no Qt stylesheets in src/ (use palette/QProxyStyle)");
+    for (const char *page : {"/resources/canvas_reader.html", "/resources/canvas_reader.js"}) {
+        if (readFile(root + QLatin1String(page)).contains("monospace")) hasOtherFont = true;
+    }
+    const QStringList fontFiles = QDir(root + QStringLiteral("/resources/fonts")).entryList({QStringLiteral("*.ttf"), QStringLiteral("*.otf")}, QDir::Files);
+    const bool onlyNoteAndCode = std::all_of(fontFiles.begin(), fontFiles.end(), [](const QString &name) {
+        return name.startsWith(QLatin1String("NotoMono-")) || name.startsWith(QLatin1String("JetBrainsMono-"));
+    });
+    const QString themeHeader = QString::fromUtf8(readFile(root + QStringLiteral("/src/theme.h")));
+    check(!hasOtherFont && onlyNoteAndCode && fontFiles.size() == 5
+              && themeHeader.contains(QStringLiteral("NoteFamily = QStringLiteral(\"Noto Mono\")"))
+              && themeHeader.contains(QStringLiteral("CodeFamily = QStringLiteral(\"JetBrains Mono\")")),
+          "faces: Inter interface, Noto Mono notes, JetBrains Mono code; named only in the theme");
     check(!hasQss, "no .qss stylesheet files in src/");
     check(!hasClipRender,
           "page regions render through Pdfium::renderRegion, never QtPdf's clipped render");

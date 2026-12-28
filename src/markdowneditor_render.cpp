@@ -206,7 +206,7 @@ void MarkdownEditor::formatRawLine(QTextCursor &cursor, const QString &line)
     styleDelimited(QRegularExpression(QStringLiteral("`([^`\\n]+)`")), 1, codeFormat);
 
     QTextCharFormat linkFormat;
-    linkFormat.setForeground(palette().color(QPalette::Link));
+    linkFormat.setForeground(Theme::Link);
     linkFormat.setFontUnderline(true);
     styleDelimited(QRegularExpression(QStringLiteral("\\[((?:\\\\.|[^\\]\\\\])*)\\]\\([^)]*\\)")),
                    1, linkFormat);

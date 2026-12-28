@@ -1,21 +1,25 @@
 #pragma once
 
+#include "formulaplace.h"
 #include "formulastore.h"
 #include "sourceblock.h"
 
 #include <QAbstractScrollArea>
 #include <QByteArray>
+#include <QCache>
 #include <QColor>
 #include <QHash>
 #include <QImage>
 #include <QPointer>
+#include <QSet>
+#include <QTextLayout>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 
 class QPdfDocument;
 class QPdfPageRenderer;
-class QTextLayout;
 class QTimer;
 
 // Reflowed reading column over a source's content-addressed blocks.
@@ -130,16 +134,22 @@ public:
     bool hasCropSelection() const { return m_cropBlock >= 0 && m_cropAnchor != m_cropFocus; }
 
     // Formula readings of scanned formulas (derived, per page) and the
-    // user's corrections. A formula crop's text becomes the OCR words around
+    // user's corrections. Trusted formulas are set as type, in crops and
+    // inside sentences (liquidview_typeset.cpp); doubtful ones stay pieces of
+    // the scan. A formula crop's text becomes the OCR words around
     // its formulas plus each formula's LaTeX ($...$), so copy gives LaTeX;
     // formulas that need review carry a small badge that opens the review.
-    void setFormulaPage(int page, const QVector<FormulaRecord> &records);
+    void setFormulaPage(int page, const QVector<FormulaRecord> &records,
+                        const FormulaPlacement &placement = {});
     void setFormulaCorrections(const QVector<FormulaCorrection> &corrections);
     void clearFormulas();
     bool hasFormulas() const { return !m_formulaPages.isEmpty(); }
     int formulaFlagCount() const;            // formulas needing review
     // Pages in view first, then the pages just around it.
     QVector<int> visiblePages() const;
+    // Test hooks: is the crop set as type; formulas set in a text block.
+    bool isTypeset(int index) const { return typeset(index) != nullptr; }
+    int inlineFormulaCount(int index) const { return int(m_inlines.value(index).size()); }
     // Test hook: crop text (as copied) of block `index`.
     QString cropText(int index) const;
 
@@ -178,6 +188,7 @@ private:
     qreal visualWidth(int index) const;
     QRectF visualArea(int index, qreal top) const;
     QTextLayout *layout(int index) const;
+    QList<QTextLayout::FormatRange> listingFormats(int index, const QFont &font) const;
     void measure(int index);
     void rebuildTops();
     void relayout();
@@ -285,7 +296,7 @@ private:
     QTimer *m_pagesTimer = nullptr;
     QVector<int> m_lastPages;
     void indexFormulaBlocks();
-    void updateFormulaPage(int page);
+    void updateFormulaPage(int page, bool reflow);
     bool formulaCropChars(int index, CropChars &out) const;
     QRectF formulaBadge(int index, qreal top) const;
     // Formula record (index on the block's page) under a viewport point, -1.
@@ -293,6 +304,75 @@ private:
     void schedulePagesUpdate();
     void emitVisiblePages();
     void paintFormulaBadge(QPainter *painter, int index, qreal top) const;
+    FormulaStatus::Status formulaStatus(const FormulaRecord &record) const;
+    QString formulaText(const FormulaRecord &record) const;
+
+    // Formulas set as type (liquidview_typeset.cpp).
+    struct MathSize
+    {
+        QSizeF size;          // empty: cannot be drawn
+        qreal baseline = 0;
+    };
+    struct Typeset
+    {
+        struct Item
+        {
+            int record = -1;  // formula on the block's page; -1 = a word
+            QString text;     // LaTeX or the word
+            bool display = false;
+            QRectF source;    // page units
+            QRectF rect;      // pixels from the block's top left
+        };
+        QVector<Item> items;  // reading order; empty = stays a crop
+        QSizeF size;
+        qreal pixels = 0;
+    };
+    struct Inline
+    {
+        int start = 0;        // block text it stands for
+        int end = 0;
+        int record = -1;
+        QRectF box;
+        QString latex;
+        bool doubtful = false; // drawn as the scan
+        int shown = 0;        // its place in the shown text
+        qreal pixels = 0;
+        QSizeF size;
+        qreal baseline = 0;
+    };
+    QHash<int, FormulaPlacement> m_placements;              // page -> where readings belong
+    QHash<int, QVector<int>> m_proseByPage;                 // page -> OCR text blocks
+    QSet<int> m_typesetBlocks;                              // crops that may be set as type
+    mutable QHash<int, Typeset> m_typesets;                 // at the current width and zoom
+    mutable QHash<int, QVector<Inline>> m_inlines;          // text block -> formulas, in order
+    mutable QHash<int, qreal> m_textHeights;                // text block with formulas -> height
+    mutable QHash<QString, MathSize> m_mathSizes;
+    mutable QCache<QString, QImage> m_mathImages;
+    QHash<QPair<int, int>, QImage> m_inlineCrops;           // {page, record} -> scan piece
+    quint64 m_inlineCropGeneration = 0;
+    qreal readingPixels(const QString &kind) const;
+    MathSize mathSize(const QString &latex, qreal pixels, bool display) const;
+    void keepMath(const QString &key, QImage image) const;
+    void drawMath(QPainter *painter, const QPointF &at, const QString &latex, qreal pixels,
+                  bool display) const;
+    // The formulas and words only this crop shows: what its cut edge shares
+    // with a sentence next to it is that sentence's.
+    QVector<int> cropFormulas(int index) const;
+    QVector<FormulaPlacement::Word> cropWords(int index) const;
+    bool shownAsText(int page, int start, int end) const;
+    bool canTypeset(int index) const;
+    const Typeset *typeset(int index) const;                // null: shown as the crop
+    void drawTypeset(QPainter *painter, const Typeset &set, const QPointF &origin) const;
+    void typesetChars(const Typeset &set, const QPointF &origin, CropChars &out) const;
+    QVector<Inline> inlinesFor(int index) const;
+    const Inline *inlineAt(int index, int offset) const;
+    QList<QTextLayout::FormatRange> inlineFormats(int index, const QFont &font) const;
+    void drawInlines(QPainter *painter, int index, QTextLayout *layout, const QPointF &at);
+    QString shownText(int index, int from, int to) const;
+    void updateTypesetPage(int page, bool reflow);
+    void clearTypeset();
+    void renderRegion(int page, const QRectF &box, qreal scale,
+                      const std::function<void(const QImage &)> &done);
     void addFormulaActions(class QMenu *menu, const QPoint &viewPoint, QAction **review,
                            QAction **copyLatex, QAction **reviewAll, int *page, QRectF *box,
                            QString *latex);

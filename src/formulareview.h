@@ -2,16 +2,19 @@
 
 #include "formulastore.h"
 
-#include <QDialog>
 #include <QHash>
+#include <QImage>
 #include <QObject>
 #include <QRectF>
 #include <QVector>
+#include <QWidget>
 
 class HistoryStore;
 class QComboBox;
 class QLabel;
 class QListWidget;
+class QSplitter;
+class ScanCard;
 class QPlainTextEdit;
 class QPushButton;
 class QTimer;
@@ -62,18 +65,25 @@ private:
 
 // Review of a source's formula readings: the scan, the rendered reading of
 // each recogniser, and a LaTeX editor with live preview. Saving stores a
-// correction (user data); "Looks right" confirms the machine reading.
-class FormulaReviewDialog : public QDialog
+// correction (user data); an unchanged one confirms the machine reading. Shown
+// in the source pane, in place of the reading view it was opened from.
+class FormulaReviewPanel : public QWidget
 {
     Q_OBJECT
 public:
-    FormulaReviewDialog(FormulaCorrections *corrections, const QString &sourcePath,
+    FormulaReviewPanel(FormulaCorrections *corrections, const QString &sourcePath,
                         const QHash<int, QVector<FormulaRecord>> &records, QWidget *parent = nullptr);
 
     // Shows the formula at page/box (or the first one needing review).
     void focusFormula(int page, const QRectF &box);
-    // New readings arrived while the dialog is open.
+    // New readings arrived while the review is open.
     void updatePage(int page, const QVector<FormulaRecord> &records);
+
+signals:
+    void closed(); // back to reading
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
 
 private:
     struct Entry
@@ -89,7 +99,7 @@ private:
     void revertCurrent();
     void nextNeedingReview();
     void updateButtons();
-    QPixmap renderLatex(const QString &latex, QString *error) const;
+    QImage renderLatex(const QString &latex, QString *error) const;
 
     FormulaCorrections *m_corrections = nullptr;
     QString m_path;
@@ -99,12 +109,14 @@ private:
     QComboBox *m_filter = nullptr;
     QLabel *m_counts = nullptr;
     QListWidget *m_list = nullptr;
-    QLabel *m_scan = nullptr;
+    QSplitter *m_split = nullptr;
+    ScanCard *m_scan = nullptr;
     QLabel *m_status = nullptr;
-    QLabel *m_preview = nullptr;
+    ScanCard *m_preview = nullptr;
     QLabel *m_previewError = nullptr;
-    QLabel *m_candidateA = nullptr;
-    QLabel *m_candidateB = nullptr;
+    ScanCard *m_candidateA = nullptr;
+    ScanCard *m_candidateB = nullptr;
+    QWidget *m_boxB = nullptr;
     QPushButton *m_useA = nullptr;
     QPushButton *m_useB = nullptr;
     QPlainTextEdit *m_editor = nullptr;

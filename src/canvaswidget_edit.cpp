@@ -183,7 +183,7 @@ void CanvasWidget::addShapeObject(const QString &shape)
     object.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     object.kind = kindName;
     object.shape = shape;
-    object.stroke = Theme::AccentInk.name();
+    object.stroke = Theme::DefaultStroke.name();
     object.strokeWidth = 2.0;
     if (shape == QLatin1String("frame")) {
         object.fill.clear();
@@ -191,7 +191,7 @@ void CanvasWidget::addShapeObject(const QString &shape)
                || shape == QLatin1String("connector")) {
         object.fill.clear();
     } else {
-        object.fill = Theme::VioletBg.name();
+        object.fill = Theme::DefaultFill.name();
     }
     if (shape == QLatin1String("line") || shape == QLatin1String("arrow")) {
         object.points = {QPointF(0, 0.5), QPointF(1, 0.5)};

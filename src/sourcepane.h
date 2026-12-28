@@ -12,16 +12,16 @@
 #include <functional>
 
 #include "anchor.h"
+#include "formulaindex.h"
 #include "sourceblock.h"
 #include "sourcemark.h"
 #include "ocr.h"
 
 class HistoryStore;
-class FormulaIndex;
 class QTimer;
 class FormulaCorrections;
 class FormulaCorrectionStore;
-class FormulaReviewDialog;
+class FormulaReviewPanel;
 struct FormulaRecord;
 class LiquidView;
 class SourceDock;
@@ -330,15 +330,18 @@ private:
     QByteArray m_blockDocSha;
     // Formula layer (sourcepane_formulas.cpp).
     void startFormulas();
-    void onFormulaPage(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records);
+    void onFormulaPage(const QByteArray &docSha, int page, const QVector<FormulaRecord> &records,
+                       const struct FormulaPlacement &placement);
     void openFormulaReview(int page, const QRectF &box);
     FormulaIndex *m_formulaIndex = nullptr;
     std::unique_ptr<FormulaCorrectionStore> m_formulaFixStore;
     FormulaCorrections *m_formulaFixes = nullptr;
     QByteArray m_formulaSha;
     QHash<int, QVector<QRectF>> m_formulaBlocks;
+    QHash<int, FormulaIndex::NativePage> m_formulaNative; // pages with a text layer
     QHash<int, QVector<FormulaRecord>> m_formulaRecords;
-    FormulaReviewDialog *m_formulaReview = nullptr;
+    FormulaReviewPanel *m_formulaReview = nullptr; // in m_stack while open
+    void closeFormulaReview();
     // Displayed formulas found in what the layout took for prose: the page is
     // laid out again with them as crops, once per page.
     void noteHiddenDisplays(int page, const QVector<FormulaRecord> &records);

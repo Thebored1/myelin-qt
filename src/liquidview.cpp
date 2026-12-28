@@ -122,6 +122,10 @@ LiquidView::LiquidView(QWidget *parent)
     m_pagesTimer->setSingleShot(true);
     m_pagesTimer->setInterval(120);
     connect(m_pagesTimer, &QTimer::timeout, this, &LiquidView::emitVisiblePages);
+    connect(Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] {
+        m_mathImages.clear(); // drawn in the old text colour; sizes stay
+        viewport()->update();
+    });
 }
 
 LiquidView::~LiquidView()

@@ -13,10 +13,26 @@
                font:14px/1.5 Inter, system-ui, sans-serif; }
   #app { position:relative; width:100%; height:100%; }
   #stage { position:absolute; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  /* Invisible real text lying exactly over the painted prose. It must stay a
+     scrollable area (overflow:hidden would not do): find in page only brings a
+     match into view inside something the reader could scroll. */
+  #textLayer { position:absolute; inset:0; z-index:1; overflow:scroll; overflow-anchor:none;
+               scrollbar-width:none; scroll-padding:96px 12%; pointer-events:none;
+               outline:none; }
+  #textLayer::-webkit-scrollbar { display:none; }
+  #textSpace { position:relative; }
+  #textWorld { position:absolute; left:0; top:0; transform-origin:0 0; }
+  .world-text { position:absolute; margin:0; color:transparent; pointer-events:auto; cursor:text;
+                user-select:text; -webkit-user-select:text; touch-action:none; }
+  .world-text span { white-space:nowrap; }
+  .world-text ::selection { color:transparent; background:rgba(147,169,210,.45); }
+  .world-box, .world-box:hover { position:absolute; padding:0; border:0; border-radius:0;
+                                 background:none; pointer-events:none; }
+  .world-box:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
   #hud { position:absolute; left:0; right:0; top:0; z-index:5; display:flex; align-items:center;
          gap:8px; padding:10px 14px; pointer-events:none; }
   #hud > * { pointer-events:auto; }
-  #title { font-weight:600; background:rgba(20,20,20,.78); border:1px solid var(--border);
+  #title { margin:0; font:600 14px/1.5 Inter, system-ui, sans-serif; background:rgba(20,20,20,.78); border:1px solid var(--border);
            border-radius:8px; padding:6px 12px; max-width:38vw; overflow:hidden;
            text-overflow:ellipsis; white-space:nowrap; }
   .controls { display:flex; gap:6px; flex-wrap:wrap; }
@@ -25,7 +41,7 @@
   button:hover { border-color:var(--accent); }
   button:disabled { opacity:.45; cursor:default; }
   button.primary { border-color:var(--accent); color:#dbe6ff; }
-  #routeLabel { margin-left:auto; font:12px ui-monospace, monospace; color:var(--dim);
+  #routeLabel { margin-left:auto; font:12px Inter, system-ui, sans-serif; color:var(--dim);
                 background:rgba(20,20,20,.78); border:1px solid var(--border); border-radius:8px;
                 padding:5px 10px; }
   #panel { position:absolute; right:0; top:0; bottom:0; width:min(620px, 90vw); z-index:10;
@@ -82,9 +98,9 @@
 </head>
 <body>
 <div id="app">
-  <canvas id="stage"></canvas>
+  <canvas id="stage" aria-hidden="true"></canvas>
   <div id="hud">
-    <div id="title">The Last Bearing — drawn proving Work</div>
+    <h1 id="title">The Last Bearing — drawn proving Work</h1>
     <div class="controls">
       <button id="prevBtn" type="button" aria-label="Previous view">‹ View</button>
       <button id="nextBtn" type="button" aria-label="Next view">View ›</button>
@@ -95,6 +111,7 @@
     </div>
     <div id="routeLabel"></div>
   </div>
+  <main id="textLayer" tabindex="-1"><div id="textSpace"><div id="textWorld"></div></div></main>
   <div id="sourceExcursion" class="hidden" role="dialog" aria-modal="true" aria-label="Source inspection">
     <div class="source-bar">
       <button id="sourceBack" type="button">← Back to Work</button>
@@ -130,7 +147,13 @@
   const alternatives = (data.alternatives || []).filter(a => a.show_in_process !== false);
 
   const stageEl = document.getElementById('stage');
-  const ctx = stageEl.getContext('2d');
+  // Context the object painters draw into; drawScene() points it at the canvas
+  // being painted, so stage previews never paint onto the main stage.
+  let ctx = stageEl.getContext('2d');
+  const stageCtx = ctx;
+  const textLayer = document.getElementById('textLayer');
+  const textSpace = document.getElementById('textSpace');
+  const textWorld = document.getElementById('textWorld');
   const panel = document.getElementById('panel');
   const panelTitle = document.getElementById('panelTitle');
   const panelBody = document.getElementById('panelBody');
@@ -407,20 +430,54 @@
     if (!value) return fallback || null;
     return value;
   }
+  // One line layout per text object or chart label, used by both the painted
+  // pixels and the real text over them, so the two cannot wrap differently.
+  // `hard` marks a break the author typed; every other break is only wrapping.
   function wrapLines(text, maxWidth) {
     const lines = [];
-    for (const raw of String(text || '').split('\n')) {
+    const paragraphs = String(text || '').split('\n');
+    paragraphs.forEach((raw, index) => {
       const words = raw.split(/\s+/).filter(Boolean);
-      if (!words.length) { lines.push(''); continue; }
-      let line = words[0];
+      let line = words[0] || '';
       for (let i = 1; i < words.length; ++i) {
         const test = line + ' ' + words[i];
         if (ctx.measureText(test).width <= maxWidth) line = test;
-        else { lines.push(line); line = words[i]; }
+        else { lines.push({ text: line, hard: false }); line = words[i]; }
       }
-      lines.push(line);
-    }
+      lines.push({ text: line, hard: index < paragraphs.length - 1 });
+    });
     return lines;
+  }
+  const layouts = new WeakMap();
+  function textLayout(o) {
+    let layout = layouts.get(o);
+    if (layout) return layout;
+    const size = Math.max(8, o.font_size || 28);
+    const offset = (o.callout || 0) > 0 ? 30 : 0;
+    const width = Math.max(20, (o.w || 0) - offset);
+    const font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${size}px Inter, system-ui, sans-serif`;
+    ctx.font = font;
+    layout = { font, size, offset, width, lineH: size * 1.35,
+               align: o.align === 1 ? 'center' : o.align === 2 ? 'right' : 'left',
+               lines: wrapLines(o.text, width) };
+    layouts.set(o, layout);
+    return layout;
+  }
+  function labelLayout(item) {
+    let layout = layouts.get(item);
+    if (layout) return layout;
+    const size = item.size || 10;
+    const font = `${item.bold ? 'bold ' : ''}${size}px Inter, system-ui, sans-serif`;
+    ctx.font = font;
+    const text = String(item.text || '');
+    const lines = item.wrap === false ? [{ text, hard: false }] : wrapLines(text, item.w);
+    const lineH = size * 1.25;
+    const valign = item.valign === 0 ? 0 : item.valign === 2 ? 1 : 0.5;
+    layout = { font, size, width: item.w, lineH, lines,
+               align: item.align === 0 ? 'left' : item.align === 2 ? 'right' : 'center',
+               top: item.y + valign * Math.max(0, item.h - lines.length * lineH) };
+    layouts.set(item, layout);
+    return layout;
   }
   function maskPath(o, b) {
     const kind = o.mask || 'none';
@@ -469,17 +526,14 @@
   function drawTextObject(o) {
     const b = objectBox(o);
     const callout = (o.callout || 0) > 0;
-    const offset = callout ? 30 : 0;
-    const size = Math.max(8, o.font_size || 28);
-    ctx.font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${size}px Inter, system-ui, sans-serif`;
+    const layout = textLayout(o);
+    ctx.font = layout.font;
     ctx.fillStyle = '#e5e5e5';
     ctx.textBaseline = 'top';
-    ctx.textAlign = o.align === 1 ? 'center' : o.align === 2 ? 'right' : 'left';
-    const maxW = Math.max(20, b.w - offset);
-    const lines = wrapLines(o.text || '', maxW);
-    const lineH = size * 1.35;
-    const x = b.x + offset + (o.align === 1 ? maxW / 2 : o.align === 2 ? maxW : 0);
-    lines.forEach((line, i) => ctx.fillText(line, x, b.y + i * lineH));
+    ctx.textAlign = layout.align;
+    const x = b.x + layout.offset + (layout.align === 'center' ? layout.width / 2
+      : layout.align === 'right' ? layout.width : 0);
+    layout.lines.forEach((line, i) => ctx.fillText(line.text, x, b.y + i * layout.lineH));
     if (callout) {
       const radius = Math.min(13, b.h / 2);
       const cx = b.x + radius, cy = b.y + radius;
@@ -492,7 +546,7 @@
       ctx.stroke();
       ctx.fillStyle = '#1e1e1e';
       ctx.textAlign = 'center';
-      ctx.font = `bold ${Math.max(8, radius * 1.15)}px ui-monospace, monospace`;
+      ctx.font = `bold ${Math.max(8, radius * 1.15)}px Inter, system-ui, sans-serif`;
       ctx.fillText(String(o.callout), cx, cy - radius * 0.6);
     }
   }
@@ -532,42 +586,16 @@
     if (!Array.isArray(value) || value.length !== 4) return null;
     return `rgba(${value[0]},${value[1]},${value[2]},${value[3] / 255})`;
   }
-  function strokeFont(text, size, mono, bold) {
-    return `${bold ? 'bold ' : ''}${size}px ${mono ? 'ui-monospace, monospace' : 'Inter, system-ui, sans-serif'}`;
-  }
   function drawVisualLabel(item) {
-    const text = String(item.text || '');
-    if (!text) return;
-    const rect = { x: item.x, y: item.y, w: item.w, h: item.h };
-    const size = item.size || 10;
-    ctx.font = strokeFont(text, size, !!item.mono, !!item.bold);
+    if (!item.text) return;
+    const layout = labelLayout(item);
+    ctx.font = layout.font;
     ctx.fillStyle = cssColor(item.color) || '#e5e5e5';
     ctx.textBaseline = 'middle';
-    const align = item.align === 0 ? 'left' : item.align === 2 ? 'right' : 'center';
-    ctx.textAlign = align;
-    const x = align === 'left' ? rect.x : align === 'right' ? rect.x + rect.w : rect.x + rect.w / 2;
-    const lineH = size * 1.25;
-    let lines;
-    if (item.wrap === false) {
-      lines = [text];
-    } else {
-      lines = [];
-      for (const raw of text.split('\n')) {
-        const words = raw.split(/\s+/).filter(Boolean);
-        if (!words.length) { lines.push(''); continue; }
-        let line = words[0];
-        for (let i = 1; i < words.length; ++i) {
-          const test = line + ' ' + words[i];
-          if (ctx.measureText(test).width <= rect.w) line = test;
-          else { lines.push(line); line = words[i]; }
-        }
-        lines.push(line);
-      }
-    }
-    const totalH = lines.length * lineH;
-    const valign = item.valign === 0 ? 0 : item.valign === 2 ? 1 : 0.5;
-    const startY = rect.y + valign * Math.max(0, rect.h - totalH) + lineH / 2;
-    lines.forEach((line, i) => ctx.fillText(line, x, startY + i * lineH));
+    ctx.textAlign = layout.align;
+    const x = item.x + (layout.align === 'left' ? 0 : layout.align === 'right' ? item.w : item.w / 2);
+    layout.lines.forEach((line, i) =>
+      ctx.fillText(line.text, x, layout.top + (i + 0.5) * layout.lineH));
   }
   function drawVisualObject(o) {
     const display = o.visual_display;
@@ -743,7 +771,7 @@
       const clipped = name.length > Math.max(8, Math.floor(inner.w / 7))
         ? name.slice(0, Math.max(8, Math.floor(inner.w / 7) - 1)) + '…' : name;
       ctx.fillText(clipped, inner.x, inner.y);
-      ctx.font = '11px ui-monospace, monospace';
+      ctx.font = '11px Inter, system-ui, sans-serif';
       ctx.fillStyle = '#a3a3a3';
       ctx.fillText('External source · bundled file', inner.x, inner.y + 24);
       if (inner.h > 70) {
@@ -790,7 +818,7 @@
       ctx.fillStyle = '#ffe2e2'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.font = `12px Inter, system-ui, sans-serif`;
       ctx.fillText('Incomplete publication — source unavailable', b.x + b.w / 2, b.y + b.h / 2 - 9);
-      ctx.font = `11px ui-monospace, monospace`;
+      ctx.font = `11px Inter, system-ui, sans-serif`;
       ctx.fillText(String(missing).slice(0, 56), b.x + b.w / 2, b.y + b.h / 2 + 10);
     } else {
       ctx.fillStyle = '#2c2c2c'; ctx.fillRect(b.x, b.y, b.w, b.h);
@@ -822,6 +850,11 @@
     if (o.shape === 'arrow') drawArrowHead(ctx, from, to, 11);
   }
   function drawScene(canvas, context, scene, camera, opts = {}) {
+    ctx = context;
+    try { paintScene(canvas, context, scene, camera, opts); }
+    finally { ctx = stageCtx; }
+  }
+  function paintScene(canvas, context, scene, camera, opts) {
     const w = canvas.clientWidth || 600;
     const h = canvas.clientHeight || 400;
     const dpr = window.devicePixelRatio || 1;
@@ -907,19 +940,181 @@
     context.restore();
   }
 
+  // ---- Real text over the painted stage ----
+  // The stage paints pixels; this layer holds the same prose as DOM text at the
+  // same place, so readers can select, copy, find and hear it. It is invisible
+  // (the pixels stay the only appearance) and built once: a frame only moves
+  // and scales the layer.
+  function addWorldText(parent, layout, x, top) {
+    const el = document.createElement('p');
+    el.className = 'world-text';
+    ctx.font = layout.font;
+    const widest = Math.max(...layout.lines.map(line => ctx.measureText(line.text).width));
+    // A word wider than its box spills on the painted stage; the box has to
+    // grow to match, so its wrapped lines then need explicit breaks.
+    const spill = Math.max(0, widest - layout.width);
+    layout.lines.forEach((line, i) => {
+      const span = document.createElement('span');
+      span.textContent = line.text;
+      el.appendChild(span);
+      if (i + 1 === layout.lines.length) return;
+      // Wrapped lines are joined by a space, never a line break, so copied and
+      // searched prose reads as the author wrote it.
+      el.appendChild(line.hard || spill > 0 ? document.createElement('br')
+                                            : document.createTextNode(' '));
+    });
+    const shift = layout.align === 'center' ? spill / 2 : layout.align === 'right' ? spill : 0;
+    el.style.font = layout.font;
+    el.style.lineHeight = `${layout.lineH}px`;
+    el.style.textAlign = layout.align;
+    el.style.left = `${x - shift}px`;
+    el.style.top = `${top}px`;
+    el.style.width = `${layout.width + spill}px`;
+    parent.appendChild(el);
+    return el;
+  }
+  // Distance from a painted line's top to where a DOM line box starts, so both
+  // share a baseline.
+  function topShift(layout) {
+    ctx.font = layout.font;
+    ctx.textBaseline = 'alphabetic';
+    const plain = ctx.measureText('x');
+    ctx.textBaseline = 'top';
+    const top = ctx.measureText('x');
+    const ascent = plain.fontBoundingBoxAscent, descent = plain.fontBoundingBoxDescent;
+    const shift = (layout.lineH - ascent - descent) / 2 + top.fontBoundingBoxAscent;
+    return Number.isFinite(shift) ? shift : 0;
+  }
+  function placeBox(el, o) {
+    const b = objectBox(o);
+    el.style.left = `${b.x}px`; el.style.top = `${b.y}px`;
+    el.style.width = `${b.w}px`; el.style.height = `${b.h}px`;
+  }
+  function addObjectText(parent, o) {
+    if (o.opacity !== undefined && o.opacity <= 0) return;
+    if (o.kind === 'text' || o.kind === 'label') {
+      if (!String(o.text || '').trim()) return;
+      const layout = textLayout(o);
+      const el = addWorldText(parent, layout, (o.x || 0) + layout.offset,
+                              (o.y || 0) - topShift(layout));
+      if ((o.callout || 0) > 0) el.setAttribute('aria-label', `${o.callout}. ${o.text}`);
+    } else if (o.kind === 'visual') {
+      const labels = ((o.visual_display || {}).items || [])
+        .filter(item => item && item.type === 'label' && String(item.text || '').trim());
+      const figure = document.createElement('div');
+      figure.setAttribute('role', 'figure');
+      figure.setAttribute('aria-label', `Chart: ${o.visual_kind || 'visual'}`);
+      for (const item of labels) {
+        const layout = labelLayout(item);
+        addWorldText(figure, layout, item.x, layout.top);
+      }
+      parent.appendChild(figure);
+    } else if (o.kind === 'drawing') {
+      const image = document.createElement('div');
+      image.className = 'world-box';
+      image.setAttribute('role', 'img');
+      image.setAttribute('aria-label', 'Drawing');
+      placeBox(image, o);
+      parent.appendChild(image);
+    } else if (o.kind === 'source') {
+      // Pointer readers use the stage; this is the keyboard and screen-reader
+      // way into the same evidence.
+      const source = sources[o.source_path] || {};
+      const isFile = source.kind === 'file' && !!source.asset;
+      const button = document.createElement(isFile ? 'a' : 'button');
+      if (isFile) { button.href = source.asset; button.target = '_blank'; button.rel = 'noopener'; }
+      else button.type = 'button';
+      button.className = 'world-box';
+      button.setAttribute('aria-label', `Open source: ${source.name || o.source_path || 'source'}`
+        + (source.kind === 'pdf' ? `, page ${(o.page || 0) + 1}` : ''));
+      if (!isFile) {
+        button.addEventListener('click', () => openSourceExcursion(
+          o, (work.links || []).find(l => l.to === o.id && l.evidence_verified)));
+      }
+      placeBox(button, o);
+      parent.appendChild(button);
+    }
+  }
+  function viewRect(v) {
+    if (Array.isArray(v.frame) && v.frame[2] > 0 && v.frame[3] > 0) return v.frame;
+    const w = 1080 / (v.zoom || 1), h = w / (v.reference_aspect || 1.6);
+    return [(v.center_x || 540) - w / 2, (v.center_y || 360) - h / 2, w, h];
+  }
+  // Object order is paint order, not reading order. Read what stands above the
+  // route first, then each view in the authored order (an object belongs to
+  // the tightest view showing it), then the rest; top to bottom within each.
+  function readingOrder() {
+    const before = [], after = [], inView = views.map(() => []);
+    const rects = views.map(viewRect);
+    for (const o of work.objects || []) {
+      const b = objectBox(o), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      let best = -1;
+      rects.forEach((r, i) => {
+        const shown = (views[i].targets || []).includes(o.id)
+          || (cx >= r[0] && cx <= r[0] + r[2] && cy >= r[1] && cy <= r[1] + r[3]);
+        if (shown && (best < 0 || r[2] * r[3] < rects[best][2] * rects[best][3])) best = i;
+      });
+      if (best >= 0) inView[best].push(o);
+      else if (!rects.length || b.y + b.h <= rects[0][1]) before.push(o);
+      else after.push(o);
+    }
+    const byPlace = (a, b) => (a.y || 0) - (b.y || 0) || (a.x || 0) - (b.x || 0);
+    return [{ name: '', objects: before.sort(byPlace) },
+            ...inView.map((objects, i) => ({ name: views[i].name || `View ${i + 1}`,
+                                             objects: objects.sort(byPlace) })),
+            { name: '', objects: after.sort(byPlace) }].filter(part => part.objects.length);
+  }
+  function buildTextLayer() {
+    for (const part of readingOrder()) {
+      const section = document.createElement('section');
+      if (part.name) section.setAttribute('aria-label', part.name);
+      for (const o of part.objects) addObjectText(section, o);
+      textWorld.appendChild(section);
+    }
+  }
+  // The layer is a scroll area holding the whole sheet with a viewport of
+  // margin, scrolled to the camera. Find in page, keyboard focus and
+  // drag-selection past an edge scroll it natively; the camera follows.
+  const sheetHeight = workHeight(work);
+  const layerView = { w: 0, h: 0, s: 0, left: 0, top: 0 };
+  function syncTextLayer() {
+    const w = viewportWidth(), h = viewportHeight(), s = scale();
+    if (w !== layerView.w || h !== layerView.h || s !== layerView.s) {
+      layerView.w = w; layerView.h = h; layerView.s = s;
+      textSpace.style.width = `${1080 * s + 2 * w}px`;
+      textSpace.style.height = `${sheetHeight * s + 2 * h}px`;
+      textWorld.style.transform = `translate(${w}px, ${h}px) scale(${s})`;
+    }
+    layerView.left = clamp(cam.cx * s + w / 2, 0, 1080 * s + w);
+    layerView.top = clamp(cam.cy * s + h / 2, 0, sheetHeight * s + h);
+    textLayer.scrollLeft = layerView.left;
+    textLayer.scrollTop = layerView.top;
+  }
+  textLayer.addEventListener('scroll', () => {
+    const dx = textLayer.scrollLeft - layerView.left;
+    const dy = textLayer.scrollTop - layerView.top;
+    if (Math.abs(dx) < 1.5 && Math.abs(dy) < 1.5) return;
+    const s = scale() || 1;
+    cam.cx += dx / s;
+    cam.cy += dy / s;
+    if (views.length) exploring = true;
+    updateHud();
+    scheduleDraw();
+  });
+
   let drawPending = false;
   function scheduleDraw() {
     if (drawPending) return;
     drawPending = true;
     requestAnimationFrame(() => {
       drawPending = false;
-      drawScene(stageEl, ctx, work, cam, { selectedId: selectedObjectId,
-                                           focusedLinkId, highlightedIds });
+      redrawNow();
     });
   }
   function redrawNow() {
-    drawScene(stageEl, ctx, work, cam, { selectedId: selectedObjectId,
-                                         focusedLinkId, highlightedIds });
+    drawScene(stageEl, stageCtx, work, cam, { selectedId: selectedObjectId,
+                                              focusedLinkId, highlightedIds });
+    syncTextLayer();
   }
 
   function resize() {
@@ -932,7 +1127,7 @@
     updateHud();
     scheduleDraw();
   }
-  stageEl.addEventListener('wheel', e => {
+  function onWheel(e) {
     e.preventDefault();
     if (e.ctrlKey || e.metaKey) {
       const before = screenToWorld(e.clientX, e.clientY);
@@ -954,7 +1149,8 @@
     }
     updateHud();
     scheduleDraw();
-  }, { passive: false });
+  }
+  for (const el of [stageEl, textLayer]) el.addEventListener('wheel', onWheel, { passive: false });
 
   function activateLinkForObject(obj) {
     if (!obj) return false;
@@ -1124,6 +1320,13 @@
       }
     }
     const asset = sourceAssetFor(effective);
+    const bundled = sources[o.source_path];
+    if (!asset && bundled && bundled.kind === 'file' && bundled.asset) {
+      // Complete, just not a page image: never an incomplete publication.
+      toast(`${bundled.name || 'This source'} is bundled as a file`
+            + (anchorQuote ? ` · “${String(anchorQuote).slice(0, 80)}”` : '.'));
+      return false;
+    }
     if (!asset) {
       reportProblem(`no inspectable page asset for source (${o.source_path || o.id})`);
       toast('This source has no inspectable page asset in the export.');
@@ -1145,6 +1348,7 @@
       + (anchorQuote ? ` · anchor “${String(anchorQuote).slice(0, 48)}”` : '');
     sourceOriginal.href = asset.asset;
     sourceEl.classList.remove('hidden');
+    textLayer.inert = true;
     loadImage(asset.asset);
     requestAnimationFrame(() => { if (sourceState) fitSource(); });
     return true;
@@ -1153,6 +1357,7 @@
   function closeSourceExcursion() {
     if (!sourceState) return;
     sourceEl.classList.add('hidden');
+    textLayer.inert = false;
     sourceState = null;
     if (sourceReturn) {
       cam.cx = sourceReturn.cx; cam.cy = sourceReturn.cy; cam.zoom = sourceReturn.zoom;
@@ -1228,15 +1433,15 @@
   });
 
   let drag = null;
-  stageEl.addEventListener('pointerdown', e => {
+  function beginDrag(e) {
     if (panelOpen || sourceState) return;
     if (e.button !== undefined && e.button !== 0) return;
-    stageEl.setPointerCapture(e.pointerId);
+    e.currentTarget.setPointerCapture(e.pointerId);
     drag = { pointerId: e.pointerId, x: e.clientX, y: e.clientY,
              startX: e.clientX, startY: e.clientY, moved: false,
              pointerType: e.pointerType || 'mouse' };
-  });
-  stageEl.addEventListener('pointermove', e => {
+  }
+  function moveDrag(e) {
     if (!drag || drag.pointerId !== e.pointerId) return;
     if (!drag.moved
         && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 6) {
@@ -1251,16 +1456,45 @@
     cam.cy -= (e.clientY - drag.y) / s;
     drag.x = e.clientX; drag.y = e.clientY;
     scheduleDraw();
-  });
-  stageEl.addEventListener('pointerup', e => {
+  }
+  function endDrag(e) {
     if (!drag || drag.pointerId !== e.pointerId) return;
     const wasTap = !drag.moved;
     drag = null;
-    try { stageEl.releasePointerCapture(e.pointerId); } catch (_) {}
+    try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
     if (wasTap) handleCanvasTap(e);
-  });
-  stageEl.addEventListener('pointercancel', e => {
+  }
+  function cancelDrag(e) {
     if (drag && drag.pointerId === e.pointerId) drag = null;
+  }
+  stageEl.addEventListener('pointerdown', beginDrag);
+  stageEl.addEventListener('pointermove', moveDrag);
+  stageEl.addEventListener('pointerup', endDrag);
+  stageEl.addEventListener('pointercancel', cancelDrag);
+
+  // Over prose a finger still pans (a long press selects), while a mouse drag
+  // selects text. A plain click that neither made nor cleared a selection acts
+  // on the object underneath, as it does on the stage.
+  const hasSelection = () => {
+    const selection = window.getSelection();
+    return !!selection && !selection.isCollapsed;
+  };
+  let textPress = null;
+  textLayer.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'touch') { beginDrag(e); return; }
+    if (e.button === 0) {
+      textPress = { x: e.clientX, y: e.clientY, selected: hasSelection() };
+    }
+  });
+  textLayer.addEventListener('pointermove', moveDrag);
+  textLayer.addEventListener('pointercancel', e => { textPress = null; cancelDrag(e); });
+  textLayer.addEventListener('pointerup', e => {
+    if (e.pointerType === 'touch') { endDrag(e); return; }
+    const press = textPress;
+    textPress = null;
+    if (!press || press.selected || hasSelection()
+        || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
+    handleCanvasTap(e);
   });
 
   function handleCanvasTap(e) {
@@ -1580,6 +1814,8 @@
     showProcessList();
   });
   document.getElementById('constructionBtn').addEventListener('click', constructionList);
+
+  buildTextLayer();
 
   // Initial layout / camera.
   requestAnimationFrame(() => {

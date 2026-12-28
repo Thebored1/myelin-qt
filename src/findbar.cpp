@@ -1,6 +1,7 @@
 #include "findbar.h"
 
 #include "theme.h"
+#include "toolbar.h"
 
 #include <QHBoxLayout>
 #include <QKeyEvent>
@@ -27,18 +28,9 @@ FindBar::FindBar(QWidget *parent)
     QPalette dim = m_count->palette();
     dim.setColor(QPalette::WindowText, Theme::TextDim);
     m_count->setPalette(dim);
-    auto button = [this](const QString &text, const QString &tip) {
-        auto *b = new QPushButton(text, this);
-        b->setObjectName(QStringLiteral("Ghost"));
-        b->setToolTip(tip);
-        b->setFocusPolicy(Qt::NoFocus);
-        b->setCursor(Qt::PointingHandCursor);
-        b->setFixedWidth(28);
-        return b;
-    };
-    QPushButton *up = button(QStringLiteral("↑"), tr("Previous match (Shift+Enter)"));
-    QPushButton *down = button(QStringLiteral("↓"), tr("Next match (Enter)"));
-    QPushButton *close = button(QStringLiteral("✕"), tr("Close (Esc)"));
+    QPushButton *up = ToolBar::button(QStringLiteral("up"), tr("Previous match (Shift+Enter)"), this);
+    QPushButton *down = ToolBar::button(QStringLiteral("down"), tr("Next match (Enter)"), this);
+    QPushButton *close = ToolBar::button(QStringLiteral("close"), tr("Close (Esc)"), this);
     layout->addWidget(m_edit, 1);
     layout->addWidget(m_count);
     layout->addWidget(up);

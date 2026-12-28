@@ -34,7 +34,7 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     setTabChangesFocus(false);
     setCursorWidth(0); // draw our own caret in paintEvent()
     // Notes read in the shared interface face (Inter), not the desktop
-    // default, which may be monospace; code is JetBrains Mono.
+    // default, which may be monospace; code is Inter too.
     QFont noteFont(Theme::NoteFamily);
     noteFont.setFamilies(Theme::noteFamilies());
     noteFont.setPointSizeF(Theme::NotePointSize);
@@ -61,19 +61,23 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     m_hiddenFormat.setForeground(QColor(Qt::transparent));
     m_hiddenFormat.setFontPointSize(1);
 
-    m_codeBackground = palette().color(QPalette::AlternateBase);
-    m_codeFormat.setFontFamilies({Theme::CodeFamily});
-    // Code sits a little smaller than the Inter body.
-    m_codeFormat.setFontPointSize(Theme::NotePointSize * 0.88);
-    m_codeFormat.setForeground(Theme::Code);
-
-    m_markupFormat = QTextCharFormat();
-    const QColor markupColor = Theme::TextMuted;
-    m_markupFormat.setForeground(markupColor);
-
-    QColor rawBackground = palette().color(QPalette::Highlight);
-    rawBackground.setAlpha(28);
-    m_rawBackground = rawBackground;
+    loadThemeColors();
+    connect(Theme::Notifier::instance(), &Theme::Notifier::changed, this, [this] {
+        loadThemeColors();
+        // The formats are in the document: render it again, caret in place.
+        const QTextCursor before = textCursor();
+        const int anchor = before.anchor(), position = before.position();
+        const bool modified = document()->isModified();
+        rebuild();
+        QTextCursor cursor(document());
+        const int last = document()->characterCount() - 1;
+        const QSignalBlocker blocker(this);
+        cursor.setPosition(qBound(0, anchor, last));
+        cursor.setPosition(qBound(0, position, last), QTextCursor::KeepAnchor);
+        setTextCursor(cursor);
+        document()->setModified(modified);
+        QMetaObject::invokeMethod(this, &MarkdownEditor::formatStateChanged, Qt::QueuedConnection);
+    });
 
     connect(document(), &QTextDocument::contentsChange, this,
             [this](int position, int charsRemoved, int charsAdded) {
@@ -84,6 +88,23 @@ MarkdownEditor::MarkdownEditor(QWidget *parent)
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::onCursorMoved);
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::followCaretInBlock);
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownEditor::formatStateChanged);
+}
+
+void MarkdownEditor::loadThemeColors()
+{
+    m_fragmentCache.clear(); // rendered with the colours
+    m_codeBackground = Theme::Raised;
+    m_codeFormat = QTextCharFormat();
+    m_codeFormat.setFontFamilies({Theme::CodeFamily});
+    // Code sits a little smaller than the note text.
+    m_codeFormat.setFontPointSize(Theme::NotePointSize * 0.88);
+    m_codeFormat.setForeground(Theme::Code);
+
+    m_markupFormat = QTextCharFormat();
+    m_markupFormat.setForeground(Theme::TextMuted);
+
+    m_rawBackground = Theme::Violet;
+    m_rawBackground.setAlpha(28);
 }
 
 QPair<int, int> MarkdownEditor::findStep(const QString &query, int direction)
@@ -134,7 +155,7 @@ QPair<int, int> MarkdownEditor::findStep(const QString &query, int direction)
     // Every match, highlighted; the current one is the selection itself.
     QList<QTextEdit::ExtraSelection> extras;
     QTextCharFormat format;
-    QColor fill = Theme::Warning; // amber; the current match is the selection
+    QColor fill = Theme::Mark; // amber; the current match is the selection
     fill.setAlpha(60);
     format.setBackground(fill);
     int index = -1;

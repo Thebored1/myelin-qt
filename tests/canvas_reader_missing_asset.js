@@ -29,6 +29,7 @@ El.prototype.addEventListener = function (t, fn) { (this.listeners[t] ||= []).pu
 El.prototype.setPointerCapture = function () {};
 El.prototype.releasePointerCapture = function () {};
 El.prototype.appendChild = function (c) { this.children.push(c); return c; };
+El.prototype.setAttribute = function () {};
 El.prototype.getContext = function () { return ctx; };
 El.prototype.closest = function () { return null; };
 const noop = () => {};
@@ -75,6 +76,7 @@ const sandbox = {
   document: {
     getElementById: id => elements[id] || (elements[id] = new El(id)),
     createElement: tag => new El(tag),
+    createTextNode: text => new El(text),
     querySelectorAll: () => [],
   },
   location: { hash: '' },

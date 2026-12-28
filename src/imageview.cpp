@@ -106,7 +106,7 @@ void ImageSourceView::paintEvent(QPaintEvent *)
     if (!m_highlights.isEmpty()) {
         const qreal sx = target.width() / m_image.width();
         const qreal sy = target.height() / m_image.height();
-        QColor fill = m_highlightColor.isValid() ? m_highlightColor : Theme::Warning;
+        QColor fill = m_highlightColor.isValid() ? m_highlightColor : Theme::Mark;
         fill.setAlpha(110);
         painter.setPen(Qt::NoPen);
         painter.setBrush(fill);

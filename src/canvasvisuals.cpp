@@ -20,13 +20,12 @@ QColor colorFrom(const QString &value, const QColor &fallback)
 {
     if (value.isEmpty()) return fallback;
     const QColor c(value);
-    return c.isValid() ? c : fallback;
+    return c.isValid() ? Theme::shown(c) : fallback;
 }
 
-QFont labelFont(qreal size, bool mono = false, bool bold = false)
+QFont labelFont(qreal size, bool bold = false)
 {
-    QFont font(mono ? Theme::InterfaceMonoFamily : Theme::NoteFamily);
-    if (!mono) font.setFamilies(Theme::noteFamilies());
+    QFont font(Theme::InterfaceFamily);
     font.setPixelSize(qMax(7, qRound(size)));
     font.setBold(bold);
     return font;
@@ -599,7 +598,6 @@ void paintDisplay(QPainter &painter, const QJsonObject &display)
                               item.value(QStringLiteral("w")).toDouble(),
                               item.value(QStringLiteral("h")).toDouble());
             const QFont font = labelFont(item.value(QStringLiteral("size")).toDouble(10),
-                                         item.value(QStringLiteral("mono")).toBool(false),
                                          item.value(QStringLiteral("bold")).toBool(false));
             painter.setFont(font);
             painter.setPen(color.alpha() > 0 ? color : QColor(Theme::Text));

@@ -148,16 +148,16 @@ void Delegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         painter->setBrush(selected ? Theme::Surface : Theme::Hover);
         painter->drawRoundedRect(QRectF(r), Theme::RadiusCard, Theme::RadiusCard);
     }
-    // Kind tag (PDF / IMG / …) in the sidebar's mono face.
-    QFont mono(Theme::InterfaceMonoFamily);
-    mono.setPixelSize(9);
-    painter->setFont(mono);
+    // Kind tag (PDF / IMG / …) small, beside the name.
+    QFont kindFont(Theme::InterfaceFamily);
+    kindFont.setPixelSize(9);
+    painter->setFont(kindFont);
     painter->setPen(Theme::TextMuted);
     const QRect tagRect(r.left() + 6, r.top(), 30, r.height());
     painter->drawText(tagRect, Qt::AlignCenter, index.data(KindRole).toString());
     // Count of works on the right.
     const int count = index.data(CountRole).toInt();
-    QFont countFont(Theme::InterfaceMonoFamily);
+    QFont countFont(Theme::InterfaceFamily);
     countFont.setPixelSize(11);
     painter->setFont(countFont);
     const QString countText = QString::number(count);

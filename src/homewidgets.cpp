@@ -1,6 +1,7 @@
 #include "homewidgets.h"
 
 #include "theme.h"
+#include "toolbar.h"
 
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -27,20 +28,13 @@ QFont sized(const QWidget *w, int px)
     return f;
 }
 
-QFont mono(const QWidget *w, int px)
-{
-    QFont f = w->font();
-    f.setPixelSize(px);
-    f.setFamilies({Theme::InterfaceMonoFamily});
-    return f;
-}
 } // namespace
 
 // ---------------------------------------------------------------- NavItem
 
-NavItem::NavItem(const QString &glyph, const QString &text, const QString &hint, QWidget *parent)
+NavItem::NavItem(const QString &icon, const QString &text, const QString &hint, QWidget *parent)
     : QWidget(parent)
-    , m_glyph(glyph)
+    , m_icon(icon)
     , m_text(text)
     , m_hint(hint)
 {
@@ -67,13 +61,13 @@ void NavItem::paintEvent(QPaintEvent *)
     }
     const bool strong = m_selected || underMouse();
     p.setPen(strong ? Theme::Text : Theme::TextDim);
-    p.setFont(sized(this, 14));
-    p.drawText(QRect(10, 0, 20, height()), Qt::AlignCenter, m_glyph);
+    ToolBar::paintIcon(&p, QRectF(11, (height() - ToolBar::IconSize) / 2.0, ToolBar::IconSize, ToolBar::IconSize),
+                       m_icon, strong ? Theme::Text : Theme::TextDim);
     p.setFont(sized(this, 13));
     p.drawText(QRect(38, 0, width() - 46, height()), Qt::AlignLeft | Qt::AlignVCenter, m_text);
     if (!m_hint.isEmpty()) {
         p.setPen(Theme::TextMuted);
-        p.setFont(mono(this, 11));
+        p.setFont(sized(this, 11));
         p.drawText(QRect(0, 0, width() - 10, height()), Qt::AlignRight | Qt::AlignVCenter, m_hint);
     }
 }
@@ -90,10 +84,10 @@ void NavItem::mouseReleaseEvent(QMouseEvent *event)
 
 // ---------------------------------------------------------------- ChoiceCard
 
-ChoiceCard::ChoiceCard(const QString &glyph, const QString &title, const QString &description,
+ChoiceCard::ChoiceCard(const QString &icon, const QString &title, const QString &description,
                        bool primary, QWidget *parent)
     : QPushButton(parent)
-    , m_glyph(glyph)
+    , m_icon(icon)
     , m_title(title)
     , m_description(description)
     , m_primary(primary)
@@ -141,11 +135,7 @@ void ChoiceCard::paintEvent(QPaintEvent *)
     p.setBrush(m_primary ? Theme::BrandDeep : Theme::Surface);
     p.drawRoundedRect(tile, Theme::RadiusControl, Theme::RadiusControl);
 
-    QFont glyphFont = font();
-    glyphFont.setPixelSize(18);
-    p.setFont(glyphFont);
-    p.setPen(m_primary ? Theme::Text : Theme::TextDim);
-    p.drawText(tile, Qt::AlignCenter, m_glyph);
+    ToolBar::paintIcon(&p, tile.adjusted(9, 9, -9, -9), m_icon, m_primary ? Theme::OnBrand : Theme::TextDim);
 
     const int textX = int(tile.right()) + 14;
     const int arrowWidth = 22;
@@ -154,20 +144,20 @@ void ChoiceCard::paintEvent(QPaintEvent *)
     QFont titleFont = font();
     titleFont.setPixelSize(14);
     p.setFont(titleFont);
-    p.setPen(Theme::Text);
+    p.setPen(m_primary ? Theme::OnBrand : Theme::Text);
     p.drawText(QRect(textX, 15, textWidth, 20), Qt::AlignLeft | Qt::AlignVCenter, m_title);
 
     QFont descriptionFont = font();
     descriptionFont.setPixelSize(12);
     p.setFont(descriptionFont);
-    p.setPen(m_primary ? Theme::AccentInk : Theme::TextMuted);
+    p.setPen(m_primary ? Theme::OnBrandDim : Theme::TextMuted);
     p.drawText(QRect(textX, 37, textWidth, height() - 44),
                Qt::TextWordWrap | Qt::AlignLeft | Qt::AlignTop, m_description);
 
     QFont arrowFont = font();
     arrowFont.setPixelSize(16);
     p.setFont(arrowFont);
-    p.setPen(m_primary ? Theme::Text : Theme::TextMuted);
+    p.setPen(m_primary ? Theme::OnBrand : Theme::TextMuted);
     p.drawText(QRect(width() - arrowWidth - 10, 0, arrowWidth, height()),
                Qt::AlignCenter, QStringLiteral("→"));
 }
@@ -570,7 +560,6 @@ void NotesTable::paintEvent(QPaintEvent *)
     const int scroll = verticalScrollBar()->value();
     const QFont regular = sized(this, 13);
     const QFont small = sized(this, 12);
-    const QFont monoSmall = mono(this, 12);
     const QFontMetrics fmRegular(regular);
     const QFontMetrics fmSmall(small);
 
@@ -642,8 +631,8 @@ void NotesTable::paintEvent(QPaintEvent *)
                 const QString metaRight = row.sources > 0
                     ? QString::number(row.sources)
                     : QLocale().toString(row.modified, QStringLiteral("MMM d"));
-                p.setFont(monoSmall);
-                const int rightW = QFontMetrics(monoSmall).horizontalAdvance(metaRight) + 8;
+                p.setFont(small);
+                const int rightW = QFontMetrics(small).horizontalAdvance(metaRight) + 8;
                 p.setPen(Theme::TextMuted);
                 p.drawText(QRect(textX + textW - rightW, titleY + 20, rightW, 18),
                            Qt::AlignRight | Qt::AlignVCenter, metaRight);
@@ -679,7 +668,7 @@ void NotesTable::paintEvent(QPaintEvent *)
                 p.setBrush(current ? Theme::Selected : Theme::Hover);
                 p.drawRoundedRect(band, Theme::RadiusCard, Theme::RadiusCard);
             }
-            p.setFont(monoSmall);
+            p.setFont(small);
             p.setPen(Theme::TextMuted);
             const QString kind = !row.kindTag.isEmpty() ? row.kindTag
                 : row.canvas ? tr("CANVAS") : row.document ? tr("DOC") : tr("NOTE");
@@ -733,7 +722,7 @@ void NotesTable::paintEvent(QPaintEvent *)
                 }
             }
             if (m_showCountColumn) {
-                p.setFont(monoSmall);
+                p.setFont(small);
                 p.setPen(row.sources > 0 ? Theme::TextDim : Theme::TextMuted);
                 p.drawText(QRect(c.xSources, y, c.sourcesW, rowH), Qt::AlignLeft | Qt::AlignVCenter,
                            row.sources > 0 ? QString::number(row.sources) : QStringLiteral("—"));
@@ -751,18 +740,17 @@ void NotesTable::paintEvent(QPaintEvent *)
     // Header last: rows scroll under it. Click a label to sort; the active
     // column shows an arrow and the others stay quiet.
     p.fillRect(QRect(0, 0, w, kHeader), palette().color(QPalette::Window));
-    const QFontMetrics fmMono(monoSmall);
     auto drawHeader = [&](SortColumn column, const QString &label, int x, int width) {
         if (column == m_headerHover && column != m_sortColumn) {
             p.fillRect(QRect(x, 0, width, kHeader), Theme::Hover);
         }
-        p.setFont(monoSmall);
+        p.setFont(small);
         p.setPen(column == m_sortColumn ? Theme::Text
                                         : column == m_headerHover ? Theme::TextDim
                                                                   : Theme::TextMuted);
         p.drawText(QRect(x, 0, width, kHeader), Qt::AlignLeft | Qt::AlignVCenter, label);
         if (column == m_sortColumn) {
-            const int arrowX = x + fmMono.horizontalAdvance(label) + 6;
+            const int arrowX = x + fmSmall.horizontalAdvance(label) + 6;
             p.setPen(Theme::TextMuted);
             p.drawText(QRect(arrowX, 0, qMax(0, width - (arrowX - x)), kHeader),
                        Qt::AlignLeft | Qt::AlignVCenter,
@@ -1044,7 +1032,7 @@ void Delegate::paint(QPainter *painter, const QStyleOptionViewItem &option,
         painter->setBrush(selected ? Theme::Selected : Theme::Hover);
         painter->drawRoundedRect(QRectF(r), Theme::RadiusControl, Theme::RadiusControl);
     }
-    QFont tagFont(Theme::InterfaceMonoFamily);
+    QFont tagFont(Theme::InterfaceFamily);
     tagFont.setPixelSize(8);
     tagFont.setBold(true);
     painter->setFont(tagFont);

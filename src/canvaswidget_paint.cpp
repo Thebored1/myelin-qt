@@ -36,7 +36,7 @@ QColor colorOr(const QString &value, const QColor &fallback)
 {
     if (value.isEmpty()) return fallback;
     const QColor c(value);
-    return c.isValid() ? c : fallback;
+    return c.isValid() ? Theme::shown(c) : fallback;
 }
 
 QImage grayscaleCopy(const QImage &image)
@@ -99,7 +99,7 @@ void CanvasWidget::paintCalloutBadge(QPainter &painter, const QRectF &bounds, in
     painter.setPen(QPen(Theme::Ink, 1.2));
     painter.setBrush(Theme::AccentInk);
     painter.drawEllipse(center, radius, radius);
-    QFont font(Theme::InterfaceMonoFamily);
+    QFont font(Theme::InterfaceFamily);
     font.setPixelSize(qMax(8, qRound(radius * 1.15)));
     font.setBold(true);
     painter.setFont(font);
@@ -394,7 +394,7 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
             painter.setClipRect(target, Qt::IntersectClip);
             painter.drawImage(target, *shown, crop);
         } else {
-            QFont font(Theme::NoteFamily);
+            QFont font(Theme::InterfaceFamily);
             font.setPixelSize(16);
             painter.setFont(font);
             painter.setPen(Theme::TextMuted);
@@ -438,7 +438,7 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
             }
         }
         if (!drawn) {
-            QFont font(Theme::NoteFamily);
+            QFont font(Theme::InterfaceFamily);
             font.setPixelSize(16);
             painter.setFont(font);
             painter.setPen(Theme::TextMuted);
@@ -448,7 +448,7 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
         }
     } else if (!object.sourcePath.isEmpty()) {
         const QString name = QFileInfo(object.sourcePath).fileName();
-        QFont font(Theme::NoteFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(18);
         font.setBold(true);
         painter.setFont(font);
@@ -458,7 +458,7 @@ void CanvasWidget::paintSourceObject(QPainter &painter, const CanvasObject &obje
         painter.drawText(QRectF(inner.left(), inner.top(), inner.width(), 28),
                          Qt::AlignLeft | Qt::AlignVCenter,
                          fm.elidedText(name, Qt::ElideMiddle, int(inner.width())));
-        QFont sub(Theme::InterfaceMonoFamily);
+        QFont sub(Theme::InterfaceFamily);
         sub.setPixelSize(11);
         painter.setFont(sub);
         painter.setPen(Theme::TextMuted);
@@ -484,13 +484,13 @@ void CanvasWidget::paintBrushCursor(QPainter &painter)
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
     if (m_tool == Tool::Draw) {
-        QColor fill = m_brushColor;
+        QColor fill = Theme::shown(m_brushColor);
         fill.setAlphaF(qBound<qreal>(0.0, m_brushOpacity * 0.22, 0.5));
         painter.setBrush(fill);
     } else {
         painter.setBrush(Qt::NoBrush);
     }
-    painter.setPen(QPen(QColor(0, 0, 0, 170), 3.0));
+    painter.setPen(QPen(Theme::chip(170), 3.0));
     painter.drawEllipse(m_hoverView, radius, radius);
     painter.setPen(QPen(m_tool == Tool::Erase ? Theme::Warning : Theme::Text, 1.3));
     painter.drawEllipse(m_hoverView, radius, radius);
@@ -508,7 +508,7 @@ void CanvasWidget::paintLinks(QPainter &painter)
     if (activeId.isEmpty()) return;
     painter.save();
     painter.setRenderHint(QPainter::Antialiasing, true);
-    QFont font(Theme::InterfaceMonoFamily);
+    QFont font(Theme::InterfaceFamily);
     font.setPixelSize(11);
     painter.setFont(font);
     const QFontMetrics fm(font);
@@ -574,7 +574,7 @@ void CanvasWidget::paintLinks(QPainter &painter)
                               mid.y() - textSize.height() / 2.0,
                               textSize.width(), textSize.height());
             painter.setPen(QPen(Theme::BorderHi, 1));
-            painter.setBrush(QColor(20, 20, 20, 230));
+            painter.setBrush(Theme::chip(230));
             painter.drawRoundedRect(pill, Theme::RadiusPill, Theme::RadiusPill);
             painter.setPen(Theme::TextDim);
             painter.drawText(pill, Qt::AlignCenter, label);
@@ -619,7 +619,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
             const QString hint = m_tool == Tool::Draw
                 ? tr("Draw on the canvas · Shift constrains straight · Esc finishes")
                 : tr("Eraser · drag over ink · Esc finishes");
-            QFont font(Theme::InterfaceMonoFamily);
+            QFont font(Theme::InterfaceFamily);
             font.setPixelSize(11);
             painter.save();
             painter.setFont(font);
@@ -628,7 +628,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
             const QRectF pill(16, 16, size.width(), size.height());
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setPen(QPen(Theme::BorderHi, 1));
-            painter.setBrush(QColor(20, 20, 20, 225));
+            painter.setBrush(Theme::chip(225));
             painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
             painter.setPen(Theme::TextDim);
             painter.drawText(pill, Qt::AlignCenter, hint);
@@ -639,7 +639,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
             const QString label = tr("Sheet 1080 × %1 · %2%")
                 .arg(qRound(contentHeight()))
                 .arg(qRound(m_zoom * 100.0));
-            QFont font(Theme::InterfaceMonoFamily);
+            QFont font(Theme::InterfaceFamily);
             font.setPixelSize(11);
             painter.save();
             painter.setFont(font);
@@ -648,7 +648,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
             const QRectF pill(16, 16, size.width(), size.height());
             painter.setRenderHint(QPainter::Antialiasing, true);
             painter.setPen(QPen(Theme::BorderHi, 1));
-            painter.setBrush(QColor(20, 20, 20, 225));
+            painter.setBrush(Theme::chip(225));
             painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
             painter.setPen(Theme::TextDim);
             painter.drawText(pill, Qt::AlignCenter, label);
@@ -668,7 +668,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
         label = m_exploring ? tr("Exploring · %1 · Esc returns").arg(where)
                             : tr("%1 · scroll to move · drag to explore").arg(where);
     }
-    QFont font(Theme::InterfaceMonoFamily);
+    QFont font(Theme::InterfaceFamily);
     font.setPixelSize(11);
     painter.save();
     painter.setFont(font);
@@ -677,7 +677,7 @@ void CanvasWidget::paintRouteHud(QPainter &painter)
     const QRectF pill(width() - size.width() - 16, 16, size.width(), size.height());
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(QPen(Theme::BorderHi, 1));
-    painter.setBrush(QColor(20, 20, 20, 225));
+    painter.setBrush(Theme::chip(225));
     painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
     painter.setPen(Theme::TextDim);
     painter.drawText(pill, Qt::AlignCenter, label);
@@ -700,7 +700,7 @@ void CanvasWidget::paintViewCapture(QPainter &painter)
         painter.setPen(QPen(Theme::AccentInk, 1.5, Qt::DashLine));
         painter.setBrush(Qt::NoBrush);
         painter.drawRect(viewRect);
-        QFont font(Theme::InterfaceMonoFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(11);
         painter.setFont(font);
         const QFontMetrics fm(font);
@@ -709,12 +709,12 @@ void CanvasWidget::paintViewCapture(QPainter &painter)
         const QRectF pill(qMax<qreal>(4, viewRect.left() + 6), qMax<qreal>(4, viewRect.top() - fm.height() - 10),
                           w, fm.height() + 6);
         painter.setPen(QPen(Theme::BorderHi, 1));
-        painter.setBrush(QColor(20, 20, 20, 225));
+        painter.setBrush(Theme::chip(225));
         painter.drawRoundedRect(pill, Theme::RadiusPill, Theme::RadiusPill);
         painter.setPen(Theme::Text);
         painter.drawText(pill, Qt::AlignCenter, size);
     } else {
-        QFont font(Theme::InterfaceMonoFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(11);
         painter.setFont(font);
         const QFontMetrics fm(font);
@@ -722,7 +722,7 @@ void CanvasWidget::paintViewCapture(QPainter &painter)
         const int w = fm.horizontalAdvance(hint) + 20;
         const QRectF pill(16, 16, w, fm.height() + 12);
         painter.setPen(QPen(Theme::BorderHi, 1));
-        painter.setBrush(QColor(20, 20, 20, 225));
+        painter.setBrush(Theme::chip(225));
         painter.drawRoundedRect(pill, Theme::RadiusCard, Theme::RadiusCard);
         painter.setPen(Theme::TextDim);
         painter.drawText(pill, Qt::AlignCenter, hint);
@@ -786,7 +786,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     paintRouteHud(painter);
     paintViewCapture(painter);
     if (m_verificationState == SourceVerificationState::Failed || !m_sourceProblems.isEmpty()) {
-        QFont font(Theme::InterfaceMonoFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(12);
         font.setBold(true);
         painter.save();
@@ -805,14 +805,14 @@ void CanvasWidget::paintEvent(QPaintEvent *)
         painter.drawText(banner.adjusted(10, 0, -10, 0), Qt::AlignVCenter | Qt::AlignLeft, elided);
         painter.restore();
     } else if (m_verificationState == SourceVerificationState::Verifying) {
-        QFont font(Theme::InterfaceMonoFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(11);
         painter.save();
         painter.setFont(font);
         const QRectF banner(16, m_mode == Mode::Read ? 52 : 14, 190, 26);
         painter.setRenderHint(QPainter::Antialiasing, true);
         painter.setPen(QPen(Theme::BorderHi, 1));
-        painter.setBrush(QColor(20, 20, 20, 220));
+        painter.setBrush(Theme::chip(220));
         painter.drawRoundedRect(banner, Theme::RadiusCard, Theme::RadiusCard);
         painter.setPen(Theme::TextDim);
         painter.drawText(banner, Qt::AlignCenter, tr("Verifying Sources…"));
@@ -820,7 +820,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
     }
 
     if (m_canvas.objects.isEmpty()) {
-        QFont font(Theme::NoteFamily);
+        QFont font(Theme::InterfaceFamily);
         font.setPixelSize(15);
         painter.setFont(font);
         painter.setPen(Theme::TextMuted);
