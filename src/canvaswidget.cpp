@@ -41,11 +41,13 @@ using namespace CanvasDetail;
 namespace {
 QFont textFont(const CanvasObject &object)
 {
-    QFont font(Theme::InterfaceFamily);
+    QFont font(object.fontFamily.isEmpty() ? Theme::InterfaceFamily : object.fontFamily);
     font.setPixelSize(qMax(8, qRound(object.fontSize)));
     font.setBold(object.bold);
     font.setItalic(object.italic);
-    font.setStyleStrategy(QFont::PreferNoShaping);
+    // Inter reads the same without shaping and lays out faster; a face the
+    // author picked keeps its kerning and ligatures.
+    if (object.fontFamily.isEmpty()) font.setStyleStrategy(QFont::PreferNoShaping);
     return font;
 }
 } // namespace
@@ -131,6 +133,16 @@ void CanvasWidget::clampObjectToSheet(CanvasObject &object) const
 {
     object.w = qBound<qreal>(20, object.w, CanvasWork::kWidth);
     object.h = qMax<qreal>(20, object.h);
+    if (object.isRotated()) {
+        // Keep what the turned object covers on the sheet, where it can fit.
+        const QRectF covered = object.worldBounds();
+        if (covered.width() <= CanvasWork::kWidth) {
+            object.x += qBound<qreal>(0, covered.left(), CanvasWork::kWidth - covered.width())
+                - covered.left();
+        }
+        object.y += qMax<qreal>(0, covered.top()) - covered.top();
+        return;
+    }
     object.x = qBound<qreal>(0, object.x, CanvasWork::kWidth - object.w);
     object.y = qMax<qreal>(0, object.y);
 }
@@ -157,6 +169,7 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     if (m_history) flushPendingHistory();
     stopCameraAnimation();
     clearSourceCaches();
+    const bool another = m_canvas.id != canvas.id;
     m_canvas = canvas;
     if (m_tool != Tool::Select) setTool(Tool::Select);
     if (m_canvasStore) m_canvasStore->ensureSourceHashes(m_canvas);
@@ -184,6 +197,8 @@ void CanvasWidget::setCanvas(const CanvasWork &canvas)
     m_cameraSet = false;
     recomputeContentHeight();
     rebuildSpatialIndex();
+    // Another work starts at its own top, not where the last one was left.
+    if (another && width() > 0) resetCamera();
     if (m_mode == Mode::Read && !m_canvas.views.isEmpty()) {
         setRoutePosition(0);
         applyRouteCamera();
@@ -351,12 +366,13 @@ const CanvasWidget::TextCache &CanvasWidget::ensureTextCache(const CanvasObject 
 {
     TextCache &cache = m_textCaches[object.id];
     const qreal layoutWidth = qMax<qreal>(20, object.w - (object.callout > 0 ? 30 : 0));
-    if (cache.layout && cache.text == object.text && qFuzzyCompare(cache.fontSize, object.fontSize)
+    if (cache.layout && cache.text == object.text && cache.family == object.fontFamily && qFuzzyCompare(cache.fontSize, object.fontSize)
         && qFuzzyCompare(cache.width, layoutWidth) && cache.bold == object.bold
         && cache.italic == object.italic && cache.align == object.align) {
         return cache;
     }
     cache.text = object.text;
+    cache.family = object.fontFamily;
     cache.fontSize = object.fontSize;
     cache.width = layoutWidth;
     cache.bold = object.bold;
@@ -364,7 +380,10 @@ const CanvasWidget::TextCache &CanvasWidget::ensureTextCache(const CanvasObject 
     cache.align = object.align;
 
     const QFont font = textFont(object);
-    auto layout = std::make_shared<QTextLayout>(object.text, font);
+    // QTextLayout breaks at a line separator, not at the newline that is stored.
+    QString shown = object.text;
+    shown.replace(QLatin1Char('\n'), QChar::LineSeparator);
+    auto layout = std::make_shared<QTextLayout>(shown, font);
     QTextOption option;
     option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     option.setAlignment(object.align == 1 ? Qt::AlignHCenter
@@ -386,7 +405,7 @@ const CanvasWidget::TextCache &CanvasWidget::ensureTextCache(const CanvasObject 
     return cache;
 }
 
-QRectF CanvasWidget::objectBounds(int index)
+QRectF CanvasWidget::objectLocalRect(int index)
 {
     if (index < 0 || index >= m_canvas.objects.size()) return {};
     const CanvasObject &object = m_canvas.objects.at(index);
@@ -394,13 +413,42 @@ QRectF CanvasWidget::objectBounds(int index)
         const TextCache &cache = ensureTextCache(object);
         return QRectF(object.x, object.y, object.w, qMax<qreal>(object.h, cache.height));
     }
+    return object.bounds();
+}
+
+QPointF CanvasWidget::rotateHandle(int index, QPointF *edge)
+{
+    if (index < 0 || index >= m_canvas.objects.size()) return {};
+    const CanvasObject &object = m_canvas.objects.at(index);
+    const QRectF local = objectLocalRect(index);
+    const qreal gap = kRotateHandleGapPx / qMax<qreal>(0.01, currentScale());
+    QPointF from = worldToViewport(object.toWorld(QPointF(local.center().x(), local.top())));
+    QPointF handle = worldToViewport(object.toWorld(QPointF(local.center().x(), local.top() - gap)));
+    // At the top of the sheet the handle would sit out of view: hang it below.
+    if (!QRectF(rect()).adjusted(4, 4, -4, -4).contains(handle)) {
+        const QPointF below = worldToViewport(object.toWorld(
+            QPointF(local.center().x(), local.bottom() + gap)));
+        if (QRectF(rect()).adjusted(4, 4, -4, -4).contains(below)) {
+            from = worldToViewport(object.toWorld(QPointF(local.center().x(), local.bottom())));
+            handle = below;
+        }
+    }
+    if (edge) *edge = from;
+    return handle;
+}
+
+QRectF CanvasWidget::objectBounds(int index)
+{
+    if (index < 0 || index >= m_canvas.objects.size()) return {};
+    const CanvasObject &object = m_canvas.objects.at(index);
     if (object.kind == QLatin1String("connector")) {
         QPointF a, b;
         if (connectorEndpoints(object, &a, &b)) {
             return QRectF(a, b).normalized().adjusted(-8, -8, 8, 8);
         }
     }
-    return object.bounds();
+    const QRectF local = objectLocalRect(index);
+    return object.isRotated() ? object.worldRect(local) : local;
 }
 
 int CanvasWidget::primaryIndex() const
@@ -556,12 +604,14 @@ bool CanvasWidget::connectorEndpoints(const CanvasObject &object, QPointF *from,
     const bool validTo = toIndex >= 0
         && m_canvas.objects.at(toIndex).kind != QLatin1String("connector");
     if (validFrom && validTo) {
-        const QRectF a = objectBounds(fromIndex);
-        const QRectF b = objectBounds(toIndex);
-        *from = QPointF(a.left() + object.fromPort.x() * a.width(),
-                        a.top() + object.fromPort.y() * a.height());
-        *to = QPointF(b.left() + object.toPort.x() * b.width(),
-                      b.top() + object.toPort.y() * b.height());
+        const QRectF a = objectLocalRect(fromIndex);
+        const QRectF b = objectLocalRect(toIndex);
+        *from = m_canvas.objects.at(fromIndex).toWorld(
+            QPointF(a.left() + object.fromPort.x() * a.width(),
+                    a.top() + object.fromPort.y() * a.height()));
+        *to = m_canvas.objects.at(toIndex).toWorld(
+            QPointF(b.left() + object.toPort.x() * b.width(),
+                    b.top() + object.toPort.y() * b.height()));
         return true;
     }
     if (fromIndex >= 0 && toIndex >= 0) return false;
@@ -660,10 +710,12 @@ int CanvasWidget::hitTestObject(const QPointF &worldPoint)
             if (object.kind == QLatin1String("drawing")) {
                 if (objectBounds(index).adjusted(-tolerance, -tolerance,
                                                 tolerance, tolerance).contains(worldPoint)
-                    && drawingHitTest(object, worldPoint, tolerance)) {
+                    && drawingHitTest(object, object.toLocal(worldPoint), tolerance)) {
                     best = index;
                 }
-            } else if (objectBounds(index).contains(worldPoint)) {
+            } else if (object.isRotated()
+                           ? objectLocalRect(index).contains(object.toLocal(worldPoint))
+                           : objectBounds(index).contains(worldPoint)) {
                 best = index;
             }
         }

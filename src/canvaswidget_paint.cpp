@@ -82,6 +82,18 @@ void drawVectorArrow(QPainter &painter, const QPointF &from, const QPointF &to)
     painter.drawPolygon(QPolygonF{to, base + n * (size * 0.45), base - n * (size * 0.45)});
 }
 
+// Objects paint upright; the painter turns about the object's centre.
+void turnPainter(QPainter &painter, const CanvasObject &object)
+{
+    if (!object.isRotated()) return;
+    const QPointF pivot = object.pivot();
+    painter.translate(pivot);
+    painter.rotate(object.rotation);
+    painter.translate(-pivot);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform
+                           | QPainter::TextAntialiasing);
+}
+
 QPointF normalizedPoint(const QRectF &b, const QPointF &p)
 {
     return QPointF(b.x() + p.x() * b.width(), b.y() + p.y() * b.height());
@@ -116,7 +128,7 @@ void CanvasWidget::paintTextObject(QPainter &painter, const CanvasObject &object
     const bool callout = object.callout > 0;
     const qreal offset = callout ? 30 : 0;
     painter.save();
-    painter.setPen(Theme::Text);
+    painter.setPen(colorOr(object.textColor, Theme::Text));
     if (callout) {
         paintCalloutBadge(painter, QRectF(object.x, object.y,
                                           qMin<qreal>(26, object.w),
@@ -291,7 +303,8 @@ void CanvasWidget::paintDrawingObject(QPainter &painter, const CanvasObject &obj
     const QRectF visibleWorld = currentVisibleWorldRect();
     if (visibleWorld.isEmpty()) return;
     const QRectF objectLocal(0, 0, object.w, object.h);
-    const QRectF localVisible = visibleWorld.translated(-object.x, -object.y).intersected(objectLocal);
+    const QRectF localVisible = object.localRect(visibleWorld)
+                                    .translated(-object.x, -object.y).intersected(objectLocal);
     if (localVisible.width() <= 0 || localVisible.height() <= 0) return;
 
     const qreal requiredScale = qMax<qreal>(0.1, currentScale() * devicePixelRatioF());
@@ -361,6 +374,8 @@ void CanvasWidget::paintDraftStroke(QPainter &painter)
     if (preview.id.isEmpty()) return;
     const QJsonObject display = CanvasStrokes::display(preview);
     painter.save();
+    const int target = objectIndexForId(m_drawTargetId);
+    if (target >= 0) turnPainter(painter, m_canvas.objects.at(target));
     painter.translate(preview.x, preview.y);
     CanvasStrokes::paintDisplay(painter, display);
     painter.restore();
@@ -593,6 +608,15 @@ void CanvasWidget::paintSelection(QPainter &painter)
     painter.setBrush(Qt::NoBrush);
     for (int index : selected) {
         if (m_canvas.objects.at(index).canvasBoard) continue;
+        const CanvasObject &object = m_canvas.objects.at(index);
+        if (object.isRotated()) {
+            QPolygonF outline;
+            for (const QPointF &p : object.worldPolygon(objectLocalRect(index))) {
+                outline << worldToViewport(p);
+            }
+            painter.drawPolygon(outline);
+            continue;
+        }
         const QRectF bounds = objectBounds(index);
         const QPointF tl = worldToViewport(bounds.topLeft());
         const QPointF br = worldToViewport(bounds.bottomRight());
@@ -602,8 +626,19 @@ void CanvasWidget::paintSelection(QPainter &painter)
     const int primary = primaryIndex();
     if (m_mode == Mode::Edit && selected.size() == 1 && primary >= 0
         && !m_canvas.objects.at(primary).canvasBoard) {
-        const QRectF bounds = objectBounds(primary);
-        const QPointF br = worldToViewport(bounds.bottomRight());
+        const CanvasObject &object = m_canvas.objects.at(primary);
+        const QRectF local = objectLocalRect(primary);
+        const QPointF br = object.kind == QLatin1String("connector")
+            ? worldToViewport(objectBounds(primary).bottomRight())
+            : worldToViewport(object.toWorld(local.bottomRight()));
+        if (object.canRotate()) {
+            QPointF edge;
+            const QPointF handle = rotateHandle(primary, &edge);
+            painter.drawLine(edge, handle);
+            painter.setPen(QPen(Theme::Canvas, 1.5));
+            painter.setBrush(Theme::AccentInk);
+            painter.drawEllipse(handle, kHandlePx / 2, kHandlePx / 2);
+        }
         painter.setPen(QPen(Theme::Canvas, 1.5));
         painter.setBrush(Theme::AccentInk);
         painter.drawRect(QRectF(br.x() - kHandlePx / 2, br.y() - kHandlePx / 2,
@@ -758,6 +793,7 @@ void CanvasWidget::paintEvent(QPaintEvent *)
         if (object.opacity < 0.999) {
             painter.setOpacity(qBound<qreal>(0.0, painter.opacity() * object.opacity, 1.0));
         }
+        turnPainter(painter, object);
         if (object.mask != QLatin1String("none") && !object.mask.isEmpty()) {
             const QPainterPath clip = objectMaskPath(object);
             if (!clip.isEmpty()) painter.setClipPath(clip, Qt::IntersectClip);

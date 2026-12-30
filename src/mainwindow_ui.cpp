@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
@@ -35,7 +36,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -1279,7 +1279,7 @@ QWidget *MainWindow::buildFormatBar(QWidget *parent)
         [this] { m_body->toggleInline(I::Code); });
     add("link", "link", tr("Insert link"), QKeySequence(QStringLiteral("Ctrl+Shift+K")), false, [this] {
         bool ok = false;
-        const QString url = QInputDialog::getText(this, tr("Insert link"), tr("URL:"),
+        const QString url = InWindow::getText(this, tr("Insert link"), tr("URL:"),
                                                   QLineEdit::Normal, QStringLiteral("https://"), &ok).trimmed();
         if (ok && !url.isEmpty()) m_body->insertLink(url);
     });

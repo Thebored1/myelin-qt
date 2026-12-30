@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "historydialog.h"
 #include "historystore.h"
 #include "markdowneditor.h"
@@ -143,7 +144,7 @@ void MainWindow::openNoteHistory()
             applyNoteHistoryRevision(newId);
             return true;
         }, this);
-    dialog.exec();
+    InWindow::exec(dialog);
 }
 
 void MainWindow::openCanvasHistory()
@@ -171,12 +172,10 @@ void MainWindow::openCanvasHistory()
             if (bytes.isEmpty()) return false;
             QString name, role, decision;
             bool show = true;
-            QWidget *promptParent = QApplication::activeModalWidget();
-            if (!promptParent) promptParent = this;
-            if (!promptStageMetadata(promptParent, &name, &role, &decision, &show)) return true;
+            if (!promptStageMetadata(this, &name, &role, &decision, &show)) return true;
             QString error;
             if (!m_canvas->captureStage(name, role, decision, show, bytes, &error)) {
-                QMessageBox::warning(this, tr("Pin as stage"),
+                InWindow::warning(this, tr("Pin as stage"),
                                      error.isEmpty() ? tr("Could not pin this revision.") : error);
                 return false;
             }
@@ -184,7 +183,7 @@ void MainWindow::openCanvasHistory()
             saveCurrentCanvas();
             return true;
         });
-    dialog.exec();
+    InWindow::exec(dialog);
 }
 
 void MainWindow::onHistoryLarge(qint64 bytes, qint64 limit)
@@ -200,8 +199,6 @@ void MainWindow::onHistoryLarge(qint64 bytes, qint64 limit)
                "and delete older history. Your live work is not changed.")
                 .arg(formatHistoryBytes(bytes), formatHistoryBytes(limit)),
             QMessageBox::Ok, this);
-        box->setAttribute(Qt::WA_DeleteOnClose);
-        box->setModal(false);
-        box->show();
+        InWindow::open(box);
     });
 }

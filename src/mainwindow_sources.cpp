@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
@@ -32,7 +33,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -270,7 +270,7 @@ void MainWindow::addSourceByArxiv()
         return;
     }
     bool ok = false;
-    const QString input = QInputDialog::getText(this, tr("Add arXiv paper"),
+    const QString input = InWindow::getText(this, tr("Add arXiv paper"),
         tr("arXiv ID or URL (include the version, e.g. 2301.01234v2, to pin an exact file):"),
         QLineEdit::Normal, QString(), &ok);
     if (!ok) {
@@ -278,7 +278,7 @@ void MainWindow::addSourceByArxiv()
     }
     const QString id = normaliseArxiv(input);
     if (id.isEmpty()) {
-        QMessageBox::warning(this, tr("Add arXiv paper"), tr("That doesn't look like an arXiv ID."));
+        InWindow::warning(this, tr("Add arXiv paper"), tr("That doesn't look like an arXiv ID."));
         return;
     }
     if (!m_fetcher) m_fetcher = new PaperFetcher(this);
@@ -289,7 +289,7 @@ void MainWindow::addSourceByArxiv()
     m_fetcher->downloadPdf(QUrl(url), path, [this, id, noteId, url, path](bool ok, const QString &error) {
         if (!ok) {
             m_status->setText(tr("arXiv download failed"));
-            QMessageBox::warning(this, tr("Add arXiv paper"),
+            InWindow::warning(this, tr("Add arXiv paper"),
                                  tr("Could not download arXiv %1: %2").arg(id, error));
             return;
         }
@@ -329,7 +329,7 @@ void MainWindow::addSourceByDoi()
         return;
     }
     bool ok = false;
-    const QString input = QInputDialog::getText(this, tr("Add paper by DOI"),
+    const QString input = InWindow::getText(this, tr("Add paper by DOI"),
         tr("DOI or doi.org link (e.g. 10.1371/journal.pone.0000308):"),
         QLineEdit::Normal, QString(), &ok);
     if (!ok) {
@@ -337,7 +337,7 @@ void MainWindow::addSourceByDoi()
     }
     const QString doi = normaliseDoi(input);
     if (doi.isEmpty()) {
-        QMessageBox::warning(this, tr("Add paper by DOI"), tr("That doesn't look like a DOI."));
+        InWindow::warning(this, tr("Add paper by DOI"), tr("That doesn't look like a DOI."));
         return;
     }
     if (!m_fetcher) m_fetcher = new PaperFetcher(this);
@@ -419,7 +419,7 @@ void MainWindow::attachOwnCopy(const QString &noteId, const SourceInfo &info, co
     if (noteId != m_currentId) {
         return; // user moved on; don't pop a file dialog for another note
     }
-    QMessageBox::information(this, tr("Add paper by DOI"),
+    InWindow::information(this, tr("Add paper by DOI"),
                              tr("%1\n\nChoose your own copy of %2. It stays private to this note; "
                                 "on export the paper is linked by DOI, not bundled.")
                                  .arg(why, info.id));
@@ -430,7 +430,7 @@ void MainWindow::attachOwnCopy(const QString &noteId, const SourceInfo &info, co
     }
     const QString copy = m_store->importSource(noteId, file);
     if (copy.isEmpty()) {
-        QMessageBox::warning(this, tr("Add paper by DOI"), tr("Could not copy the file into the note."));
+        InWindow::warning(this, tr("Add paper by DOI"), tr("Could not copy the file into the note."));
         return;
     }
     // Your copy may be any version, so no licence is assumed for it.
@@ -505,7 +505,7 @@ void MainWindow::editSourceInfo(const QString &path)
     connect(kind, &QComboBox::currentIndexChanged, &dialog, sync);
     connect(licence, &QComboBox::currentIndexChanged, &dialog, sync);
     sync();
-    if (dialog.exec() != QDialog::Accepted) {
+    if (InWindow::exec(dialog) != QDialog::Accepted) {
         return;
     }
 

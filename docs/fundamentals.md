@@ -246,7 +246,7 @@ canonical-id checks.
 
 ## 10. Licensing and Qt baseline
 
-- Myelin Notes is GPL-3.0-only (`LICENSE`). Exported pages, with the reader code
+- Myelin is GPL-3.0-only (`LICENSE`). Exported pages, with the reader code
   in them, are outside the GPL (`LICENSE-EXPORT-EXCEPTION`); a new file that
   exports copy from the app is added to the list there.
 - Target **Qt 6.8 LTS** (documented in `docs/qt-lts.md`); no 6.12-only API
@@ -284,16 +284,23 @@ version/docs check + presence of all three licence files.
   and the drawn icons of `src/toolbar.cpp`; painted widgets use
   `ToolBar::paintIcon`. Never a character as an icon: its look depends on the
   system's fonts.
+- **One window.** Dialogs, questions and full source views open inside the
+  window through `InWindow` (`src/inwindow.h`): a panel over the dimmed work, or
+  a page under the top bar with its own **← Back**. Never `QDialog::exec/show`,
+  `QMessageBox::warning` or `QInputDialog::getText` directly. Only the system's
+  file chooser is a window of its own.
 - **No Qt stylesheets** anywhere in `src/` and no `.qss` files.
 - **Three faces, one job each.** Inter (from the system) is the interface,
   labels, canvas and Liquid reading text; bundled Noto Mono is note text;
   bundled JetBrains Mono is code, in notes and Liquid. No other font is named
   or bundled (typeset mathematics keeps XITS Math), and faces are named only
-  through `src/theme.h`. Notes and Liquid share the reading-column measure.
+  through `src/theme.h`. A canvas text object may use any installed font the
+  author picks: that is content, stored with the object, not interface. Notes and Liquid share the reading-column measure.
 - Performance-sensitive surfaces paint custom widgets with cached layouts and
   no per-paint Markdown/source parsing.
 
-**Enforcement:** fundamentals static check for `setStyleSheet`/`.qss`; visual
+**Enforcement:** fundamentals static checks for `setStyleSheet`/`.qss` and for
+dialogs opened outside `InWindow`; `inwindow-test`; visual
 tests in `format-test`/`selection-test`; performance budgets.
 
 ---

@@ -11,7 +11,8 @@ headless modules that enforce it.
 - Older Works migrate deterministically through pure `N → N+1` steps in
   `canvasmigrations.cpp` (no file, registry, UI or widget access). Schema v3 adds
   native `drawing` objects with structured brush strokes; schema v4 adds the optional
-  whole-canvas drawing board flag; v2/v3 legacy records migrate purely to v4.
+  whole-canvas drawing board flag; schema v5 adds optional `text_color`, `font_family`
+  and `rotation`; older records migrate purely, step by step.
 - Migrations are validated at load, save, import and export boundaries
   (`CanvasMigrations::validate`): allowed object kinds, finite positive
   geometry, Source revision/manifest identity, view target references, group
@@ -27,6 +28,19 @@ headless modules that enforce it.
 - `CanvasObject` keeps identity, transform and common appearance separate from
   content payloads: text, Source placement + identity/crop, vector shapes,
   structured visual data+recipe and native illustration (`kind: "drawing"`).
+- **Text style.** A text or label may carry `text_color` (`#rrggbb`) and `font_family`
+  (one installed family). Absent means the scheme's text colour and Inter, and absent is
+  how it is saved, so unstyled works are byte-for-byte what they were. Fonts are named,
+  never embedded: a reader without the font sees Inter or their own sans.
+- **Rotation.** `rotation` is degrees clockwise (0 to 360) about the centre of the
+  object's own `x/y/w/h` box, for every kind except connectors and the ink board.
+  Content is laid out upright and turned, so the pivot never depends on fonts or wrapping.
+  `CanvasObject::toWorld/toLocal/worldBounds` are the only conversions: `bounds()` is the
+  upright box, `worldBounds()` what the object covers (culling, alignment, snapping,
+  routes, sheet height). Connector ports follow the turned box. Rotation belongs to a
+  view's frame signature, colour and font to its scene signature.
+- On the desktop the round handle turns the selected object, settling on quarter turns;
+  Shift steps by 15 degrees. Resizing a turned object keeps the opposite corner in place.
 - A `drawing` carries a `strokes` array of native brush strokes. Each stroke keeps
   its own id, normalized points (`0..1` relative to the drawing bounds), optional
   per-point pressures (`0..1`), colour, width and opacity; points and pressures
@@ -120,7 +134,8 @@ headless modules that enforce it.
 
 - Desktop non-image Source windows open the real `SourcePane` at the same path,
   page and region (selection, search/find bar, marks, Liquid, history), not a
-  separate image viewer. Image sources use the image inspector.
+  separate image viewer. It is a page of the main window (`InWindow`), never a
+  window of its own.
 - Exported web readers provide Source excursions, support-link reveal, touch
   route controls and an explicit **Incomplete publication** state when bundled
   evidence/assets are missing.
@@ -167,6 +182,10 @@ headless modules that enforce it.
 - Retained alternatives remain readable even if their live group is deleted.
 
 ## Behavior test
+
+`tests/canvas_style_test.cpp` (ctest `canvas-style`) covers text colour, font and rotation:
+the v4 golden fixture, validation, geometry, route signatures, painting, the handle,
+resizing, ink in a turned panel, the properties panel and the exported reader.
 
 `tests/canvas_contract_test.cpp` (ctest `canvas-contract`) covers schema
 migration/golden v1 and v2 fixtures, native drawing stroke validation/round-trip/

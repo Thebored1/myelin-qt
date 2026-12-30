@@ -4,18 +4,24 @@
 #include "theme.h"
 
 #include <QCheckBox>
+#include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
+#include <QPainter>
+#include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QSet>
 #include <QSpinBox>
 #include <QColor>
 #include <QTimer>
@@ -58,6 +64,71 @@ QLabel *fieldLabel(const QString &text, QWidget *parent)
     font.setPointSizeF(qMax(7.0, font.pointSizeF() - 1.0));
     label->setFont(font);
     return label;
+}
+
+// Families are listed only when the list opens: selecting text on the canvas
+// must not wait for every installed font.
+class FontFamilyBox : public QComboBox
+{
+public:
+    FontFamilyBox(const QString &family, QWidget *parent)
+        : QComboBox(parent)
+    {
+        auto *list = new QListView(this);
+        list->setUniformItemSizes(true); // or sizing the list loads every face
+        setView(list);
+        setMaxVisibleItems(14);
+        setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        setMinimumContentsLength(10);
+        addItem(CanvasInspector::tr("Inter (standard)"), QString());
+        if (!family.isEmpty()) {
+            addItem(QFontDatabase::hasFamily(family)
+                        ? family : CanvasInspector::tr("%1 (not installed)").arg(family), family);
+            setCurrentIndex(1);
+        }
+    }
+    void showPopup() override
+    {
+        fill();
+        QComboBox::showPopup();
+    }
+    void fill()
+    {
+        if (m_filled) return;
+        m_filled = true;
+        const QString current = currentData().toString();
+        const QSignalBlocker blocker(this);
+        QSet<QString> seen{current, Theme::InterfaceFamily};
+        for (const QString &listed : QFontDatabase::families()) {
+            // "C059 [urw]" names a foundry; the plain family is what a file
+            // (and an exported page) can ask for.
+            const QString family = listed.section(QStringLiteral(" ["), 0, 0);
+            if (seen.contains(family) || QFontDatabase::isPrivateFamily(listed)) continue;
+            seen.insert(family);
+            addItem(family, family);
+            // A symbol font cannot spell its own name.
+            if (QFontDatabase::writingSystems(listed).contains(QFontDatabase::Latin)) {
+                setItemData(count() - 1, QFont(family), Qt::FontRole);
+            }
+        }
+        view()->setMinimumWidth(240);
+    }
+
+private:
+    bool m_filled = false;
+};
+
+QIcon colourSwatch(const QColor &color)
+{
+    QPixmap pixmap(32, 32);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(QPen(Theme::BorderHi, 1));
+    painter.setBrush(color);
+    painter.drawRoundedRect(QRectF(1.5, 1.5, 13, 13), 3, 3);
+    return QIcon(pixmap);
 }
 
 QDoubleSpinBox *cropSpin(QWidget *parent, qreal value)
@@ -208,6 +279,25 @@ void CanvasInspector::refresh()
         align->addItem(tr("Center"), 1);
         align->addItem(tr("Right"), 2);
         align->setCurrentIndex(qBound(0, object.align, 2));
+        auto *family = new FontFamilyBox(object.fontFamily, m_content);
+        family->setObjectName(QStringLiteral("CanvasTextFont"));
+        family->setAccessibleName(tr("Font"));
+        auto *color = new QPushButton(m_content);
+        color->setObjectName(QStringLiteral("CanvasTextColor"));
+        color->setToolTip(tr("Choose the text colour"));
+        auto *plainColor = new QPushButton(tr("Standard"), m_content);
+        plainColor->setObjectName(QStringLiteral("CanvasTextColorReset"));
+        plainColor->setToolTip(tr("Follow the light or dark theme again"));
+        auto showColor = [color, plainColor](const QString &value) {
+            const QColor shown = value.isEmpty() ? Theme::Text : QColor(value);
+            color->setIcon(colourSwatch(shown));
+            color->setText(value.isEmpty() ? tr("Theme") : value);
+            plainColor->setEnabled(!value.isEmpty());
+        };
+        showColor(object.textColor);
+        auto *colorRow = new QHBoxLayout;
+        colorRow->addWidget(color, 1);
+        colorRow->addWidget(plainColor);
         auto *callout = new QSpinBox(m_content);
         callout->setRange(0, 999);
         callout->setSpecialValueText(tr("No number"));
@@ -217,7 +307,9 @@ void CanvasInspector::refresh()
         styleRow->addWidget(italic);
         styleRow->addStretch(1);
         form->addRow(tr("Text"), text);
+        form->addRow(tr("Font"), family);
         form->addRow(tr("Font size"), fontSize);
+        form->addRow(tr("Colour"), colorRow);
         form->addRow(QString(), styleRow);
         form->addRow(tr("Alignment"), align);
         form->addRow(tr("Callout"), callout);
@@ -231,6 +323,23 @@ void CanvasInspector::refresh()
         });
         connect(fontSize, &QDoubleSpinBox::editingFinished, this, [=, this] {
             if (!m_loading) apply([value = fontSize->value()](CanvasObject &o) { o.fontSize = value; });
+        });
+        connect(family, qOverload<int>(&QComboBox::currentIndexChanged), this, [=, this](int) {
+            if (!m_loading) apply([value = family->currentData().toString()](CanvasObject &o) { o.fontFamily = value; });
+        });
+        connect(color, &QPushButton::clicked, this, [=, this, id = m_objectId] {
+            if (!m_canvas || m_canvas->selectedObject().id != id) return;
+            const QString now = m_canvas->selectedObject().textColor;
+            const QPointer<QPushButton> alive(color);
+            const QColor picked = QColorDialog::getColor(now.isEmpty() ? Theme::Text : QColor(now),
+                                                         this, tr("Text colour"));
+            if (!picked.isValid() || !alive) return;
+            apply([value = picked.name()](CanvasObject &o) { o.textColor = value; });
+            showColor(picked.name());
+        });
+        connect(plainColor, &QPushButton::clicked, this, [=, this] {
+            apply([](CanvasObject &o) { o.textColor.clear(); });
+            showColor(QString());
         });
         connect(bold, &QCheckBox::toggled, this, [=, this](bool on) {
             if (!m_loading) apply([on](CanvasObject &o) { o.bold = on; });
@@ -506,6 +615,21 @@ void CanvasInspector::refresh()
     const bool canGray = object.kind == QLatin1String("source");
     gray->setEnabled(canGray);
     gray->setVisible(canGray);
+    if (object.canRotate()) {
+        auto *rotation = new QDoubleSpinBox(m_content);
+        rotation->setObjectName(QStringLiteral("CanvasRotation"));
+        rotation->setRange(0, 359.99);
+        rotation->setDecimals(1);
+        rotation->setWrapping(true);
+        rotation->setSuffix(QStringLiteral("°"));
+        rotation->setValue(object.rotation);
+        rotation->setToolTip(tr("Clockwise. Or drag the round handle on the canvas; "
+                                "hold Shift for steps of 15°."));
+        form->addRow(tr("Rotation"), rotation);
+        connect(rotation, &QDoubleSpinBox::valueChanged, this, [=, this](double value) {
+            if (!m_loading) apply([value](CanvasObject &o) { o.rotation = CanvasObject::normalizedRotation(value); });
+        });
+    }
     form->addRow(tr("Opacity"), opacity);
     if (canGray) form->addRow(QString(), gray);
     connect(opacity, &QDoubleSpinBox::editingFinished, this, [=, this] {

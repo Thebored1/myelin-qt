@@ -1,5 +1,6 @@
 #include "historydialog.h"
 
+#include "inwindow.h"
 #include "canvasstore.h"
 #include "historystore.h"
 
@@ -162,6 +163,7 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
     bottom->addWidget(buttons);
     root->addLayout(bottom);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    m_list->setFocus(); // not the size limit, where a stray key changes it
 
     connect(m_list, &QListWidget::currentRowChanged, this, [this] {
         m_restoreButton->setEnabled(selectedRevision() > 0);
@@ -173,7 +175,7 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
             const qint64 id = selectedRevision();
             if (id <= 0) return;
             if (!m_pin || !m_pin(id)) {
-                QMessageBox::warning(this, tr("Pin as stage"),
+                InWindow::warning(this, tr("Pin as stage"),
                                      tr("This revision could not be pinned as a stage."));
             }
             reload();
@@ -183,7 +185,7 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
         const qint64 id = selectedRevision();
         if (id <= 0) return;
         if (!m_restore || !m_restore(id)) {
-            QMessageBox::warning(this, tr("History"),
+            InWindow::warning(this, tr("History"),
                                  tr("This revision could not be restored."));
             return;
         }
@@ -196,21 +198,21 @@ HistoryDialog::HistoryDialog(HistoryStore *store, const QString &kind, const QSt
         const QString scope = all ? QString() : m_scopeId;
         const QString kind = all ? QString() : m_kind;
         const QString what = all ? tr("all work") : tr("this surface");
-        if (QMessageBox::question(this, tr("Delete old history"),
+        if (InWindow::question(this, tr("Delete old history"),
                 tr("Delete revisions older than %1 days for %2? "
                    "Live work is not changed.").arg(days).arg(what))
             != QMessageBox::Yes) {
             return;
         }
         const int removed = m_store->deleteBefore(cutoff, kind, scope);
-        QMessageBox::information(this, tr("Delete old history"),
+        InWindow::information(this, tr("Delete old history"),
                                  tr("Removed %n revision(s).", nullptr, removed));
         reload();
     });
     connect(deleteAll, &QPushButton::clicked, this, [this] {
         const bool all = m_allWork->isChecked();
         const QString what = all ? tr("all work") : tr("this surface");
-        if (QMessageBox::question(this, tr("Delete all history"),
+        if (InWindow::question(this, tr("Delete all history"),
                 tr("Delete ALL history for %1? Live work is not changed.").arg(what))
             != QMessageBox::Yes) {
             return;

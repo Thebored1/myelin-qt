@@ -134,6 +134,8 @@ qt_add_library(myelin-core STATIC
     src/canvaswidget_input.cpp
     src/canvaswidget_paint.cpp
     src/canvaswidget_sources.cpp
+    src/inwindow.h
+    src/inwindow.cpp
     src/sourceexcursion.h
     src/sourceexcursion.cpp
     src/sourcepane.h
@@ -396,6 +398,18 @@ if(MYELIN_BUILD_BENCH)
     target_compile_definitions(canvas-contract-test PRIVATE
         MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     add_test(NAME canvas-contract COMMAND canvas-contract-test)
+
+    qt_add_executable(canvas-style-test tests/canvas_style_test.cpp)
+    target_link_libraries(canvas-style-test PRIVATE myelin-core Qt6::Test)
+    target_compile_definitions(canvas-style-test PRIVATE
+        MYELIN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    add_test(NAME canvas-style COMMAND canvas-style-test)
+    set_tests_properties(canvas-style PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
+    qt_add_executable(inwindow-test tests/inwindow_test.cpp)
+    target_link_libraries(inwindow-test PRIVATE myelin-core Qt6::Test)
+    add_test(NAME inwindow COMMAND inwindow-test)
+    set_tests_properties(inwindow PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
     qt_add_executable(ocr-test tests/ocr_test.cpp)
     target_link_libraries(ocr-test PRIVATE myelin-core Qt6::Test)

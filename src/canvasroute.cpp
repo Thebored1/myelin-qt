@@ -42,7 +42,7 @@ void collectViewScope(const CanvasWork &work, const CanvasView &view,
         // The whole-canvas drawing board is a global layer: it participates in
         // every view's content signature, but its bounds grow without breaking
         // frames. Other objects join a view only when they intersect its frame.
-        if (!object.canvasBoard && !object.bounds().intersects(view.frame)) continue;
+        if (!object.canvasBoard && !object.worldBounds().intersects(view.frame)) continue;
         if (objects) objects->append(&object);
         if (ids) ids->insert(object.id);
     }
@@ -65,6 +65,8 @@ QJsonObject frameObjectJson(const CanvasObject &object)
         {QStringLiteral("x"), object.x}, {QStringLiteral("y"), object.y},
         {QStringLiteral("w"), object.w}, {QStringLiteral("h"), object.h},
     };
+    // Only when turned, so signatures of upright objects stay as they were.
+    if (object.isRotated()) frame.insert(QStringLiteral("rotation"), object.rotation);
     if (object.kind == QLatin1String("source")) {
         frame.insert(QStringLiteral("source_id"), object.sourceId);
         frame.insert(QStringLiteral("source_revision"), object.sourceRevision);
@@ -77,7 +79,7 @@ QJsonObject frameObjectJson(const CanvasObject &object)
 QJsonObject sceneObjectJson(const CanvasObject &object)
 {
     QJsonObject json = object.toJson();
-    for (const char *key : {"x", "y", "w", "h", "source_path", "source_sha256",
+    for (const char *key : {"x", "y", "w", "h", "rotation", "source_path", "source_sha256",
                             "source_id", "source_revision", "source_kind"}) {
         json.remove(QLatin1String(key));
     }
@@ -104,7 +106,7 @@ QString frameSignature(const CanvasWork &work, const CanvasView &view)
         }
     } else if (!view.frame.isEmpty()) {
         for (const CanvasObject &object : work.objects) {
-            if (!object.canvasBoard && !object.bounds().intersects(view.frame)) continue;
+            if (!object.canvasBoard && !object.worldBounds().intersects(view.frame)) continue;
             lines.append(object.id + QLatin1Char('=') + objectHash(frameObjectJson(object)));
         }
     } else {

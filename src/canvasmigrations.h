@@ -9,7 +9,7 @@
 // deterministically on load and are validated again at save/import/export.
 namespace CanvasMigrations {
 
-constexpr int kCurrentSchemaVersion = 4;
+constexpr int kCurrentSchemaVersion = 5;
 
 // Mutates `json` in place to the current schema. Fails on unsupported future
 // versions. No file system, registry or UI access.

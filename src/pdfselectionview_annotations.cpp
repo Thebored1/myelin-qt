@@ -6,7 +6,6 @@
 #include <QApplication>
 #include <QFile>
 #include <QClipboard>
-#include <QInputDialog>
 #include <QUuid>
 #include <QContextMenuEvent>
 #include <QDateTime>

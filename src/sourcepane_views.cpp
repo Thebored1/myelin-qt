@@ -1,4 +1,5 @@
 #include "sourcepane.h"
+#include "inwindow.h"
 #include "sourcedock.h"
 
 #include <QApplication>
@@ -26,7 +27,6 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QIcon>
-#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -288,7 +288,7 @@ void SourcePane::clearView()
 void SourcePane::setExcursionMode(bool excursion)
 {
     m_excursionMode = excursion;
-    if (m_backButton) m_backButton->setVisible(!excursion && !m_hasNote && !m_paths.isEmpty());
+    if (m_backButton) m_backButton->setVisible(excursion || (!m_hasNote && !m_paths.isEmpty()));
     if (m_dock) m_dock->setVisible(!excursion);
     if (m_addButton) m_addButton->setVisible(!excursion);
     if (m_removeButton) m_removeButton->setVisible(!excursion && m_hasNote
@@ -333,7 +333,7 @@ void SourcePane::rebindCurrentPath(const QString &newPath, bool hasNote)
     m_addButton->setToolTip(m_hasNote ? tr("Attach a source to this note")
                                       : tr("Create or select a note first"));
     m_removeButton->setVisible(!m_excursionMode && !m_paths.isEmpty() && m_hasNote);
-    if (m_backButton) m_backButton->setVisible(!m_excursionMode && !m_hasNote && !m_paths.isEmpty());
+    if (m_backButton) m_backButton->setVisible(m_excursionMode || (!m_hasNote && !m_paths.isEmpty()));
     updateDock();
     rebuildTabs();
     persistCurrentView();
@@ -372,7 +372,7 @@ void SourcePane::setDocuments(const QVector<QString> &paths)
     }
     emit hasDocumentsChanged(hasDocuments);
     m_addButton->setVisible(!m_excursionMode);
-    if (m_backButton) m_backButton->setVisible(!m_excursionMode && !m_hasNote && hasDocuments);
+    if (m_backButton) m_backButton->setVisible(m_excursionMode || (!m_hasNote && hasDocuments));
     if (m_dock) m_dock->setVisible(!m_excursionMode);
     // A standalone document is deleted from Home; there is no note whose
     // source list could be edited here.
@@ -423,7 +423,7 @@ void SourcePane::addDocumentPath(const QString &path)
     }
     const QString copy = m_importer ? m_importer(path) : path;
     if (copy.isEmpty()) {
-        QMessageBox::warning(this, tr("Add source"), tr("Could not copy the file into the note."));
+        InWindow::warning(this, tr("Add source"), tr("Could not copy the file into the note."));
         return;
     }
     // Same bytes already attached (e.g. picked twice): just show it.

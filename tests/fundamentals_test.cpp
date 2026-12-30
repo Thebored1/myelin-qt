@@ -97,6 +97,7 @@ int main(int argc, char **argv)
     bool hasQss = false;
     bool hasThreadTerminate = false;
     bool hasClipRender = false;
+    bool hasOwnWindow = false;
     bool hasGuiOcrStats = false;
     bool badNetworkOwner = false;
     bool historySurfaceWiring = true;
@@ -115,6 +116,11 @@ int main(int argc, char **argv)
             if (info.baseName() != QLatin1String("theme") && text.contains(QLatin1String(font))) hasOtherFont = true;
         }
         if (text.contains(QStringLiteral("setScaledClipRect("))) hasClipRender = true;
+        // One window: dialogs go through InWindow, never QDialog::exec/show.
+        static const QRegularExpression ownWindow(QStringLiteral(
+            "QMessageBox::(warning|information|question|critical|about)\\(|QInputDialog::get"
+            "|[dD]ialog(\\.|->)(exec|open|show)\\(|\\bbox(\\.|->)(exec|open|show)\\(|Qt::(Window|Dialog|Tool)\\b"));
+        if (info.baseName() != QLatin1String("inwindow") && ownWindow.match(text).hasMatch()) hasOwnWindow = true;
         if (info.fileName().startsWith(QLatin1String("mainwindow"))
             && text.contains(QStringLiteral("OcrCache::instance().stats("))) {
             hasGuiOcrStats = true;
@@ -130,6 +136,7 @@ int main(int argc, char **argv)
         }
     }
     check(!hasStylesheet, "no Qt stylesheets in src/ (use palette/QProxyStyle)");
+    check(!hasOwnWindow, "dialogs open inside the window (InWindow), never as windows of their own");
     for (const char *page : {"/resources/canvas_reader.html", "/resources/canvas_reader.js"}) {
         if (readFile(root + QLatin1String(page)).contains("monospace")) hasOtherFont = true;
     }

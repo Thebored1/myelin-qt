@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
@@ -35,7 +36,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -290,7 +290,7 @@ void MainWindow::showMediaContextMenu(const QString &id, const QPoint &globalPos
             QAction *remove = menu.addAction(tr("Delete imported copy…"));
             QAction *picked = menu.exec(globalPos);
             if (picked != remove) return;
-            const auto answer = QMessageBox::question(
+            const auto answer = InWindow::question(
                 this, tr("Delete imported copy"),
                 tr("Delete the imported copy “%1”?\nThe original file and any Work using it are untouched.")
                     .arg(info.fileName()),
@@ -304,7 +304,7 @@ void MainWindow::showMediaContextMenu(const QString &id, const QPoint &globalPos
                 pruneOrphanedContent();
                 rebuildRecent();
             } else {
-                QMessageBox::warning(this, tr("Delete imported copy"),
+                InWindow::warning(this, tr("Delete imported copy"),
                                      tr("The imported copy could not be deleted."));
             }
             return;
@@ -759,7 +759,7 @@ void MainWindow::createDocumentFromFile()
     QString error;
     const SourceDocument document = m_documents->createFromFile(path, &error);
     if (document.id.isEmpty()) {
-        QMessageBox::warning(this, tr("Open document"),
+        InWindow::warning(this, tr("Open document"),
                              error.isEmpty() ? tr("The document could not be opened.") : error);
         return;
     }
@@ -797,7 +797,7 @@ void MainWindow::importMedia()
         requestOcrForPath(document.path);
     }
     if (!failures.isEmpty()) {
-        QMessageBox::warning(this, tr("Import media"), failures.join(QLatin1Char('\n')));
+        InWindow::warning(this, tr("Import media"), failures.join(QLatin1Char('\n')));
     }
     if (firstPath.isEmpty()) return;
     m_filterCacheValid = false;
@@ -1005,8 +1005,7 @@ bool MainWindow::promoteWorkspaceItemToWork(bool explicitAction)
                 tr("Could not copy “%1” into a new note, so no note was created.").arg(info.fileName()),
                 QMessageBox::Ok, this);
             box->setObjectName(QStringLiteral("PromotionFailed"));
-            box->setAttribute(Qt::WA_DeleteOnClose);
-            box->open();
+            InWindow::open(box);
         }
         return false;
     }
@@ -1057,7 +1056,7 @@ void MainWindow::deleteCurrentNote()
     if (!m_currentCanvasId.isEmpty()) {
         const CanvasWork *canvas = m_canvases->canvas(m_currentCanvasId);
         if (!canvas) return;
-        const auto answer = QMessageBox::question(
+        const auto answer = InWindow::question(
             this,
             tr("Delete canvas"),
             tr("Delete the canvas “%1”? This cannot be undone.").arg(canvas->displayTitle()),
@@ -1075,7 +1074,7 @@ void MainWindow::deleteCurrentNote()
             showHome();
         } else {
             m_currentCanvasId = id;
-            QMessageBox::warning(this, tr("Delete canvas"),
+            InWindow::warning(this, tr("Delete canvas"),
                                  tr("The canvas could not be deleted."));
         }
         return;
@@ -1085,7 +1084,7 @@ void MainWindow::deleteCurrentNote()
         if (!document) {
             return;
         }
-        const auto answer = QMessageBox::question(
+        const auto answer = InWindow::question(
             this,
             tr("Delete document"),
             tr("Delete the document “%1”? This cannot be undone.").arg(document->displayTitle()),
@@ -1105,7 +1104,7 @@ void MainWindow::deleteCurrentNote()
             showHome();
         } else {
             m_currentDocumentId = id;
-            QMessageBox::warning(this, tr("Delete document"),
+            InWindow::warning(this, tr("Delete document"),
                                  tr("The document could not be deleted."));
         }
         return;
@@ -1119,7 +1118,7 @@ void MainWindow::deleteCurrentNote()
         return;
     }
 
-    const auto answer = QMessageBox::question(
+    const auto answer = InWindow::question(
         this,
         tr("Delete note"),
         tr("Delete “%1”? This cannot be undone.").arg(note->displayTitle()),
@@ -1141,7 +1140,7 @@ void MainWindow::deleteCurrentNote()
     } else {
         m_currentId = id;
         loadNoteIntoEditor(id);
-        QMessageBox::warning(this, tr("Delete note"), tr("The note could not be deleted."));
+        InWindow::warning(this, tr("Delete note"), tr("The note could not be deleted."));
     }
 }
 
@@ -1441,7 +1440,7 @@ void MainWindow::openHomeSearchItem(QListWidgetItem *entry)
             dialog.showSearchHit(path, qMax(0, page), query,
                                  semantic ? start : -1, semantic ? end : -1,
                                  semantic && ocrDerived);
-            dialog.exec();
+            InWindow::exec(dialog, InWindow::Style::Page);
         }
         return;
     }

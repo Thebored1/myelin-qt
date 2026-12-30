@@ -1,5 +1,6 @@
 #include "sourceexcursion.h"
 
+#include "inwindow.h"
 #include "findbar.h"
 #include "ocr.h"
 #include "pinchzoom.h"
@@ -7,7 +8,6 @@
 #include "theme.h"
 
 #include <QAction>
-#include <QApplication>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QGraphicsPixmapItem>
@@ -19,7 +19,6 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPushButton>
-#include <QScreen>
 #include <QKeySequence>
 #include <QTimer>
 #include <QUrl>
@@ -134,31 +133,10 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
     : QDialog(parent)
     , m_path(path)
 {
-    setModal(true);
     setWindowTitle(tr("Source · %1").arg(QFileInfo(path).fileName()));
     auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setContentsMargins(8, 0, 8, 8); // as the other screens
     layout->setSpacing(8);
-
-    auto *top = new QHBoxLayout;
-    top->setSpacing(6);
-    auto *back = toolButton(tr("← Back to canvas"), tr("Return to the exact canvas camera (Esc)"), this);
-    top->addWidget(back);
-    auto *name = new QLabel(QFileInfo(path).fileName(), this);
-    name->setObjectName(QStringLiteral("Section"));
-    top->addWidget(name);
-    top->addStretch(1);
-
-    auto *openOriginal = toolButton(tr("Open original ↗"),
-                                    tr("Open the source copy in the system application "
-                                       "for surveys, measurements or model inspection"), this);
-    connect(openOriginal, &QPushButton::clicked, this, [this] {
-        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_path))) {
-            QMessageBox::warning(this, tr("Open original"),
-                                 tr("Could not open %1 in the system application.").arg(m_path));
-        }
-    });
-    connect(back, &QPushButton::clicked, this, &QDialog::accept);
 
     const QString suffix = QFileInfo(path).suffix().toLower();
     const bool nativeSource = suffix == QLatin1String("pdf") || suffix == QLatin1String("epub")
@@ -176,10 +154,7 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
         pane->loadNoteDocuments({path}, false);
         pane->setSourcesExpanded(false);
         pane->select(0);
-        if (history) {
-            // Marks history is content-addressed by source bytes inside the
-            // pane; passing the shared store keeps undo/redo consistent.
-        }
+        connect(pane, &SourcePane::backRequested, this, &QDialog::accept);
         layout->addWidget(pane, 1);
         auto *findBar = new FindBar(pane);
         connect(pane, &SourcePane::findCount, findBar, &FindBar::setCount);
@@ -208,12 +183,28 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
                 pane->focusRegion(page, sourceCrop);
             });
         }
-        const QRect screen = QApplication::primaryScreen()
-            ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
-        resize(qMin(qBound(760, int(screen.width() * 0.86), 1500), screen.width() - 40),
-               qMin(qBound(560, int(screen.height() * 0.86), 1000), screen.height() - 60));
         return;
     }
+
+    auto *top = new QHBoxLayout;
+    top->setSpacing(6);
+    auto *back = toolButton(tr("← Back to canvas"), tr("Return to the exact canvas camera (Esc)"), this);
+    top->addWidget(back);
+    auto *name = new QLabel(QFileInfo(path).fileName(), this);
+    name->setObjectName(QStringLiteral("Section"));
+    top->addWidget(name);
+    top->addStretch(1);
+
+    auto *openOriginal = toolButton(tr("Open original ↗"),
+                                    tr("Open the source copy in the system application "
+                                       "for surveys, measurements or model inspection"), this);
+    connect(openOriginal, &QPushButton::clicked, this, [this] {
+        if (!QDesktopServices::openUrl(QUrl::fromLocalFile(m_path))) {
+            InWindow::warning(this, tr("Open original"),
+                                 tr("Could not open %1 in the system application.").arg(m_path));
+        }
+    });
+    connect(back, &QPushButton::clicked, this, &QDialog::accept);
 
     if (image.isNull() || extent.isEmpty()) {
         top->addWidget(openOriginal);
@@ -228,9 +219,6 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
         pal.setColor(QPalette::WindowText, Theme::TextDim);
         message->setPalette(pal);
         layout->addWidget(message, 1);
-        const QRect screen = QApplication::primaryScreen()
-            ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1000, 700);
-        resize(qMin(560, screen.width() - 80), qMin(260, screen.height() - 120));
         return;
     }
 
@@ -259,11 +247,6 @@ SourceExcursionDialog::SourceExcursionDialog(const QString &path, const QImage &
     layout->addLayout(top);
     layout->addWidget(view, 1);
 
-    const QRect screen = QApplication::primaryScreen()
-        ? QApplication::primaryScreen()->availableGeometry() : QRect(0, 0, 1200, 800);
-    const int w = qBound(640, int(screen.width() * 0.86), 1400);
-    const int h = qBound(480, int(screen.height() * 0.86), 960);
-    resize(qMin(w, screen.width() - 40), qMin(h, screen.height() - 60));
     view->fitImage();
     QTimer::singleShot(0, view, &ImageInspectView::fitImage);
 }

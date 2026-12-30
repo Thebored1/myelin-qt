@@ -215,6 +215,7 @@ private:
     struct TextCache
     {
         QString text;
+        QString family;
         qreal fontSize = 0;
         qreal width = 0;
         bool bold = false;
@@ -240,7 +241,10 @@ private:
     void setExploring(bool exploring);
     void paintLinks(QPainter &painter);
     const TextCache &ensureTextCache(const CanvasObject &object);
-    QRectF objectBounds(int index);
+    QRectF objectLocalRect(int index); // upright box, as tall as its text
+    QRectF objectBounds(int index);    // what it covers on the sheet
+    // Viewport position of the turning handle, and the edge point it hangs from.
+    QPointF rotateHandle(int index, QPointF *edge = nullptr);
     void rebuildSpatialIndex();
     void unindexObject(int index, const QRectF &bounds);
     void indexObject(int index, const QRectF &bounds);
@@ -378,7 +382,7 @@ private:
     QHash<int, QPointF> m_dragStartPositions;
 
     // Mouse / tablet interaction.
-    enum class Drag { None, Pan, MoveObject, ResizeObject, DrawStroke, EraseStroke };
+    enum class Drag { None, Pan, MoveObject, ResizeObject, RotateObject, DrawStroke, EraseStroke };
     Drag m_drag = Drag::None;
     Tool m_tool = Tool::Select;
     QColor m_brushColor;
@@ -405,6 +409,8 @@ private:
         QRectF newBounds;
     };
     DraftTargetPlan planDraftTarget() const;
+    // The draft in the target's upright frame (a turned panel), else as drawn.
+    QVector<QPointF> draftPoints() const;
     CanvasStroke draftStrokeForBounds(const QRectF &bounds) const;
     CanvasObject draftPreviewObject() const;
     bool beginDraftStroke(const QPointF &world, qreal pressure = 1.0,
@@ -418,6 +424,8 @@ private:
     QPointF m_dragStartCenter;
     QPointF m_dragObjectStart; // object x,y at press
     qreal m_dragStartW = 0;
+    qreal m_dragStartRotation = 0;
+    qreal m_dragStartAngle = 0; // degrees, pointer about the pivot
     qreal m_dragStartH = 0;
     QRectF m_dragOldBounds;
     QPointF m_pressCameraCenter;

@@ -24,7 +24,7 @@ QRectF boundsOf(const QVector<CanvasObject> &objects)
     QRectF bounds;
     bool any = false;
     for (const CanvasObject &object : objects) {
-        const QRectF b = object.bounds();
+        const QRectF b = object.worldBounds();
         if (b.width() <= 0 || b.height() <= 0) continue;
         bounds = any ? bounds.united(b) : b;
         any = true;

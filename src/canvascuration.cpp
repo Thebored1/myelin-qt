@@ -1,5 +1,6 @@
 #include "canvascuration.h"
 
+#include "inwindow.h"
 #include "anchor.h"
 
 #include "canvasvisuals.h"
@@ -43,7 +44,7 @@ QRectF boundsOf(const QVector<CanvasObject> &objects)
     QRectF bounds;
     bool any = false;
     for (const CanvasObject &object : objects) {
-        const QRectF b = object.bounds();
+        const QRectF b = object.worldBounds();
         if (b.width() <= 0 || b.height() <= 0) continue;
         bounds = any ? bounds.united(b) : b;
         any = true;
@@ -410,7 +411,7 @@ bool promptAlternativeMetadata(QWidget *parent, QString *name, QString *status,
     hint->setWordWrap(true);
     layout->addWidget(hint);
     layout->addWidget(okCancel(&dialog));
-    if (dialog.exec() != QDialog::Accepted) return false;
+    if (InWindow::exec(dialog) != QDialog::Accepted) return false;
     if (name) *name = nameEdit->text();
     if (status) *status = statusBox->currentData().toString();
     if (decision) *decision = decisionEdit->toPlainText();
@@ -448,7 +449,7 @@ bool promptStageMetadata(QWidget *parent, QString *name, QString *role,
     form->addRow(QObject::tr("Decision"), decisionEdit);
     form->addRow(QString(), showCheck);
     layout->addWidget(okCancel(&dialog));
-    if (dialog.exec() != QDialog::Accepted) return false;
+    if (InWindow::exec(dialog) != QDialog::Accepted) return false;
     if (name) *name = nameEdit->text();
     if (role) *role = roleBox->currentData().toString();
     if (decision) *decision = decisionEdit->toPlainText();
@@ -624,6 +625,17 @@ CanvasProcessDialog::CanvasProcessDialog(
     setWindowTitle(tr("Process & construction — %1").arg(canvas.displayTitle()));
     resize(1100, 720);
     auto *root = new QVBoxLayout(this);
+    auto *top = new QHBoxLayout;
+    auto *backButton = new QPushButton(tr("← Back to Work"), this);
+    backButton->setObjectName(QStringLiteral("Ghost"));
+    backButton->setCursor(Qt::PointingHandCursor);
+    top->addWidget(backButton);
+    auto *heading = new QLabel(windowTitle(), this);
+    heading->setTextFormat(Qt::PlainText);
+    heading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    top->addWidget(heading, 1);
+    root->addLayout(top);
+    connect(backButton, &QPushButton::clicked, this, &QDialog::reject);
     auto *body = new QHBoxLayout;
     root->addLayout(body, 1);
 
@@ -844,7 +856,7 @@ CanvasProcessDialog::CanvasProcessDialog(
                           .arg(link.label, link.id));
             }
             workPreview->selectObjects({id});
-            const QRectF bounds = object->bounds().adjusted(-40, -40, 40, 40);
+            const QRectF bounds = object->worldBounds().adjusted(-40, -40, 40, 40);
             if (bounds.width() > 0 && bounds.height() > 0) workPreview->fitWorldRect(bounds);
             workInfo->setText(details.join(QLatin1Char('\n')));
             stack->setCurrentIndex(workPageIndex);
@@ -944,13 +956,6 @@ CanvasProcessDialog::CanvasProcessDialog(
             stack->setCurrentIndex(altPageIndex);
         }
     });
-
-    auto *bottom = new QHBoxLayout;
-    bottom->addStretch(1);
-    auto *backButton = new QPushButton(tr("← Back to Work"), this);
-    bottom->addWidget(backButton);
-    root->addLayout(bottom);
-    connect(backButton, &QPushButton::clicked, this, &QDialog::reject);
 
     list->setCurrentRow(1); // Current Work (row 0 is the section header)
 }
@@ -1055,7 +1060,7 @@ StageManagerDialog::StageManagerDialog(CanvasWidget *canvas, std::function<void(
         if (!promptStageMetadata(this, &name, &role, &note, &show)) return;
         QString error;
         if (!canvas->captureStage(name, role, note, show, {}, &error)) {
-            QMessageBox::warning(this, tr("Capture stage"),
+            InWindow::warning(this, tr("Capture stage"),
                                  error.isEmpty() ? tr("Could not capture this stage.") : error);
         }
         reload();
@@ -1086,7 +1091,7 @@ StageManagerDialog::StageManagerDialog(CanvasWidget *canvas, std::function<void(
     connect(remove, &QPushButton::clicked, this, [=, this]() {
         const QString id = currentId();
         if (id.isEmpty()) return;
-        if (QMessageBox::question(this, tr("Delete stage"),
+        if (InWindow::question(this, tr("Delete stage"),
                 tr("Delete this curated stage? Live canvas objects and history are untouched."))
             != QMessageBox::Yes) return;
         canvas->removeStage(id);

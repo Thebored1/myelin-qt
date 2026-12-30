@@ -99,9 +99,42 @@
   function objectBox(o) {
     return { x: o.x || 0, y: o.y || 0, w: o.w || 0, h: o.h || 0 };
   }
+  // Objects are laid out upright in objectBox() and turned clockwise about the
+  // box centre, exactly as in the app. worldBox() is what the turned box covers.
+  function rotationOf(o) {
+    return o.kind === 'connector' || o.canvas_board ? 0 : (Number(o.rotation) || 0);
+  }
+  function turnPoint(o, x, y, back) {
+    const degrees = rotationOf(o);
+    if (!degrees) return [x, y];
+    const angle = (back ? -degrees : degrees) * Math.PI / 180;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    const b = objectBox(o), px = b.x + b.w / 2, py = b.y + b.h / 2;
+    return [px + (x - px) * c - (y - py) * s, py + (x - px) * s + (y - py) * c];
+  }
+  function worldBox(o) {
+    const b = objectBox(o);
+    if (!rotationOf(o)) return b;
+    const corners = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]]
+      .map(p => turnPoint(o, p[0], p[1]));
+    const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
+  function turnContext(o) {
+    const degrees = rotationOf(o);
+    if (!degrees) return;
+    const b = objectBox(o), px = b.x + b.w / 2, py = b.y + b.h / 2;
+    ctx.translate(px, py);
+    ctx.rotate(degrees * Math.PI / 180);
+    ctx.translate(-px, -py);
+  }
   function workHeight(w) {
     let bottom = 1440;
-    for (const o of w.objects || []) bottom = Math.max(bottom, (o.y || 0) + (o.h || 0) + 160);
+    for (const o of w.objects || []) {
+      const b = worldBox(o);
+      bottom = Math.max(bottom, b.y + b.h + 160);
+    }
     for (const v of w.views || []) bottom = Math.max(bottom, (v.center_y || 0) + 300);
     return bottom;
   }
@@ -225,6 +258,7 @@
   }
   function drawingAtWorld(o, wx, wy) {
     const b = objectBox(o);
+    [wx, wy] = turnPoint(o, wx, wy, true);
     const strokes = Array.isArray(o.strokes) ? o.strokes : [];
     const tolerance = 8 / Math.max(0.01, scale());
     for (const stroke of strokes) {
@@ -258,7 +292,8 @@
       if (o.kind === 'connector') continue;
       if (o.kind === 'drawing') { if (drawingAtWorld(o, wx, wy)) return o; continue; }
       const b = objectBox(o);
-      if (wx >= b.x && wx <= b.x + b.w && wy >= b.y && wy <= b.y + b.h) return o;
+      const [lx, ly] = turnPoint(o, wx, wy, true);
+      if (lx >= b.x && lx <= b.x + b.w && ly >= b.y && ly <= b.y + b.h) return o;
     }
     return null;
   }
@@ -267,7 +302,7 @@
   }
   function linkAtWorld(wx, wy) {
     const objects = work.objects || [];
-    const byId = new Map(objects.map(o => [o.id, objectBox(o)]));
+    const byId = new Map(objects.map(o => [o.id, worldBox(o)]));
     for (const link of work.links || []) {
       const a = byId.get(link.from), b = byId.get(link.to);
       if (!a || !b) continue;
@@ -317,7 +352,11 @@
     const size = Math.max(8, o.font_size || 28);
     const offset = (o.callout || 0) > 0 ? 30 : 0;
     const width = Math.max(20, (o.w || 0) - offset);
-    const font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${size}px Inter, system-ui, sans-serif`;
+    // The author's font is named, not embedded: a reader without it sees Inter
+    // or their own sans. Quotes and slashes never reach the CSS string.
+    const chosen = String(o.font_family || '').replace(/["\\;]/g, '').trim();
+    const family = `${chosen ? `"${chosen}", ` : ''}Inter, system-ui, sans-serif`;
+    const font = `${o.italic ? 'italic ' : ''}${o.bold ? 'bold ' : ''}${size}px ${family}`;
     ctx.font = font;
     layout = { font, size, offset, width, lineH: size * 1.35,
                align: o.align === 1 ? 'center' : o.align === 2 ? 'right' : 'left',
@@ -390,7 +429,7 @@
     const callout = (o.callout || 0) > 0;
     const layout = textLayout(o);
     ctx.font = layout.font;
-    ctx.fillStyle = '#e5e5e5';
+    ctx.fillStyle = /^#[0-9a-f]{6}$/i.test(o.text_color || '') ? o.text_color : '#e5e5e5';
     ctx.textBaseline = 'top';
     ctx.textAlign = layout.align;
     const x = b.x + layout.offset + (layout.align === 'center' ? layout.width / 2
@@ -415,20 +454,22 @@
   function drawShapeObject(o) {
     const b = objectBox(o);
     const fill = parseColor(o.fill, 'transparent');
-    const stroke = parseColor(o.stroke, '#93a9d2');
-    ctx.lineWidth = Math.max(0.5, o.stroke_width || 2);
+    // As in the app: no stored stroke means none, and a width of 0 is a hairline.
+    const stroke = parseColor(o.stroke, null);
+    ctx.lineWidth = Math.max(0.5, o.stroke_width === undefined ? 2 : o.stroke_width);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.fillStyle = fill || 'transparent';
-    ctx.strokeStyle = stroke || '#93a9d2';
+    ctx.strokeStyle = stroke || 'transparent';
     const shape = o.shape || 'rect';
     if (shape === 'line' || shape === 'arrow') {
-      const pts = o.points && o.points.length >= 2 ? o.points : [{}, {}];
-      const first = pts[0], last = pts[pts.length - 1];
-      const from = { x: o.x + (first.x || 0) * o.w, y: o.y + (first.y === undefined ? 0.5 : first.y) * o.h };
-      const to = { x: o.x + (last.x === undefined ? 1 : last.x) * o.w, y: o.y + (last.y === undefined ? 0.5 : last.y) * o.h };
-      ctx.beginPath(); ctx.moveTo(from.x, from.y); ctx.lineTo(to.x, to.y); ctx.stroke();
-      if (shape === 'arrow') { ctx.fillStyle = stroke; drawArrowHead(ctx, [from.x, from.y], [to.x, to.y], 10); }
+      if (!stroke) return;
+      const pts = (o.points && o.points.length >= 2 ? o.points : [[0, 0.5], [1, 0.5]])
+        .map(p => [b.x + p[0] * b.w, b.y + p[1] * b.h]);
+      ctx.beginPath();
+      pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+      ctx.stroke();
+      if (shape === 'arrow') { ctx.fillStyle = stroke; drawArrowHead(ctx, pts[pts.length - 2], pts[pts.length - 1], 10); }
       return;
     }
     ctx.beginPath();
@@ -441,8 +482,7 @@
       ctx.closePath();
     } else ctx.rect(b.x, b.y, b.w, b.h);
     if (fill && fill !== 'transparent') ctx.fill();
-    if (stroke && shape !== 'frame') ctx.stroke();
-    else if (stroke) ctx.stroke();
+    if (stroke) ctx.stroke();
   }
   function cssColor(value) {
     if (!Array.isArray(value) || value.length !== 4) return null;
@@ -696,8 +736,12 @@
     const fromBox = boxes[o.from_id], toBox = boxes[o.to_id];
     if (fromBox && toBox) {
       const fp = o.from_port || [0.5, 0.5], tp = o.to_port || [0.5, 0.5];
-      from = [fromBox.x + fp[0] * fromBox.w, fromBox.y + fp[1] * fromBox.h];
-      to = [toBox.x + tp[0] * toBox.w, toBox.y + tp[1] * toBox.h];
+      const port = (object, p) => {
+        const box = objectBox(object);
+        return turnPoint(object, box.x + p[0] * box.w, box.y + p[1] * box.h);
+      };
+      from = port(fromBox.object, fp);
+      to = port(toBox.object, tp);
     } else if (o.points && o.points.length >= 2) {
       const first = o.points[0], last = o.points[o.points.length - 1];
       from = [o.x + first[0] * o.w, o.y + first[1] * o.h];
@@ -739,12 +783,13 @@
     const boxes = {};
     for (const o of scene.objects || []) {
       if (o.kind === 'connector') continue;
-      boxes[o.id] = objectBox(o);
+      boxes[o.id] = { ...worldBox(o), object: o };
     }
     for (const o of scene.objects || []) {
       const b = objectBox(o);
       context.save();
       if ((o.opacity === undefined ? 1 : o.opacity) < 0.999) context.globalAlpha *= Math.max(0, o.opacity);
+      turnContext(o);
       applyMask(o, b);
       if (o.kind === 'text' || o.kind === 'label') drawTextObject(o);
       else if (o.kind === 'source') drawSourceObject(o);
@@ -797,7 +842,11 @@
       const outlined = (scene.objects || []).find(o => o.id === id);
       if (outlined && outlined.canvas_board) continue;
       context.strokeStyle = '#93a9d2'; context.lineWidth = 1.5 / Math.max(0.01, s);
-      context.strokeRect(b.x - 2 / s, b.y - 2 / s, b.w + 4 / s, b.h + 4 / s);
+      const box = objectBox(b.object);
+      context.save();
+      turnContext(b.object);
+      context.strokeRect(box.x - 2 / s, box.y - 2 / s, box.w + 4 / s, box.h + 4 / s);
+      context.restore();
     }
     context.restore();
   }
@@ -847,8 +896,18 @@
     const shift = (layout.lineH - ascent - descent) / 2 + top.fontBoundingBoxAscent;
     return Number.isFinite(shift) ? shift : 0;
   }
+  // Turns a DOM element with its object: its transform origin is the object's
+  // pivot, given from the element's own top left corner.
+  function turnElement(el, o, left, top) {
+    const degrees = rotationOf(o);
+    if (!degrees) return;
+    const b = objectBox(o);
+    el.style.transformOrigin = `${b.x + b.w / 2 - left}px ${b.y + b.h / 2 - top}px`;
+    el.style.transform = `rotate(${degrees}deg)`;
+  }
   function placeBox(el, o) {
     const b = objectBox(o);
+    turnElement(el, o, b.x, b.y);
     el.style.left = `${b.x}px`; el.style.top = `${b.y}px`;
     el.style.width = `${b.w}px`; el.style.height = `${b.h}px`;
   }
@@ -859,6 +918,7 @@
       const layout = textLayout(o);
       const el = addWorldText(parent, layout, (o.x || 0) + layout.offset,
                               (o.y || 0) - topShift(layout));
+      turnElement(el, o, parseFloat(el.style.left), parseFloat(el.style.top));
       if ((o.callout || 0) > 0) el.setAttribute('aria-label', `${o.callout}. ${o.text}`);
     } else if (o.kind === 'visual') {
       const labels = ((o.visual_display || {}).items || [])
@@ -870,6 +930,7 @@
         const layout = labelLayout(item);
         addWorldText(figure, layout, item.x, layout.top);
       }
+      turnElement(figure, o, 0, 0); // its labels are placed from the sheet's corner
       parent.appendChild(figure);
     } else if (o.kind === 'drawing') {
       const image = document.createElement('div');
@@ -909,7 +970,7 @@
     const before = [], after = [], inView = views.map(() => []);
     const rects = views.map(viewRect);
     for (const o of work.objects || []) {
-      const b = objectBox(o), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      const b = worldBox(o), cx = b.x + b.w / 2, cy = b.y + b.h / 2;
       let best = -1;
       rects.forEach((r, i) => {
         const shown = (views[i].targets || []).includes(o.id)
@@ -1023,7 +1084,7 @@
     let reveal = null;
     for (const o of work.objects || []) {
       if (!ids.has(o.id)) continue;
-      const b = objectBox(o);
+      const b = worldBox(o);
       reveal = reveal ? {
         x: Math.min(reveal.x, b.x), y: Math.min(reveal.y, b.y),
         w: Math.max(reveal.x + reveal.w, b.x + b.w) - Math.min(reveal.x, b.x),
@@ -1501,8 +1562,9 @@
       if (!objects.length) return null;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const o of objects) {
-        minX = Math.min(minX, o.x || 0); minY = Math.min(minY, o.y || 0);
-        maxX = Math.max(maxX, (o.x || 0) + (o.w || 0)); maxY = Math.max(maxY, (o.y || 0) + (o.h || 0));
+        const b = worldBox(o);
+        minX = Math.min(minX, b.x); minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
       }
       if (Number.isFinite(minX)) origin = [minX, minY];
       const linkIds = new Set(group.links || []);
@@ -1644,7 +1706,7 @@
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'item';
       const pack = { ...o };
-      const b = objectBox(o);
+      const b = worldBox(o);
       const group = (work.groups || []).find(g => (g.objects || []).includes(o.id));
       const links = (work.links || []).filter(l => l.from === o.id || l.to === o.id);
       let title = o.kind;
@@ -1655,6 +1717,7 @@
       else if (o.kind === 'shape') { title = `Vector shape · ${o.shape}`; detail += o.stroke_width ? ` · stroke ${o.stroke_width}` : ''; }
       else if (o.kind === 'drawing') { title = (o.canvas_board ? 'Canvas ink board · ' : 'Native drawing · ') + `${(o.strokes || []).length} strokes`; }
       else if (o.kind === 'connector') { title = 'Connector'; detail = o.from_id ? `${o.from_id} → ${o.to_id}` : 'free points'; }
+      if (rotationOf(o)) detail += ` · turned ${rotationOf(o)}°`;
       button.textContent = title;
       const small = document.createElement('small');
       small.textContent = detail + (group ? ' · group ' + (group.name || group.id) : '') + (links.length ? ' · ' + links.map(l => l.label || 'supports').join(', ') : '');

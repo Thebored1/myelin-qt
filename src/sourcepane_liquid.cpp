@@ -28,7 +28,6 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QIcon>
-#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>

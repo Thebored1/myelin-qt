@@ -9,13 +9,13 @@
 
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "canvascuration.h"
 #include "canvasstore.h"
 #include "canvaswidget.h"
 #include "historystore.h"
 
 #include <QAction>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -326,7 +326,7 @@ void MainWindow::renameCanvasView(int row)
 {
     if (!m_canvas || row < 0 || row >= m_canvas->views().size()) return;
     bool ok = false;
-    const QString name = QInputDialog::getText(
+    const QString name = InWindow::getText(
         this, tr("Name view"),
         tr("Name for view %1 (shown to readers; leave empty for “View %1”):").arg(row + 1),
         QLineEdit::Normal, m_canvas->views().at(row).name, &ok);
@@ -343,7 +343,7 @@ void MainWindow::captureCanvasStage()
     if (!promptStageMetadata(this, &name, &role, &decision, &show)) return;
     QString error;
     if (!m_canvas->captureStage(name, role, decision, show, QByteArray(), &error)) {
-        QMessageBox::warning(this, tr("Capture stage"),
+        InWindow::warning(this, tr("Capture stage"),
                              error.isEmpty() ? tr("Could not capture this stage.") : error);
         return;
     }
@@ -360,7 +360,7 @@ void MainWindow::retainCanvasAlternative()
     if (!promptAlternativeMetadata(this, &name, &status, &decision, &show)) return;
     QString error;
     if (!m_canvas->retainSelectionAlternative(name, status, decision, show, &error)) {
-        QMessageBox::warning(this, tr("Retain alternative"),
+        InWindow::warning(this, tr("Retain alternative"),
                              error.isEmpty() ? tr("Could not retain this selection.") : error);
         return;
     }
@@ -385,7 +385,7 @@ void MainWindow::compareCanvasAlternatives()
             }
             return ok;
         }, this);
-    dialog.exec();
+    InWindow::exec(dialog);
     updateCanvasActions();
 }
 
@@ -393,7 +393,7 @@ void MainWindow::manageCanvasStages()
 {
     if (!m_canvas) return;
     StageManagerDialog dialog(m_canvas, [this] { openCanvasHistory(); }, this);
-    dialog.exec();
+    InWindow::exec(dialog);
     saveCurrentCanvas();
     updateCanvasActions();
 }
@@ -407,5 +407,5 @@ void MainWindow::openCanvasProcess()
         [this](const QString &path, int page, const QRectF &rect) {
             showSourceExcursion(path, page, rect);
         }, this);
-    dialog.exec();
+    InWindow::exec(dialog, InWindow::Style::Page);
 }

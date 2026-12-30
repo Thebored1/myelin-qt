@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
@@ -34,7 +35,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -242,7 +242,7 @@ void MainWindow::openSearchResult(const QString &noteId, const QString &path, in
             SourceExcursionDialog dialog(path, QImage(), QSizeF(), QRectF(),
                                          qMax(0, page), m_history, this);
             dialog.showSearchHit(path, qMax(0, page), query);
-            dialog.exec();
+            InWindow::exec(dialog, InWindow::Style::Page);
         }
         return;
     }
@@ -277,7 +277,7 @@ void MainWindow::openParagraph(const ParagraphHit &hit)
                                      qMax(0, hit.page), m_history, this);
         dialog.showSearchHit(hit.path, qMax(0, hit.page), QString(), hit.start, hit.end,
                              hit.ocrDerived);
-        dialog.exec();
+        InWindow::exec(dialog, InWindow::Style::Page);
         return;
     }
     if (isDocument) {

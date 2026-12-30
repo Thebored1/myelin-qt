@@ -1,0 +1,15 @@
+{
+  "schema_version": 4,
+  "id": "canvas-v4-legacy",
+  "title": "Legacy v4 fixture",
+  "created": "2026-01-01T00:00:00.000",
+  "modified": "2026-01-01T00:00:00.000",
+  "objects": [
+    {"id": "words", "kind": "text", "x": 40, "y": 60, "w": 300, "h": 60, "text": "Upright words",
+     "font_size": 28, "bold": true, "italic": false, "align": 1, "page": 0,
+     "rotation": 45, "text_color": "red", "font_family": "Stray"},
+    {"id": "ink", "kind": "drawing", "x": 0, "y": 0, "w": 1080, "h": 1440, "canvas_board": true,
+     "strokes": [{"id": "s", "points": [[0.1, 0.2], [0.8, 0.6]], "color": "#b4c2dc", "width": 4}]}
+  ],
+  "groups": [], "views": [], "links": [], "sources": [], "source_hashes": {}
+}

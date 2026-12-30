@@ -116,6 +116,27 @@ bool migrateV3ToV4(QJsonObject &json, QString *error)
     return true;
 }
 
+bool migrateV4ToV5(QJsonObject &json, QString *error)
+{
+    // v5 adds optional text colour, font family and rotation. v4 objects have
+    // none of them; drop any stray field so an old Work looks as it did.
+    QJsonArray objects = json.value(QStringLiteral("objects")).toArray();
+    bool changed = false;
+    for (int i = 0; i < objects.size(); ++i) {
+        QJsonObject object = objects.at(i).toObject();
+        for (const char *key : {"text_color", "font_family", "rotation"}) {
+            if (!object.contains(QLatin1String(key))) continue;
+            object.remove(QLatin1String(key));
+            objects[i] = object;
+            changed = true;
+        }
+    }
+    if (changed) json.insert(QStringLiteral("objects"), objects);
+    json.insert(QStringLiteral("schema_version"), 5);
+    Q_UNUSED(error);
+    return true;
+}
+
 } // namespace
 
 namespace CanvasMigrations {
@@ -136,6 +157,8 @@ bool migrate(QJsonObject &json, QString *error)
             if (!migrateV2ToV3(json, error)) return false;
         } else if (version == 3) {
             if (!migrateV3ToV4(json, error)) return false;
+        } else if (version == 4) {
+            if (!migrateV4ToV5(json, error)) return false;
         }
         ++version;
         json.insert(QStringLiteral("schema_version"), version);
@@ -176,6 +199,24 @@ bool validate(const QJsonObject &json, QString *error)
             const ushort u = c.unicode();
             if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || (u >= 'A' && u <= 'F')))
                 return false;
+        }
+        return true;
+    };
+    // "#rrggbb", so every reader paints the same colour.
+    auto isHexColor = [](const QString &text) {
+        if (text.size() != 7 || text.at(0) != QLatin1Char('#')) return false;
+        for (int i = 1; i < 7; ++i) {
+            const ushort u = text.at(i).toLower().unicode();
+            if (!((u >= '0' && u <= '9') || (u >= 'a' && u <= 'f'))) return false;
+        }
+        return true;
+    };
+    // A plain family name: it ends up inside a quoted CSS font in exports.
+    auto isFontFamily = [](const QString &text) {
+        if (text.trimmed().isEmpty() || text.size() > 128) return false;
+        for (QChar c : text) {
+            if (c.unicode() < 0x20 || c == QLatin1Char('"') || c == QLatin1Char('\\')
+                || c == QLatin1Char(';')) return false;
         }
         return true;
     };
@@ -242,6 +283,25 @@ bool validate(const QJsonObject &json, QString *error)
         if (object.value(QStringLiteral("w")).toDouble() <= 0
             || object.value(QStringLiteral("h")).toDouble() <= 0) {
             return fail(error, QStringLiteral("Canvas object %1 must have positive size").arg(id));
+        }
+        if (object.contains(QStringLiteral("rotation"))) {
+            const QJsonValue rotation = object.value(QStringLiteral("rotation"));
+            if (!finiteNumber(rotation) || std::abs(rotation.toDouble()) > 360.0) {
+                return fail(error, QStringLiteral("Canvas object %1 has invalid rotation").arg(id));
+            }
+            if (rotation.toDouble() != 0.0
+                && (kind == QLatin1String("connector")
+                    || object.value(QStringLiteral("canvas_board")).toBool())) {
+                return fail(error, QStringLiteral("Canvas object %1 cannot be rotated").arg(id));
+            }
+        }
+        const QJsonValue textColor = object.value(QStringLiteral("text_color"));
+        if (!textColor.isUndefined() && !isHexColor(textColor.toString())) {
+            return fail(error, QStringLiteral("Canvas object %1 has invalid text_color").arg(id));
+        }
+        const QJsonValue fontFamily = object.value(QStringLiteral("font_family"));
+        if (!fontFamily.isUndefined() && !isFontFamily(fontFamily.toString())) {
+            return fail(error, QStringLiteral("Canvas object %1 has invalid font_family").arg(id));
         }
         if (object.contains(QStringLiteral("opacity"))) {
             const QJsonValue op = object.value(QStringLiteral("opacity"));

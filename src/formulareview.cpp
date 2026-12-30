@@ -1,5 +1,6 @@
 #include "formulareview.h"
 
+#include "inwindow.h"
 #include "historydialog.h"
 #include "historystore.h"
 #include "latexrender.h"
@@ -339,7 +340,7 @@ FormulaReviewPanel::FormulaReviewPanel(FormulaCorrections *corrections, const QS
                              tr("Formula corrections — %1").arg(QFileInfo(m_path).fileName()),
                              [this](qint64 id) { return m_corrections->restoreHistoryRevision(id); },
                              this);
-        dialog.exec();
+        InWindow::exec(dialog);
         updateButtons();
     });
     auto *saveKey = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), this);

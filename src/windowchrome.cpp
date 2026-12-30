@@ -295,6 +295,7 @@ class EdgeGrip : public QWidget
 public:
     EdgeGrip(Qt::Edges edges, QWidget *parent) : QWidget(parent), m_edges(edges)
     {
+        setObjectName(QStringLiteral("EdgeGrip"));
         const bool horizontal = edges & (Qt::LeftEdge | Qt::RightEdge);
         const bool vertical = edges & (Qt::TopEdge | Qt::BottomEdge);
         if (horizontal && vertical) {

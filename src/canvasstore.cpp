@@ -17,6 +17,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <cmath>
 
 namespace {
 QJsonArray rectArray(const QRectF &r)
@@ -94,6 +95,53 @@ CanvasStroke CanvasStroke::fromJson(const QJsonObject &json)
     return stroke;
 }
 
+namespace {
+QPointF turned(const QPointF &point, const QPointF &pivot, qreal degrees)
+{
+    const qreal angle = degrees * M_PI / 180.0;
+    const qreal c = std::cos(angle), s = std::sin(angle);
+    const QPointF d = point - pivot;
+    return QPointF(pivot.x() + d.x() * c - d.y() * s, pivot.y() + d.x() * s + d.y() * c);
+}
+} // namespace
+
+qreal CanvasObject::normalizedRotation(qreal degrees)
+{
+    if (!std::isfinite(degrees)) return 0;
+    qreal value = std::fmod(degrees, 360.0);
+    if (value < 0) value += 360.0;
+    value = std::round(value * 100.0) / 100.0;
+    return value >= 360.0 ? 0.0 : value;
+}
+
+QPointF CanvasObject::toWorld(const QPointF &local) const
+{
+    return isRotated() ? turned(local, pivot(), rotation) : local;
+}
+
+QPointF CanvasObject::toLocal(const QPointF &world) const
+{
+    return isRotated() ? turned(world, pivot(), -rotation) : world;
+}
+
+QPolygonF CanvasObject::worldPolygon(const QRectF &local) const
+{
+    return QPolygonF{toWorld(local.topLeft()), toWorld(local.topRight()),
+                     toWorld(local.bottomRight()), toWorld(local.bottomLeft())};
+}
+
+QRectF CanvasObject::worldRect(const QRectF &local) const
+{
+    return isRotated() ? worldPolygon(local).boundingRect() : local;
+}
+
+QRectF CanvasObject::localRect(const QRectF &world) const
+{
+    if (!isRotated()) return world;
+    return QPolygonF{toLocal(world.topLeft()), toLocal(world.topRight()),
+                     toLocal(world.bottomRight()), toLocal(world.bottomLeft())}.boundingRect();
+}
+
 QJsonObject CanvasObject::toJson() const
 {
     QJsonObject o{
@@ -120,6 +168,9 @@ QJsonObject CanvasObject::toJson() const
         o.insert(QStringLiteral("source_rect"), rectArray(sourceRect));
     }
     if (callout > 0) o.insert(QStringLiteral("callout"), callout);
+    if (!textColor.isEmpty()) o.insert(QStringLiteral("text_color"), textColor);
+    if (!fontFamily.isEmpty()) o.insert(QStringLiteral("font_family"), fontFamily);
+    if (isRotated()) o.insert(QStringLiteral("rotation"), rotation);
     if (!qFuzzyCompare(opacity, 1.0)) o.insert(QStringLiteral("opacity"), opacity);
     if (grayscale) o.insert(QStringLiteral("grayscale"), true);
     if (mask != QLatin1String("none")) o.insert(QStringLiteral("mask"), mask);
@@ -160,6 +211,8 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.bold = json.value(QStringLiteral("bold")).toBool();
     o.italic = json.value(QStringLiteral("italic")).toBool();
     o.align = qBound(0, json.value(QStringLiteral("align")).toInt(), 2);
+    o.textColor = json.value(QStringLiteral("text_color")).toString();
+    o.fontFamily = json.value(QStringLiteral("font_family")).toString();
     o.sourcePath = json.value(QStringLiteral("source_path")).toString();
     o.sourceSha256 = shaFromHex(json.value(QStringLiteral("source_sha256")));
     o.sourceId = json.value(QStringLiteral("source_id")).toString();
@@ -198,6 +251,9 @@ CanvasObject CanvasObject::fromJson(const QJsonObject &json)
     o.data = json.value(QStringLiteral("data")).toObject();
     o.recipe = json.value(QStringLiteral("recipe")).toObject();
     o.canvasBoard = json.value(QStringLiteral("canvas_board")).toBool(false);
+    if (o.canRotate()) {
+        o.rotation = normalizedRotation(json.value(QStringLiteral("rotation")).toDouble());
+    }
     for (const QJsonValue &value : json.value(QStringLiteral("strokes")).toArray()) {
         o.strokes.append(CanvasStroke::fromJson(value.toObject()));
     }

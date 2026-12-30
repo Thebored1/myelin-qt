@@ -156,9 +156,10 @@ CanvasWidget::DraftTargetPlan CanvasWidget::planDraftTarget() const
 {
     DraftTargetPlan plan;
     if (m_draftStrokePoints.isEmpty()) return plan;
-    const QPointF first = m_draftStrokePoints.first();
+    const QVector<QPointF> points = draftPoints();
+    const QPointF first = points.first();
     qreal minX = first.x(), maxX = first.x(), minY = first.y(), maxY = first.y();
-    for (const QPointF &point : std::as_const(m_draftStrokePoints)) {
+    for (const QPointF &point : points) {
         minX = qMin(minX, point.x());
         maxX = qMax(maxX, point.x());
         minY = qMin(minY, point.y());
@@ -192,6 +193,12 @@ CanvasWidget::DraftTargetPlan CanvasWidget::planDraftTarget() const
     } else if (targetIndex >= 0) {
         plan.oldBounds = m_canvas.objects.at(targetIndex).bounds();
         const QRectF expanded = plan.oldBounds.united(padded);
+        if (m_canvas.objects.at(targetIndex).isRotated()) {
+            // Upright coordinates of a turned panel: the sheet's edges do not
+            // apply to them.
+            plan.newBounds = expanded;
+            return plan;
+        }
         const qreal left = qBound<qreal>(0.0, expanded.left(), CanvasWork::kWidth);
         const qreal right = qMin<qreal>(CanvasWork::kWidth, expanded.right());
         const qreal width = qMin<qreal>(CanvasWork::kWidth, qMax<qreal>(20.0, right - left));
@@ -203,6 +210,17 @@ CanvasWidget::DraftTargetPlan CanvasWidget::planDraftTarget() const
     return plan;
 }
 
+QVector<QPointF> CanvasWidget::draftPoints() const
+{
+    const int target = objectIndexForId(m_drawTargetId);
+    if (target < 0 || !m_canvas.objects.at(target).isRotated()) return m_draftStrokePoints;
+    const CanvasObject &object = m_canvas.objects.at(target);
+    QVector<QPointF> out;
+    out.reserve(m_draftStrokePoints.size());
+    for (const QPointF &point : m_draftStrokePoints) out.append(object.toLocal(point));
+    return out;
+}
+
 CanvasStroke CanvasWidget::draftStrokeForBounds(const QRectF &bounds) const
 {
     CanvasStroke stroke;
@@ -211,8 +229,9 @@ CanvasStroke CanvasWidget::draftStrokeForBounds(const QRectF &bounds) const
                                               : m_brushColor.name(QColor::HexRgb);
     stroke.width = m_brushWidth;
     stroke.opacity = m_brushOpacity;
-    stroke.points.reserve(m_draftStrokePoints.size());
-    for (const QPointF &point : std::as_const(m_draftStrokePoints)) {
+    const QVector<QPointF> points = draftPoints();
+    stroke.points.reserve(points.size());
+    for (const QPointF &point : points) {
         stroke.points.append(QPointF(
             qBound<qreal>(0.0, (point.x() - bounds.x()) / qMax<qreal>(0.001, bounds.width()), 1.0),
             qBound<qreal>(0.0, (point.y() - bounds.y()) / qMax<qreal>(0.001, bounds.height()), 1.0)));
@@ -263,8 +282,9 @@ void CanvasWidget::endDraftStroke()
     const CanvasStroke stroke = draftStrokeForBounds(newBounds);
 
     if (targetIndex >= 0) {
-        unindexObject(targetIndex, oldBounds);
+        unindexObject(targetIndex, objectBounds(targetIndex));
         CanvasObject &object = m_canvas.objects[targetIndex];
+        const QPointF centre = object.toWorld(newBounds.center());
         // Board growth and panel expansion remap every existing stroke from
         // old bounds into the new bounds so world-space ink never moves.
         remapStrokePoints(object, oldBounds, newBounds);
@@ -272,6 +292,12 @@ void CanvasWidget::endDraftStroke()
         object.y = newBounds.y();
         object.w = newBounds.width();
         object.h = newBounds.height();
+        if (object.isRotated()) {
+            // Growing moves the pivot: put the centre back where it was on the
+            // sheet, so ink already drawn does not move.
+            object.x = centre.x() - object.w / 2;
+            object.y = centre.y() - object.h / 2;
+        }
         if (boardTarget) object.canvasBoard = true;
         object.strokes.append(stroke);
         clearVisualCache(object.id);
@@ -306,7 +332,7 @@ void CanvasWidget::eraseStrokeAt(const QPointF &world)
     if (world.x() < 0 || world.x() > CanvasWork::kWidth || world.y() < 0) return;
     const qreal radius = qMax<qreal>(8.0, m_brushWidth * 1.8);
     auto hitsStroke = [&world, radius](const CanvasObject &object, const CanvasStroke &stroke) {
-        return strokeHitTest(object, stroke, world, radius);
+        return strokeHitTest(object, stroke, object.toLocal(world), radius);
     };
     bool anyHit = false;
     for (const CanvasObject &object : std::as_const(m_canvas.objects)) {
@@ -415,8 +441,23 @@ void CanvasWidget::mousePressEvent(QMouseEvent *event)
         const int primary = primaryIndex();
         if (primary >= 0 && selected.size() == 1
             && !m_canvas.objects.at(primary).canvasBoard) {
+            const CanvasObject &object = m_canvas.objects.at(primary);
+            if (object.canRotate()
+                && QLineF(rotateHandle(primary), m_pressView).length() <= kHandlePx) {
+                m_drag = Drag::RotateObject;
+                m_dragStartRotation = object.rotation;
+                const QPointF arm = m_pressWorld - object.pivot();
+                m_dragStartAngle = std::atan2(arm.y(), arm.x()) * 180.0 / M_PI;
+                m_dragOldBounds = objectBounds(primary);
+                m_dragBefore = currentHistoryEntry();
+                m_dragChanged = false;
+                event->accept();
+                return;
+            }
             const QRectF bounds = objectBounds(primary);
-            const QPointF handle = worldToViewport(bounds.bottomRight());
+            const QPointF handle = object.isRotated()
+                ? worldToViewport(object.toWorld(objectLocalRect(primary).bottomRight()))
+                : worldToViewport(bounds.bottomRight());
             if (QLineF(handle, m_pressView).length() <= kHandlePx) {
                 m_drag = Drag::ResizeObject;
                 m_dragStartW = m_canvas.objects.at(primary).w;
@@ -558,11 +599,10 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
             const QPointF start = m_dragStartPositions.value(index, QPointF(m_canvas.objects.at(index).x,
                                                                           m_canvas.objects.at(index).y));
             const CanvasObject &object = m_canvas.objects.at(index);
-            const QRectF b = object.isTextLike()
-                ? QRectF(start.x() + dx, start.y() + dy, object.w,
-                         qMax<qreal>(object.h, objectBounds(index).height()))
-                : QRectF(start.x() + dx, start.y() + dy, object.w, object.h);
-            proposed = proposed.united(b);
+            const QRectF b = object.isRotated() ? object.worldRect(objectLocalRect(index))
+                                                : objectLocalRect(index);
+            proposed = proposed.united(b.translated(start.x() + dx - object.x,
+                                                    start.y() + dy - object.y));
         }
         const QPointF snap = snappedMoveDelta(proposed, moving);
         dx += snap.x();
@@ -601,13 +641,55 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         m_drag = Drag::None;
         return;
     }
+    const bool rotating = m_drag == Drag::RotateObject;
     if (!m_dragChanged && m_history) {
-        pushUndoSnapshot(QStringLiteral("Resize object"), true);
+        pushUndoSnapshot(rotating ? QStringLiteral("Rotate object")
+                                  : QStringLiteral("Resize object"), true);
     }
     m_dragChanged = true;
     const qreal oldBottom = objectBounds(index).bottom();
     unindexObject(index, m_dragOldBounds);
     CanvasObject &object = m_canvas.objects[index];
+    auto finishDrag = [&] {
+        const QRectF newBounds = objectBounds(index);
+        m_dragOldBounds = newBounds;
+        indexObject(index, newBounds);
+        if (newBounds.bottom() > oldBottom) {
+            m_contentHeight = qMax(m_contentHeight, newBounds.bottom() + 160);
+        }
+        update();
+        event->accept();
+    };
+    if (rotating) {
+        const QPointF arm = world - object.pivot();
+        const qreal angle = std::atan2(arm.y(), arm.x()) * 180.0 / M_PI;
+        qreal next = m_dragStartRotation + angle - m_dragStartAngle;
+        if (event->modifiers() & Qt::ShiftModifier) {
+            next = std::round(next / 15.0) * 15.0;
+        } else {
+            // Settle on upright and quarter turns when close.
+            const qreal quarter = std::round(next / 90.0) * 90.0;
+            next = qAbs(next - quarter) <= 2.0 ? quarter : std::round(next * 2.0) / 2.0;
+        }
+        object.rotation = CanvasObject::normalizedRotation(next);
+        finishDrag();
+        return;
+    }
+    if (object.isRotated()) {
+        // The pointer moves the corner along the object's own axes and the
+        // opposite corner stays where it is on the sheet. No edge snapping:
+        // the edges are not parallel to anything they could snap to.
+        const QPointF delta = object.toLocal(world) - object.toLocal(m_pressWorld);
+        const QPointF anchor = object.toWorld(object.bounds().topLeft());
+        object.w = qBound<qreal>(40, m_dragStartW + delta.x(), CanvasWork::kWidth);
+        if (!object.isTextLike()) object.h = qMax<qreal>(30, m_dragStartH + delta.y());
+        const QPointF moved = object.toWorld(object.bounds().topLeft());
+        object.x += anchor.x() - moved.x();
+        object.y += anchor.y() - moved.y();
+        if (object.isTextLike()) m_textCaches.remove(object.id);
+        finishDrag();
+        return;
+    }
     qreal nextW = qMax<qreal>(40, m_dragStartW + (world.x() - m_pressWorld.x()));
     qreal nextH = qMax<qreal>(30, m_dragStartH + (world.y() - m_pressWorld.y()));
     // Snap the resized right/bottom edges to the canvas and nearby objects.
@@ -639,12 +721,7 @@ void CanvasWidget::mouseMoveEvent(QMouseEvent *event)
         object.h = qMax<qreal>(30, nextH);
     }
     if (object.isTextLike()) m_textCaches.remove(object.id);
-    const QRectF newBounds = objectBounds(index);
-    m_dragOldBounds = newBounds;
-    indexObject(index, newBounds);
-    if (newBounds.bottom() > oldBottom) m_contentHeight = qMax(m_contentHeight, newBounds.bottom() + 160);
-    update();
-    event->accept();
+    finishDrag();
 }
 
 void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
@@ -687,10 +764,19 @@ void CanvasWidget::mouseReleaseEvent(QMouseEvent *event)
     if (event->button() == Qt::LeftButton && m_drag != Drag::None) {
         const Drag finished = m_drag;
         m_drag = Drag::None;
-        if (finished == Drag::MoveObject || finished == Drag::ResizeObject) {
+        if (finished == Drag::MoveObject || finished == Drag::ResizeObject
+            || finished == Drag::RotateObject) {
             const bool changed = m_dragChanged;
             m_dragChanged = false;
             if (changed) {
+                const int turned = primaryIndex();
+                if (finished != Drag::MoveObject && turned >= 0) {
+                    if (m_canvas.objects.at(turned).isRotated()) {
+                        clampObjectToSheet(m_canvas.objects[turned]);
+                    }
+                    // The panel shows the angle and size the drag ended on.
+                    if (finished == Drag::RotateObject) emit selectionChanged();
+                }
                 rebuildSpatialIndex(); // anchored connectors follow their endpoints
                 recomputeContentHeight();
                 if (m_history) flushPendingHistory();

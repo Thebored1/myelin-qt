@@ -17,6 +17,7 @@
 #include "paragraphindex.h"
 #include "paragraphrank.h"
 #include "homewidgets.h"
+#include "inwindow.h"
 #include "pdfselectionview.h"
 #include "formulastore.h"
 #include "liquidview.h"
@@ -457,6 +458,19 @@ int main(int argc, char **argv)
 
     // 2. Full window render (theme / painting cost).
     results.append({"full window render", medianMs(30, [&] { window.grab(); }), 6});
+
+    // 3b. A question over the note, shown, painted and closed again.
+    results.append({"panel in the window, open + close", medianMs(20, [&] {
+        auto *box = new QMessageBox(QMessageBox::Question, QStringLiteral("Delete note"),
+                                    QStringLiteral("Delete “Bench”? This cannot be undone."),
+                                    QMessageBox::Yes | QMessageBox::No, &window);
+        InWindow::open(box);
+        QApplication::processEvents();
+        window.repaint();
+        box->reject();
+        QApplication::processEvents();
+        QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }), 40});
 
     // Home's global search field: typing only arms the debounced filter and
     // media searches; the GUI step must stay tiny (queries run off-thread).
@@ -1089,6 +1103,37 @@ int main(int argc, char **argv)
                 sendPinch(&canvas, QPointF(450, 350), (++pinchStep % 2) ? 0.04 : -0.04);
                 canvas.repaint();
             }), 6});
+        }
+
+        {
+            // Turning an object by its handle: one object changes per move.
+            const CanvasObject target = canvas.canvas().objects.at(1);
+            canvas.selectObjects({target.id});
+            const QPointF centre = canvas.worldToViewport(target.pivot());
+            const QPointF handle = canvas.worldToViewport(QPointF(target.pivot().x(), target.y))
+                - QPointF(0, 26);
+            auto send = [&](QEvent::Type type, const QPointF &at) {
+                QMouseEvent event(type, at, canvas.mapToGlobal(at),
+                                  type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+                                  type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton,
+                                  Qt::NoModifier);
+                QApplication::sendEvent(&canvas, &event);
+            };
+            send(QEvent::MouseButtonPress, handle);
+            int turnStep = 0;
+            results.append({"canvas rotate drag + paint", medianMs(30, [&] {
+                const double a = -M_PI / 2 + 0.05 * (++turnStep);
+                send(QEvent::MouseMove, centre + QPointF(std::cos(a), std::sin(a)) * 80);
+                canvas.repaint();
+            }), 6});
+            const bool turned = canvas.canvas().objects.at(1).rotation != 0;
+            send(QEvent::MouseButtonRelease, centre + QPointF(0, -80));
+            if (!turned) {
+                std::fprintf(stderr, "perf-bench: the rotate handle was not hit\n");
+                return 2;
+            }
+            while (canvas.canUndo()) canvas.undo();
+            canvas.selectObjects({});
         }
 
         canvas.setMode(CanvasWidget::Mode::Read);

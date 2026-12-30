@@ -1,5 +1,6 @@
 #include "pdfselectionview.h"
 
+#include "inwindow.h"
 #include "pinchzoom.h"
 #include "theme.h"
 #include "pdfiumlib.h"
@@ -8,7 +9,6 @@
 #include <QApplication>
 #include <QFile>
 #include <QClipboard>
-#include <QInputDialog>
 #include <QUuid>
 #include <QContextMenuEvent>
 #include <QDateTime>
@@ -101,7 +101,7 @@ void PdfSelectionView::mousePressEvent(QMouseEvent *event)
         }
         if (m_tool == Tool::Label) {
             bool ok = false;
-            const QString text = QInputDialog::getText(this, tr("Text label"), tr("Label:"),
+            const QString text = InWindow::getText(this, tr("Text label"), tr("Label:"),
                                                        QLineEdit::Normal, QString(), &ok);
             if (ok && !text.trimmed().isEmpty()) {
                 SourceMark mark;

@@ -1,4 +1,4 @@
-# Myelin Notes: the full guide
+# Myelin: the full guide
 
 Everything the app does, in detail. For a short introduction, screenshots and
 how to build it, see the [README](../README.md).
@@ -99,7 +99,7 @@ Ctrl+Shift+G group/ungroup, Ctrl+] / Ctrl+[ forward/backward, Ctrl+Shift+] / Ctr
 front/back, arrows nudge (Shift ×10).
 
 **Pinch to zoom.** A touchpad pinch zooms the canvas (around the point between your
-fingers), the PDF source view, Liquid and the full-screen source excursion, as Ctrl+wheel
+fingers), the PDF source view, Liquid and the source opened from a canvas, as Ctrl+wheel
 does. Both native touchpad gestures (X11 XInput 2.4, Wayland) and the fine-grained
 Ctrl+wheel stream some touchpads send for a pinch are handled. PDF and image source
 windows render the original bytes live — never a frozen crop, and the PDF is never
@@ -109,17 +109,18 @@ Selection editing lives inline in a permanent left rail (**SELECTION**): selecti
 object shows its editable properties directly in the sidebar — text/font/alignment,
 shape/connector geometry and colours, structured visual data+recipe JSON, native drawing
 stroke count/colour/width/opacity, or Source page/crop/mask/opacity/grayscale — with
-**Link**, **Unlink** and **Delete** actions below. No modal edit window is opened for
+**Link**, **Unlink** and **Delete** actions below. Text also has its own **Font** and
+**Colour** (**Standard** follows the light or dark theme again). Turn any object by
+dragging the round handle above it, holding Shift for steps of 15°, or type an angle in
+**Rotation**. No modal edit window is opened for
 object properties. The header keeps the global Insert / Compose / Curate / source /
 history / reading controls and the view path stays on the right.
 
-**Inspect the original.** Opening a source (double-click in Edit or Read mode) gives a
-full-screen source excursion: images open at native full resolution, PDFs render a
-high-resolution page, and the authored crop region is highlighted. Fit, 1:1, zoom
-(touchpad pinch, Ctrl+wheel / − / +) and drag-pan let the reader survey details. **Open original ↗**
-hands the private source copy to the system application for surveys, measurements or
-model inspection. **← Back to canvas** (or Esc) closes the excursion and returns to the
-exact canvas camera they left.
+**Inspect the original.** Opening a source (double-click in Edit or Read mode) shows it
+as a page of the same window, with the full source surface: selection, search, marks,
+Liquid and history, at the authored page and crop region. Other file types show
+**Open original ↗**, which hands the private source copy to the system application.
+**← Back** (Esc or Alt+Left) returns to the exact canvas camera they left.
 
 **Stop and inspect freely.** In Read mode, scroll follows the directed route until the
 reader pauses — **Free inspect**, **Overview**, dragging, pinching, Ctrl+wheel, or opening a

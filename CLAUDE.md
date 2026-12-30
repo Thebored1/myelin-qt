@@ -1,4 +1,4 @@
-# Myelin Notes — project rules
+# Myelin — project rules
 
 ## Fundamentals are mandatory
 
@@ -27,6 +27,9 @@ Key universal rules:
 - **Source bytes are immutable, identity is SHA-256**, verification is never
   fuzzy, local data is offline/private, writes are atomic, workers never block
   the GUI, and only allowed LGPL Qt modules on the Qt 6.8 baseline are used.
+- **One window.** Every dialog, question and source view opens through
+  `InWindow` (`src/inwindow.h`), never as a window of its own; only the
+  system's file chooser is separate.
 - When a new fundamental is established: add it to `docs/fundamentals.md`,
   add it to this file if it constrains every change, and add an enforcement
   check to `tests/fundamentals_test.cpp` where possible.

@@ -7,6 +7,7 @@
 #include <QStringList>
 #include <QObject>
 #include <QPointF>
+#include <QPolygonF>
 #include <QRectF>
 #include <QString>
 #include <QVector>
@@ -51,6 +52,9 @@ struct CanvasObject
     bool bold = false;
     bool italic = false;
     int align = 0;           // 0 left, 1 center, 2 right
+    QString textColor;       // text/label "#rrggbb"; empty = the scheme's text colour
+    QString fontFamily;      // text/label family; empty = the interface face
+    qreal rotation = 0;      // degrees clockwise about the box centre, 0..360
     int callout = 0;         // >0: numbered callout badge for text/label
     QString sourcePath;      // imported private copy inside the canvas folder
     QByteArray sourceSha256; // 32-byte hash of this private copy's bytes
@@ -84,7 +88,19 @@ struct CanvasObject
     {
         return kind == QLatin1String("text") || kind == QLatin1String("label");
     }
+    // The upright box. Content is laid out in it and turned about its centre,
+    // so the pivot never depends on fonts or on how tall text wraps.
     QRectF bounds() const { return QRectF(x, y, w, h); }
+    bool canRotate() const { return kind != QLatin1String("connector") && !canvasBoard; }
+    bool isRotated() const { return rotation != 0.0 && canRotate(); }
+    QPointF pivot() const { return QPointF(x + w / 2, y + h / 2); }
+    QPointF toWorld(const QPointF &local) const; // upright box -> sheet
+    QPointF toLocal(const QPointF &world) const; // sheet -> upright box
+    QPolygonF worldPolygon(const QRectF &local) const;
+    QRectF worldRect(const QRectF &local) const; // what the turned rect covers
+    QRectF localRect(const QRectF &world) const;
+    QRectF worldBounds() const { return worldRect(bounds()); }
+    static qreal normalizedRotation(qreal degrees); // 0..360
     QJsonObject toJson() const;
     static CanvasObject fromJson(const QJsonObject &json);
 };

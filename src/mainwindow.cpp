@@ -6,6 +6,7 @@
 #include "canvasstore.h"
 #include "canvaswidget.h"
 #include "canvascuration.h"
+#include "inwindow.h"
 #include "sourceexcursion.h"
 #include "exporter.h"
 #include "historystore.h"
@@ -38,7 +39,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -99,7 +99,7 @@ MainWindow::MainWindow(QWidget *parent)
     , m_canvases(new CanvasStore(this))
     , m_saveTimer(new QTimer(this))
 {
-    setWindowTitle(tr("Myelin Notes"));
+    setWindowTitle(tr("Myelin"));
     resize(1080, 680);
 
     m_saveTimer->setSingleShot(true);
@@ -605,7 +605,7 @@ void MainWindow::connectSignals()
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
         dialog.resize(560, 560);
-        dialog.exec();
+        InWindow::exec(dialog);
     });
     addAction(helpAction);
 }
@@ -819,7 +819,7 @@ void MainWindow::openSettings()
     form->addRow(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() == QDialog::Accepted) {
+    if (InWindow::exec(dialog) == QDialog::Accepted) {
         PaperFetcher::setApiKey(key->text());
         const bool useGpu = device->currentData().toString() != QLatin1String("cpu");
         QSettings().setValue(QStringLiteral("model/device"),
@@ -853,6 +853,8 @@ bool MainWindow::eventFilter(QObject *obj, QEvent *event)
         layoutFormatBar();
         return false;
     }
+    const bool isKey = event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease;
+    if (isKey && InWindow::isOpen()) return false; // the keys are the dialog's
     if (event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
         if (!QApplication::activeModalWidget() && m_screens
@@ -941,10 +943,10 @@ void MainWindow::exportWorkspace()
         if (!exportCanvas(*canvas, m_canvases->canvasDirectory(canvas->id),
                           m_canvases->curatedDirectory(canvas->id), directory, &error,
                           anchorLookup)) {
-            QMessageBox::warning(this, tr("Export"), error);
+            InWindow::warning(this, tr("Export"), error);
             return;
         }
-        QMessageBox::information(this, tr("Export"),
+        InWindow::information(this, tr("Export"),
                                  tr("Exported Canvas work to %1 with curated stages and "
                                     "alternatives (history is never exported).").arg(directory));
         return;
@@ -964,10 +966,10 @@ void MainWindow::exportWorkspace()
     const QString blockStore = QFileInfo(m_store->notesDirectory()).dir()
                                    .filePath(QStringLiteral("sourceblocks.sqlite"));
     if (!exportNote(*note, directory, blockStore, &error)) {
-        QMessageBox::warning(this, tr("Export"), error);
+        InWindow::warning(this, tr("Export"), error);
         return;
     }
-    QMessageBox::information(this, tr("Export"),
+    InWindow::information(this, tr("Export"),
                              tr("Exported to %1. Papers are linked by DOI/arXiv; only files "
                                 "whose licence allows it were bundled.").arg(directory));
 }

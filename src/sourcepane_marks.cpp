@@ -1,4 +1,5 @@
 #include "sourcepane.h"
+#include "inwindow.h"
 #include "sourcedock.h"
 
 #include "historydialog.h"
@@ -30,7 +31,6 @@
 #include <QDateTime>
 #include <QFileInfo>
 #include <QIcon>
-#include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
@@ -145,7 +145,7 @@ void SourcePane::openHistory()
                          QString::fromLatin1(m_markSha.toHex()), title,
                          [this](qint64 id) { return m_pdfView->restoreHistoryRevision(id); },
                          this);
-    dialog.exec();
+    InWindow::exec(dialog);
     updateMarkButtons();
 }
 
@@ -186,7 +186,7 @@ void SourcePane::exportPdf()
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, this, [this, path, result] {
         if (!result->first) {
-            QMessageBox::warning(this, tr("Export PDF"),
+            InWindow::warning(this, tr("Export PDF"),
                                  result->second.isEmpty() ? tr("The PDF could not be written.")
                                                           : result->second);
             return;
@@ -363,7 +363,7 @@ void SourcePane::pinQuote()
         if (m_workspaceViewing) {
             if (m_liquidMode) {
                 if (!m_liquidView->hasSelection()) {
-                    QMessageBox::information(this, tr("Pin quote"),
+                    InWindow::information(this, tr("Pin quote"),
                                              tr("Select the exact quote in the source first."));
                     return;
                 }
@@ -379,7 +379,7 @@ void SourcePane::pinQuote()
                 : (m_plainShown ? m_plainView->textCursor().hasSelection()
                                 : mTextView->textCursor().hasSelection());
             if (!hasSel) {
-                QMessageBox::information(
+                InWindow::information(
                     this, tr("Pin quote"),
                     isPdf ? tr("Drag over text in the PDF to select the exact quote.")
                           : tr("Select the exact quote in the source first."));
@@ -388,7 +388,7 @@ void SourcePane::pinQuote()
             emit workspacePromotionRequested();
             if (!m_hasNote) return;
         } else {
-            QMessageBox::information(this, tr("Pin quote"),
+            InWindow::information(this, tr("Pin quote"),
                                      tr("Open or create a note to pin a quote into."));
             return;
         }
@@ -401,7 +401,7 @@ void SourcePane::pinQuote()
     const QString path = m_paths.at(m_index);
     const QByteArray sha = shaFor(path);
     if (sha.isEmpty()) {
-        QMessageBox::warning(this, tr("Pin quote"), tr("The source file could not be read."));
+        InWindow::warning(this, tr("Pin quote"), tr("The source file could not be read."));
         return;
     }
 
@@ -412,7 +412,7 @@ void SourcePane::pinQuote()
     QString pageText;
     if (isPdf) {
         if (m_pdfQuote.isEmpty() || !m_pdfView->hasSelection()) {
-            QMessageBox::information(this, tr("Pin quote"),
+            InWindow::information(this, tr("Pin quote"),
                                      tr("Drag over text in the PDF to select the exact quote."));
             return;
         }
@@ -425,7 +425,7 @@ void SourcePane::pinQuote()
         const QTextCursor cursor = m_plainShown ? m_plainView->textCursor()
                                                 : mTextView->textCursor();
         if (!cursor.hasSelection()) {
-            QMessageBox::information(this, tr("Pin quote"),
+            InWindow::information(this, tr("Pin quote"),
                                      tr("Select the exact quote in the source first."));
             return;
         }
@@ -440,7 +440,7 @@ void SourcePane::pinQuote()
     if (m_blockPath != path) prefetchBlocksForCurrent();
     const QVector<Anchor> anchors = anchorsForSpan(pageText, page, start, end, sha, path);
     if (anchors.size() == 1 && anchors.first().text.trimmed().isEmpty()) {
-        QMessageBox::warning(this, tr("Pin quote"), tr("The selection is empty."));
+        InWindow::warning(this, tr("Pin quote"), tr("The selection is empty."));
         return;
     }
     m_statusLabel->show();

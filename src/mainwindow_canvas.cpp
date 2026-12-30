@@ -1,5 +1,6 @@
 #include "mainwindow.h"
 
+#include "inwindow.h"
 #include "markdowneditor.h"
 #include "activitybar.h"
 #include "documentstore.h"
@@ -36,7 +37,6 @@
 #include <QFrame>
 #include <QFontDatabase>
 #include <QApplication>
-#include <QInputDialog>
 #include <QMenu>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -304,7 +304,7 @@ void MainWindow::linkCanvasObject()
         }
     }
     if (candidates.isEmpty()) {
-        QMessageBox::information(this, tr("Link evidence"),
+        InWindow::information(this, tr("Link evidence"),
             tr("Add a text decision or a source object to the canvas first, then link them."));
         return;
     }
@@ -416,12 +416,12 @@ void MainWindow::linkCanvasObject()
     root->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (InWindow::exec(dialog) != QDialog::Accepted) return;
 
     const QString chosen = counterpart->currentData().toString();
     const CanvasObject *source = sourceObject();
     if (!source || source->kind != QLatin1String("source")) {
-        QMessageBox::warning(this, tr("Link evidence"), tr("The placed Source is missing."));
+        InWindow::warning(this, tr("Link evidence"), tr("The placed Source is missing."));
         return;
     }
     CanvasLink link;
@@ -436,7 +436,7 @@ void MainWindow::linkCanvasObject()
     if (link.evidenceKind == QLatin1String("anchor")) {
         const QString anchorId = anchorCombo->currentData().toString();
         if (anchorId.isEmpty() || !note) {
-            QMessageBox::information(this, tr("Link evidence"),
+            InWindow::information(this, tr("Link evidence"),
                 tr("Choose an existing note anchor that points at this Source revision."));
             return;
         }
@@ -454,7 +454,7 @@ void MainWindow::linkCanvasObject()
                 ? QRectF() : QRectF(QPointF(0, 0), extent);
         }
         if (link.evidenceRegion.isEmpty()) {
-            QMessageBox::information(this, tr("Link evidence"),
+            InWindow::information(this, tr("Link evidence"),
                 tr("This Source has no page/region geometry to cite."));
             return;
         }
@@ -474,14 +474,14 @@ void MainWindow::linkCanvasObject()
         const CanvasCuration::EvidenceVerification verified =
             CanvasValidation::verifyEvidence(preview, link, verifyLookup);
         if (!verified.ok) {
-            QMessageBox::information(this, tr("Link evidence"),
+            InWindow::information(this, tr("Link evidence"),
                 tr("This evidence locator cannot be verified against the placed Source: %1")
                     .arg(verified.reason));
             return;
         }
     }
     if (!m_canvas->addCanvasLink(link)) {
-        QMessageBox::information(this, tr("Link evidence"),
+        InWindow::information(this, tr("Link evidence"),
             tr("That link already exists or its evidence identity could not be stored."));
         return;
     }
@@ -511,7 +511,7 @@ void MainWindow::addCanvasSource()
     if (path.isEmpty()) return;
     const QString copy = m_canvases->importSource(m_currentCanvasId, path);
     if (copy.isEmpty()) {
-        QMessageBox::warning(this, tr("Add source"),
+        InWindow::warning(this, tr("Add source"),
                              tr("Could not copy the source into the canvas."));
         return;
     }
@@ -581,7 +581,7 @@ void MainWindow::showSourceExcursion(const QString &path, int page, const QRectF
     }
     SourceExcursionDialog dialog(path, image, extent, sourceRect,
                                  page, m_history, this);
-    dialog.exec();
+    InWindow::exec(dialog, InWindow::Style::Page);
 }
 
 void MainWindow::openCanvasEvidence(const CanvasLink &link)
@@ -639,7 +639,7 @@ void MainWindow::openCanvasEvidence(const CanvasLink &link)
         SourceExcursionDialog dialog(source->sourcePath, QImage(), QSizeF(), QRectF(),
                                      evidence.page, m_history, this);
         dialog.showEvidenceAnchor(resolved);
-        dialog.exec();
+        InWindow::exec(dialog, InWindow::Style::Page);
         if (m_canvasStatus) m_canvasStatus->setText(tr("Opened verified note anchor at the exact span"));
         return;
     }
