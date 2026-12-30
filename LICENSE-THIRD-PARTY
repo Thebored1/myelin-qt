@@ -1,6 +1,6 @@
-Myelin Notes — third-party notices
+Myelin — third-party notices
 
-Myelin Notes itself is free software under the GNU General Public License,
+Myelin itself is free software under the GNU General Public License,
 version 3 only (LICENSE), with an additional permission for exported pages
 (LICENSE-EXPORT-EXCEPTION). The components and files below are by others and
 keep their own licences. Some are in this source tree, some are installed by
@@ -10,7 +10,7 @@ Two kinds of entry are copyleft: Qt (LGPLv3) and three of the four test
 photographs (CC BY-SA). The rest are under permissive licences, the SIL Open
 Font License or the public domain. Selling copies is allowed, as long as the
 GPL's conditions and the notices here are kept. Ship this file with every
-package of Myelin Notes.
+package of Myelin.
 
 ================================================================================
 Qt 6 — application framework (linked dynamically)
@@ -107,7 +107,7 @@ Licensed under the MIT License.
 
 Upstream: https://github.com/ggml-org/llama.cpp
 
-Myelin Notes does not bundle llama.cpp. It looks for a user-supplied
+Myelin does not bundle llama.cpp. It looks for a user-supplied
 llama-server (PATH, MYELIN_LLAMA_SERVER, or the app-data bin directory) and
 starts it locally with --embedding. If you ship a llama.cpp binary yourself,
 include this notice and, if you also ship the CUDA vendor libraries from its
@@ -158,7 +158,7 @@ Tesseract OCR — native C++ OCR engine (linked directly)
 Tesseract OCR 5.x, Apache License 2.0, Copyright 1988-1995 Hewlett Packard
 Company and 2006-2024 Google Inc. Upstream: https://github.com/tesseract-ocr/
 
-Myelin Notes links the system libtesseract at build time (no Python runtime).
+Myelin links the system libtesseract at build time (no Python runtime).
 third_party/tesseract/include contains the public C++ headers needed to build
 against the runtime; third_party/tesseract/LICENSE is the Apache-2.0 text.
 

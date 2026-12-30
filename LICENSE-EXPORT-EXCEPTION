@@ -1,31 +1,31 @@
-Myelin Notes export exception
+Myelin export exception
 Additional permission under section 7 of the GNU General Public License,
 version 3
 
-Myelin Notes is Copyright (C) 2026 Thebored1. It is licensed under the GNU
+Myelin is Copyright (C) 2026 Thebored1. It is licensed under the GNU
 General Public License, version 3 only (SPDX: GPL-3.0-only; full text in
 LICENSE), with the additional permission below.
 
-When Myelin Notes exports a note, canvas, document or other work, it copies
+When Myelin exports a note, canvas, document or other work, it copies
 parts of itself into the result: the reader pages, their scripts and styles,
 and the verification script (in this source tree resources/reader.html,
 resources/reader.js, resources/canvas_reader.html, resources/canvas_reader.js
 and resources/verify.py). Those parts are called the "Reader Code" here. The
-"Exported Work" is the pages and files that Myelin Notes writes when a user
+"Exported Work" is the pages and files that Myelin writes when a user
 exports.
 
 As an additional permission under section 7, the copyright holders of Myelin
 Notes permit you to use, copy, modify, publish and distribute an Exported Work,
 including the Reader Code embedded in it or written beside it, under terms of
 your choice, without the conditions of the GNU General Public License applying
-to the Exported Work. The use of Myelin Notes to make an Exported Work does not
+to the Exported Work. The use of Myelin to make an Exported Work does not
 by itself cause that work to be covered by the GNU General Public License.
 
-This permission does not cover the rest of Myelin Notes, or the Reader Code
+This permission does not cover the rest of Myelin, or the Reader Code
 when it is taken from the source code rather than from an Exported Work. It
 gives no rights in material by others that a user puts in an Exported Work,
 such as quoted sources and images: their own licences apply.
 
-If you modify Myelin Notes, you may extend this permission to your version, but
+If you modify Myelin, you may extend this permission to your version, but
 you are not obliged to do so. If you do not wish to do so, delete this
 permission from your version.

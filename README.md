@@ -1,64 +1,84 @@
 <div align="center">
 
-# Myelin Notes
+# Myelin
 
-**Read papers, pin exact quotes, and write beside them.**
+**Make and publish serious work without flattening it.**
 
-A fast, private desktop workspace for notes and the documents behind them.<br>
-Built with C++20 and Qt 6. No account, no cloud.
+A drawing becomes a PNG. A figure becomes a screenshot. A quote becomes a footnote nobody checks.<br>
+Myelin keeps the work whole: the sources, the layout, the drawing and the path through it.
 
 [![CI](https://github.com/Thebored1/myelin-qt/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Thebored1/myelin-qt/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)
 ![Qt 6.8 LTS](https://img.shields.io/badge/Qt-6.8%20LTS-41CD52.svg)
 
-<img src="docs/images/liquid.png" alt="A two-column paper reflowed into one readable column with typeset formulas, beside a note that quotes it" width="100%">
+<img src="docs/images/canvas-route.webp" alt="Reading a canvas: the view starts on a whole poster of nine blue line drawings, then moves in to one drawing after another" width="100%">
+
+<sub>One canvas in Read mode. Scrolling moves through the real sheet, along the path its author set.</sub>
 
 </div>
 
-## What it does
+Myelin is a fast, private desktop app with three parts: **canvases**, **sources** and **notes**.
+Use one alone, or connect all three. No account, no cloud.
 
-### Papers that fit your window
+## Canvas
 
-**Liquid** turns a PDF into one clean column that follows the width of the pane.
-Columns, headings, footnotes and figures come from the page's real geometry.
-Formulas are read on your computer and set as type; when the reading is in doubt,
-you see the original piece of the page instead. Scanned pages work too, through
-built-in OCR.
+One sheet, 1080 units wide and as tall as the work needs. Put text, drawings, shapes, images and
+PDF pages anywhere on it.
 
-### Quotes that prove themselves
+<img src="docs/images/canvas-edit.webp" alt="An architecture board open for editing, with its title selected and controls for font, size, colour, rotation and opacity" width="100%">
 
-Select a sentence and pin it. The note gets a link, and the exact words light up in
-the source whenever your cursor is on it. Every quote is checked against the file,
-character by character. If the file changes, Myelin tells you whether the quote
-moved, became ambiguous or is gone. It never guesses.
+- **Everything stays editable.** Text is text, a pen stroke is a pen stroke, and a crop is a live
+  window onto the original file.
+- **You direct the reading.** Frame the views you want in order, and readers scroll from one to the
+  next. They can stop, look around, then pick up where they left off.
+- **Sources open in place.** Open an image or PDF from the canvas, inspect the whole thing, and go
+  back to the exact spot you left.
+- **Show how it was made.** Keep earlier stages and rejected versions, with your reasons, and
+  choose which ones readers see.
 
-<img src="docs/images/quotes-light.png" alt="The light theme: the original PDF with highlighted quotes, and the note that links to them" width="100%">
+A storyboard, a research board, an editorial spread and a scrapbook are all the same canvas:
 
-### A canvas for work that isn't a page
+<table>
+<tr>
+<td width="50%"><img src="docs/images/board-storyboard.webp" alt="A hand-drawn film storyboard with numbered shots"></td>
+<td width="50%"><img src="docs/images/board-tea.webp" alt="A research board with text, a timeline, maps, diagrams and a photo collage"></td>
+</tr>
+<tr>
+<td width="50%"><img src="docs/images/board-proverbs.webp" alt="A Korean editorial spread about Bruegel's Netherlandish Proverbs, with numbered details of the painting"></td>
+<td width="50%"><img src="docs/images/board-nautical-log.webp" alt="A layered nautical scrapbook on a black sheet"></td>
+</tr>
+</table>
 
-Place text, drawings, shapes, images and live windows onto PDF pages on one sheet.
-Then set a path of views, and readers scroll through your work in the order you chose.
-Everything stays editable; nothing is flattened into a picture.
+## Sources
 
-<img src="docs/images/canvas.png" alt="A canvas with a three-panel lighthouse storyboard drawn with pen strokes" width="100%">
+**Liquid** turns a PDF into one clean column that fits the pane. Columns, headings, footnotes and
+figures come from the page's real geometry, and formulas are set as type. If a formula's reading is
+in doubt, you see the original piece of the page instead. Scanned pages work too, through built-in OCR.
 
-### Everything in one place
+<img src="docs/images/liquid.webp" alt="A statistics paper reflowed into one column with typeset equations and highlighted quotes, beside a note that links to them" width="100%">
 
-Notes, canvases and every file they use are on Home, with search across all of them,
-including the text inside scans and images.
+Highlight, draw, box and label on any PDF. The file itself is never changed.
 
-<img src="docs/images/home.png" alt="The Home screen listing notes and a canvas" width="100%">
+## Notes
 
-### And also
+Select a sentence and pin it. The note gets a link, and the exact words light up in the source when
+your cursor is on it.
 
-- **Markdown as you type:** the line you're on shows its source, the rest is formatted.
-- **Find a half-remembered paragraph:** Ctrl+K searches your sources by meaning with an
-  optional local model, or by words without it.
+<img src="docs/images/quotes.webp" alt="The light theme: three rules highlighted in a paper, and the note that quotes each of them" width="100%">
+
+**Every quote is checked against the file, character by character.** If the file changes, Myelin
+tells you whether the quote moved, became ambiguous or is gone. It never guesses.
+
+Notes are Markdown, formatted as you type: only the line you're on shows its source.
+
+## And also
+
+- **Search everything:** notes, canvases and sources, including text inside scans and images.
+  Ctrl+K can also search by meaning, with an optional local model.
 - **History that survives restarts:** undo, redo and restore for notes, canvases and PDF marks.
-- **PDF marks:** highlight, draw, box and label. The PDF file itself is never changed.
-- **Publish a folder, not a screenshot:** exported pages carry their sources and a script
-  that lets readers check each quote.
+- **Publish a folder, not a screenshot:** exported pages carry their sources and a script that lets
+  readers check each quote.
 - **Dark and light themes**, or whichever your system uses.
 
 The [full guide](docs/guide.md) covers every feature in detail.
@@ -119,7 +139,7 @@ For a sanitizer build, add `-DMYELIN_SANITIZE=ON`.
 
 ## License
 
-Myelin Notes is Copyright (C) 2026 Thebored1, under the
+Myelin is Copyright (C) 2026 Thebored1, under the
 [GNU General Public License, version 3 only](LICENSE).
 
 **What you export is yours.** An [additional permission](LICENSE-EXPORT-EXCEPTION) keeps your
@@ -128,4 +148,9 @@ exported pages, and the reader code inside them, outside the GPL.
 Qt is used under the LGPLv3 and linked dynamically. All other components, models and fonts are
 listed with their licences in [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY).
 
-<sub>The screenshots show demo content made for this page.</sub>
+<sub>**About the screenshots.** The canvases are existing boards rebuilt in Myelin to show what it can
+do. Their artwork, photographs and text belong to their original authors and are not covered by this
+repository's licence. The papers are "Fitting Linear Mixed-Effects Models Using lme4" (Bates,
+Mächler, Bolker and Walker, [2015](https://doi.org/10.18637/jss.v067.i01)) and "Tidy Data" (Wickham,
+[2014](https://doi.org/10.18637/jss.v059.i10)), Journal of Statistical Software,
+[CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
