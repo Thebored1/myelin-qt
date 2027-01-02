@@ -19,7 +19,7 @@ Myelin keeps the work whole: the sources, the layout, the drawing and the path t
 </div>
 
 Myelin is a fast, private desktop app with three parts: **canvases**, **sources** and **notes**.
-Use one alone, or connect all three. No account, no cloud.
+Use one alone, or connect all three. It works fully offline.
 
 ## Canvas
 
