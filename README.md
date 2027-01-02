@@ -2,7 +2,7 @@
 
 # Myelin
 
-**Make and publish serious work without flattening it.**
+**Make and publish your work without flattening it.**
 
 A drawing becomes a PNG. A figure becomes a screenshot. A quote becomes a footnote nobody checks.<br>
 Myelin keeps the work whole: the sources, the layout, the drawing and the path through it.
